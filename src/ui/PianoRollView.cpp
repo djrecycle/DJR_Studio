@@ -132,6 +132,33 @@ PianoRollView::~PianoRollView()
     model.removeChangeListener(this);
 }
 
+void PianoRollView::setHeldKeysState(const juce::MidiKeyboardState* state) noexcept
+{
+    heldKeysState = state;
+}
+
+std::bitset<128> PianoRollView::readHeldKeys() const
+{
+    std::bitset<128> held;
+
+    if (heldKeysState != nullptr)
+        for (int pitch = 0; pitch < 128; ++pitch)
+            held[static_cast<size_t>(pitch)] = heldKeysState->isNoteOnForChannels(0xffff, pitch);
+
+    return held;
+}
+
+void PianoRollView::refreshHeldKeys()
+{
+    const auto held = readHeldKeys();
+
+    if (held == requestedHeldKeys)
+        return;
+
+    requestedHeldKeys = held;
+    repaint(getContentBounds().withWidth(keyboardWidth));
+}
+
 juce::Colour PianoRollView::velocityColour(float velocity)
 {
     const auto clamped = juce::jlimit(0.0f, 1.0f, velocity);
@@ -149,6 +176,8 @@ void PianoRollView::paint(juce::Graphics& g)
 {
     const auto bounds = getContentBounds();
     g.fillAll(Theme::panelDeep());
+
+    const auto heldKeys = readHeldKeys();
 
     const auto visibleRows = (bounds.getHeight() - rulerHeight) / keyHeight + 2;
     const auto scaleActive = scale.getType() != ScaleType::chromatic;
@@ -188,6 +217,12 @@ void PianoRollView::paint(juce::Graphics& g)
 
         g.setColour(black ? juce::Colour::fromString("ff171c26") : juce::Colour::fromString("ffe7edf7"));
         g.fillRect(0, y, keyboardWidth, keyHeight - 1);
+
+        if (heldKeys[static_cast<size_t>(pitch)])
+        {
+            g.setColour(Theme::accent().withAlpha(black ? 0.85f : 0.7f));
+            g.fillRect(0, y, keyboardWidth, keyHeight - 1);
+        }
 
         const auto dimmed = scaleActive && ! scale.isInScale(pitch);
         g.setColour(scaleActive && scale.isRoot(pitch) ? Theme::accent()
@@ -1397,6 +1432,10 @@ void PianoRollView::changeListenerCallback(juce::ChangeBroadcaster* source)
 
 void PianoRollView::timerCallback()
 {
+    // The mouse and the typing keyboard change the shared key state without
+    // telling the roll, so it is looked at on every tick as well.
+    refreshHeldKeys();
+
     if (transport.isPlaying())
     {
         // Follow the playhead, so it does not simply run off the right edge.

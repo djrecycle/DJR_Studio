@@ -2059,6 +2059,17 @@ int main()
             djr::Transport inputTransport;
             djr::MidiEngine midi(devices, inputTransport);
 
+            // What the on-screen keys are lit from: the controller sounded, but
+            // the keys never heard about it and stayed dark.
+            juce::Array<juce::MidiMessage> mirrored;
+            auto mirroredOnMessageThread = true;
+            midi.onHardwareMessage = [&] (const juce::MidiMessage& message)
+            {
+                mirroredOnMessageThread = mirroredOnMessageThread
+                                       && juce::MessageManager::getInstance()->isThisTheMessageThread();
+                mirrored.add(message);
+            };
+
             // What the Preferences checkbox does.
             devices.setMidiInputDeviceEnabled(throughInput, true);
 
@@ -2073,7 +2084,28 @@ int main()
                   "a note from an input enabled in the device manager reaches MidiEngine");
 
             output->sendMessageNow(juce::MidiMessage::noteOff(1, 64));
+
+            const auto mirrorDeadline = juce::Time::getMillisecondCounter() + 2000;
+
+            while (mirrored.size() < 2 && juce::Time::getMillisecondCounter() < mirrorDeadline)
+                juce::MessageManager::getInstance()->runDispatchLoopUntil(10);
+
+            check(mirrored.size() == 2
+                      && mirrored.getReference(0).isNoteOn() && mirrored.getReference(0).getNoteNumber() == 64
+                      && mirrored.getReference(1).isNoteOff() && mirrored.getReference(1).getNoteNumber() == 64,
+                  "a controller's note on and off are handed on so the on-screen keys light up");
+            check(mirroredOnMessageThread, "the controller's notes are handed on on the message thread");
+
+            // The on-screen keyboard posts its own notes; echoing those back
+            // would feed them into the engine a second time.
+            mirrored.clearQuick();
+            midi.postLiveMessage(juce::MidiMessage::noteOn(1, 67, 0.5f));
+            midi.postLiveMessage(juce::MidiMessage::noteOff(1, 67));
+            juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
+            check(mirrored.isEmpty(), "notes from the on-screen keyboard are not handed back to it");
+
             devices.setMidiInputDeviceEnabled(throughInput, false);
+            midi.onHardwareMessage = nullptr;
         }
     }
 
