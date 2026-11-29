@@ -12,8 +12,9 @@
 namespace djr
 {
 
-/** Owns the MIDI input device, funnels what is played into the audio graph, and
-    captures notes into clips while the transport is recording.
+/** Listens to every MIDI input enabled in the device manager (Preferences ->
+    MIDI), funnels what is played into the audio graph, and captures notes into
+    clips while the transport is recording.
 */
 class MidiEngine final : public LiveMidiSource,
                          private juce::MidiInputCallback,
@@ -22,10 +23,6 @@ class MidiEngine final : public LiveMidiSource,
 public:
     MidiEngine(juce::AudioDeviceManager& manager, Transport& transportToUse);
     ~MidiEngine() override;
-
-    juce::Array<juce::MidiDeviceInfo> getAvailableInputs() const;
-    bool setInputDevice(const juce::String& identifier);
-    juce::String getCurrentInputIdentifier() const;
 
     int getLastNote() const noexcept;
     float getLastVelocity() const noexcept;
@@ -51,7 +48,6 @@ private:
     juce::AudioDeviceManager& deviceManager;
     Transport& transport;
     juce::MidiMessageCollector collector;
-    juce::String activeInputIdentifier;
 
     std::atomic<int> lastNote { -1 };
     std::atomic<float> lastVelocity { 0.0f };
