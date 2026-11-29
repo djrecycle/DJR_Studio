@@ -10,6 +10,7 @@
 #include "ZoomScrollBar.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <bitset>
 #include <functional>
 
 namespace djr
@@ -77,6 +78,16 @@ public:
     */
     void setFollowPlayhead(bool shouldFollow);
     bool isFollowingPlayhead() const noexcept;
+
+    /** The keys held right now - mouse, typing keyboard or a controller - are
+        lit in the key column from this state. Null leaves the column unlit.
+    */
+    void setHeldKeysState(const juce::MidiKeyboardState* state) noexcept;
+    /** Repaints the key column if the held keys changed since it was last
+        asked to. Called straight away when a controller note lands, and on
+        every timer tick for the mouse and the typing keyboard.
+    */
+    void refreshHeldKeys();
 
     /** The scale highlighted in the key rows; chromatic means no highlight. */
     void setScale(const Scale& newScale);
@@ -253,6 +264,14 @@ private:
 
     int keyHeight = 12;
     int keyboardWidth = 44;
+    const juce::MidiKeyboardState* heldKeysState = nullptr;
+    /** The held keys as of the last key-column repaint that was asked for.
+        Not updated in paint(): a paint clipped to some other part of the roll
+        would record keys as shown that were never drawn, and the key stuck lit
+        (or stayed dark) until something happened to repaint the whole view.
+    */
+    std::bitset<128> requestedHeldKeys;
+    std::bitset<128> readHeldKeys() const;
     SnapUnit snapUnit = SnapUnit::step;
     double pixelsPerBeat = 14.0;
     double scrollBeats = 0.0;

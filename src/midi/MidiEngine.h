@@ -8,6 +8,7 @@
 #include <juce_events/juce_events.h>
 #include <array>
 #include <atomic>
+#include <functional>
 
 namespace djr
 {
@@ -18,6 +19,7 @@ namespace djr
 */
 class MidiEngine final : public LiveMidiSource,
                          private juce::MidiInputCallback,
+                         private juce::AsyncUpdater,
                          public juce::ChangeBroadcaster
 {
 public:
@@ -39,9 +41,16 @@ public:
     juce::Array<MidiNote> takeRecordedNotes();
     void discardRecordedNotes();
 
+    /** Called on the message thread with what a hardware controller played,
+        so the on-screen keys can light up with it. Notes sent through
+        postLiveMessage() are not reported: whoever posted them already knows.
+    */
+    std::function<void(const juce::MidiMessage&)> onHardwareMessage;
+
 private:
     void handleIncomingMidiMessage(juce::MidiInput* source, const juce::MidiMessage& message) override;
     void handleMessage(const juce::MidiMessage& message);
+    void handleAsyncUpdate() override;
     void beginRecordedNote(int pitch, float velocity);
     void finishRecordedNote(int pitch);
 
@@ -59,6 +68,9 @@ private:
     std::array<double, 128> noteStartBeats {};
     std::array<float, 128> noteVelocities {};
     std::array<bool, 128> noteHeld {};
+
+    juce::CriticalSection hardwareLock;
+    juce::Array<juce::MidiMessage> pendingHardwareMessages;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MidiEngine)
 };

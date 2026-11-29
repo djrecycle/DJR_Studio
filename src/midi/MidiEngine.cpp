@@ -6,6 +6,9 @@ namespace djr
 namespace
 {
     constexpr double minimumNoteLengthBeats = 0.0625;
+    // Only there to light keys up; if the message thread is stuck for a while
+    // there is no point piling up thousands of stale notes for it.
+    constexpr int maxPendingHardwareMessages = 512;
 }
 
 MidiEngine::MidiEngine(juce::AudioDeviceManager& manager, Transport& transportToUse)
@@ -25,6 +28,7 @@ MidiEngine::MidiEngine(juce::AudioDeviceManager& manager, Transport& transportTo
 MidiEngine::~MidiEngine()
 {
     deviceManager.removeMidiInputDeviceCallback({}, this);
+    cancelPendingUpdate();
 }
 
 int MidiEngine::getLastNote() const noexcept
@@ -105,6 +109,37 @@ void MidiEngine::handleIncomingMidiMessage(juce::MidiInput* source, const juce::
 {
     juce::ignoreUnused(source);
     handleMessage(message);
+
+    // The engine hears the controller, but the keyboards on screen did not:
+    // their state was only ever driven by the mouse and the typing keyboard,
+    // so a controller played sound with every key staying dark.
+    if (message.isNoteOnOrOff() || message.isAllNotesOff() || message.isAllSoundOff())
+    {
+        {
+            const juce::ScopedLock scoped(hardwareLock);
+
+            if (pendingHardwareMessages.size() < maxPendingHardwareMessages)
+                pendingHardwareMessages.add(message);
+        }
+
+        triggerAsyncUpdate();
+    }
+}
+
+void MidiEngine::handleAsyncUpdate()
+{
+    juce::Array<juce::MidiMessage> messages;
+
+    {
+        const juce::ScopedLock scoped(hardwareLock);
+        messages.swapWith(pendingHardwareMessages);
+    }
+
+    if (onHardwareMessage == nullptr)
+        return;
+
+    for (const auto& message : messages)
+        onHardwareMessage(message);
 }
 
 void MidiEngine::handleMessage(const juce::MidiMessage& message)

@@ -99,6 +99,11 @@ public:
         need a second route to the engine.
     */
     juce::MidiKeyboardState& getKeyboardState() noexcept;
+    /** Lights the keys - the strip and the roll's key column - for a note a
+        hardware controller played. Only shown: the engine already has the
+        note, so it is not posted down the live MIDI path a second time.
+    */
+    void showExternalMidi(const juce::MidiMessage& message);
     /** Keeps the visible range around `note`, so playing high or low on the
         typing keyboard does not run off the end of the strip.
     */
@@ -112,6 +117,8 @@ private:
         void handleNoteOff(juce::MidiKeyboardState*, int channel, int note, float velocity) override;
 
         std::function<void(const juce::MidiMessage&)> onMessage;
+        /** Set while mirroring a controller, so its notes are not echoed back. */
+        bool muted = false;
     };
 
     void buttonClicked(juce::Button* button) override;

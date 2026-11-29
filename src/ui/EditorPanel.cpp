@@ -17,13 +17,13 @@ namespace
 
 void EditorPanel::KeyboardBridge::handleNoteOn(juce::MidiKeyboardState*, int channel, int note, float velocity)
 {
-    if (onMessage)
+    if (onMessage && ! muted)
         onMessage(juce::MidiMessage::noteOn(channel, note, velocity));
 }
 
 void EditorPanel::KeyboardBridge::handleNoteOff(juce::MidiKeyboardState*, int channel, int note, float velocity)
 {
-    if (onMessage)
+    if (onMessage && ! muted)
         onMessage(juce::MidiMessage::noteOff(channel, note, velocity));
 }
 
@@ -81,6 +81,7 @@ EditorPanel::EditorPanel(PianoRollModel& modelToUse, Transport& transport)
 
     keyboardState.addListener(&keyboardBridge);
     addAndMakeVisible(keyboard);
+    pianoRoll.setHeldKeysState(&keyboardState);
 
     buildToolButtons();
     refreshFollowButton();
@@ -142,6 +143,7 @@ void EditorPanel::refreshFollowButton()
 
 EditorPanel::~EditorPanel()
 {
+    pianoRoll.setHeldKeysState(nullptr);
     keyboardState.removeListener(&keyboardBridge);
     model.removeChangeListener(this);
     for (auto* button : toolButtons)
@@ -695,6 +697,25 @@ void EditorPanel::setViewChangedCallback(std::function<void()> callback)
 juce::MidiKeyboardState& EditorPanel::getKeyboardState() noexcept
 {
     return keyboardState;
+}
+
+void EditorPanel::showExternalMidi(const juce::MidiMessage& message)
+{
+    const juce::ScopedValueSetter<bool> mirroring(keyboardBridge.muted, true);
+
+    if (message.isAllSoundOff())
+        keyboardState.allNotesOff(message.getChannel());
+    else
+        keyboardState.processNextMidiEvent(message);
+
+    if (message.isNoteOn())
+        ensureKeyVisible(message.getNoteNumber());
+
+    // Both keyboards would otherwise wait for their own timers (the strip's
+    // runs at 20 Hz) - on top of the controller's own latency that read as
+    // the keys lagging the sound. The strip paints straight from the state.
+    keyboard.repaint();
+    pianoRoll.refreshHeldKeys();
 }
 
 void EditorPanel::ensureKeyVisible(int note)

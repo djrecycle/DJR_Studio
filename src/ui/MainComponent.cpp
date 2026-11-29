@@ -317,6 +317,11 @@ MainComponent::MainComponent()
         midiEngine.postLiveMessage(message);
     });
 
+    midiEngine.onHardwareMessage = [this] (const juce::MidiMessage& message)
+    {
+        editorPanel.showExternalMidi(message);
+    };
+
     // Driving the on-screen keyboard's state rather than the engine directly:
     // the keys light up and the live MIDI path is the same one the mouse and a
     // hardware controller already use, so there is only ever one route in.
@@ -503,6 +508,7 @@ MainComponent::MainComponent()
 MainComponent::~MainComponent()
 {
     stopTimer();
+    midiEngine.onHardwareMessage = nullptr;
     audioEngine.stopAudioRecording();
     audioEngine.setLiveMidiSource(nullptr);
     sessionState.removeChangeListener(this);
