@@ -4,7 +4,7 @@ Semua perubahan penting ke DJR_Studio dicatat di sini. Format mengikuti
 gaya [Keep a Changelog](https://keepachangelog.com/), versi mengikuti
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [v1.5.0] - 2026-11-29
 
 ### Ditambahkan
 - **Insert FX di mixer strip** — tiap strip menampilkan daftar insert-nya
@@ -184,7 +184,7 @@ Rilis beta pertama.
   recording audio/MIDI, undo/redo, time signature 4/4 sampai 12/8,
   metronome dengan count-in, dan export WAV.
 
-[Unreleased]: https://github.com/djrecycle/DJR_Studio/compare/v1.4.0...HEAD
+[v1.5.0]: https://github.com/djrecycle/DJR_Studio/releases/tag/v1.5.0
 [v1.1.0]: https://github.com/djrecycle/DJR_Studio/releases/tag/v1.1.0
 [v1.0.0]: https://github.com/djrecycle/DJR_Studio/releases/tag/v1.0.0
 [v0.2.1-beta]: https://github.com/djrecycle/DJR_Studio/releases/tag/v0.2.1-beta

@@ -23,12 +23,9 @@ DAW native Linux berbasis C++20, JUCE 8, dan CMake. MIDI, audio, plugin VST3/
 LV2/LADSPA, mixer, piano roll, dan step sequencer dalam satu shell panel
 mengambang ala FL Studio.
 
-> **Status: v1.4.0.** Sudah bisa dipakai membuat pattern, merekam, mixing
+> **Status: v1.5.0.** Sudah bisa dipakai membuat pattern, merekam, mixing
 > dengan automation dan bus routing, serta meng-export WAV — tapi belum diuji
 > di banyak distro. Simpan pekerjaan pentingmu sesering mungkin.
->
-> Fitur bertanda **(rilis berikutnya)** sudah ada di `master` tapi belum masuk
-> rilis bertag — build dari sumber untuk mencobanya.
 
 ![DJR_Studio](docs/screenshots/overview.png)
 
@@ -59,7 +56,7 @@ mengambang ala FL Studio.
 - Tujuh tool: Select (marquee note, geser & hapus grup), Draw (sapuan note),
   Delete, Mute, Slice, Zoom, Playback.
 - Nama nota ditulis di dalam tiap blok nota, dengan ejaan sama seperti label
-  keyboard, sehingga bagian MIDI bisa dibaca sekilas. **(rilis berikutnya)**
+  keyboard, sehingga bagian MIDI bisa dibaca sekilas.
 - Highlight scale/key dan chord stamp dengan menu chord terkategori.
 - **Quantize ▾** dengan pilihan grid (ikuti snap, 1/16, 1/8, 1 ketukan,
   1/2 bar, 1 bar); **Ctrl+Q** mengulang grid terakhir. Berlaku untuk not
@@ -76,16 +73,15 @@ mengambang ala FL Studio.
 
 - Slot insert FX di tiap strip, di atas fader: klik nama untuk membuka
   plugin, titik untuk bypass, klik kanan untuk memindah atau menghapus;
-  **+ FX** memuat efek dari plugin library. **(rilis berikutnya)**
+  **+ FX** memuat efek dari plugin library.
 - EQ tiga band per channel (low shelf, mid bell dengan frekuensi yang bisa
   diatur, high shelf), setelah insert dan sebelum fader, dengan editor yang
   menampilkan kurva respons. Dilewati sepenuhnya saat mati atau datar.
-  **(rilis berikutnya)**
 - Send/bus routing: track bisa mengirim ke bus lain lewat send pre- atau
   post-fader, atau outputnya sendiri dialihkan langsung ke bus.
 - Tiap send punya baris sendiri di strip (drag, scroll roda mouse per 0,5 dB,
   double-click untuk 0 dB, klik kanan untuk bus dan pre/post); **+ Send** bisa
-  langsung membuat bus baru. **(rilis berikutnya)**
+  langsung membuat bus baru.
 - Freeze per track: merender ke file lalu memutar hasil render itu saja,
   instrument & insert dilepas dari CPU sampai di-unfreeze.
 - Plugin delay compensation otomatis, jadi track dengan latensi plugin
@@ -112,7 +108,6 @@ mengambang ala FL Studio.
   sample beserta latensinya dalam ms, status latensi live, dan tombol
   **Use JACK (lowest latency)** yang mengatur period JACK/PipeWire dan
   mengembalikannya saat keluar. Setup device diingat antar sesi.
-  **(rilis berikutnya)**
 - Recording audio (WAV) dan MIDI, dengan metronome dan count-in.
 - Time signature 4/4 sampai 12/8.
 - Undo/redo 64 langkah untuk semua edit clip dan note.
@@ -126,14 +121,14 @@ mengambang ala FL Studio.
 - Skala tampilan otomatis untuk layar besar (1440p/4K):
   **Preferences → Appearance → Interface scale** — Auto atau 75–250%.
 - Tombol pintas di header transport untuk menampilkan/menyembunyikan panel
-  Playlist, Editor, Mixer, Plugins, dan Insert Chain. **(rilis berikutnya)**
+  Playlist, Editor, Mixer, Plugins, dan Insert Chain.
 - UI tidak lagi repaint saat diam, sehingga mouse tetap responsif walau
-  jendela di-maximize. **(rilis berikutnya)**
+  jendela di-maximize.
 
 ## Install dari `.deb`
 
 ```bash
-sudo apt install ./djr-studio-1.4.0-Linux.deb
+sudo apt install ./djr-studio-1.5.0-Linux.deb
 ```
 
 Jalankan lewat menu aplikasi (**DJR_Studio**) atau dari terminal:
