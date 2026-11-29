@@ -4,6 +4,46 @@ Semua perubahan penting ke DJR_Studio dicatat di sini. Format mengikuti
 gaya [Keep a Changelog](https://keepachangelog.com/), versi mengikuti
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Ditambahkan
+- **Insert FX di mixer strip** — tiap strip menampilkan daftar insert-nya
+  sendiri di atas fader: klik nama untuk membuka plugin, titik untuk bypass,
+  klik kanan untuk memindah atau menghapus. **+ FX** memuat efek dari plugin
+  library. Chain yang lebih dari empat dilipat menjadi "... N more".
+- **EQ tiga band per channel** — low shelf, mid bell dengan frekuensi yang
+  bisa diatur, dan high shelf, dijalankan setelah insert dan sebelum fader.
+  Editor-nya menampilkan kurva respons, knob, tombol on/off, dan Reset.
+  Pengaturan disimpan di project; saat EQ mati atau datar, proses dilewati.
+- **Kontrol send di mixer strip** — tiap send punya baris sendiri berisi nama
+  bus dan level (drag, scroll per 0,5 dB, double-click untuk 0 dB, klik kanan
+  untuk bus/pre-post/hapus). **+ Send** bisa langsung membuat bus baru.
+- **Setup low-latency** — *Preferences → Audio Device* punya pilihan buffer
+  64–1024 beserta latensinya dalam ms, status latensi live, dan tombol
+  **Use JACK (lowest latency)** yang mengatur period JACK/PipeWire lalu
+  mengembalikannya saat aplikasi ditutup. Setup device kini diingat antar
+  sesi (sebelumnya selalu kembali ke ALSA/512). Status bar menampilkan
+  ukuran buffer yang sedang dipakai.
+- **Nama nota di piano roll** — nama nota ditulis di dalam blok nota, dengan
+  ejaan sama seperti label keyboard.
+- **Tombol pintas panel** di header transport untuk Playlist, Editor, Mixer,
+  Plugins, dan Insert Chain, yang ikut menyala sesuai status panel.
+
+### Diperbaiki
+- Mouse terasa telat mengikuti pointer saat jendela di-maximize — UI tidak
+  lagi repaint penuh saat diam (CPU UI thread idle turun dari ~21% ke ~3%).
+- Angka "MASTER x dB" di header mixer kini bergerak live (sebelumnya -inf).
+- Jendela editor plugin terpisah kini bisa ditutup lewat tombol X.
+- Daftar device audio di Preferences tidak lagi menimpa blok latensi.
+- Sudut popup menu tidak lagi menampilkan piksel sisa, dan sudut tooltip
+  tidak lagi hitam.
+- Panel mixer bisa di-scroll vertikal saat tingginya kurang, sehingga
+  baris-baris strip tidak saling menumpuk.
+
+### Lainnya
+- README kini berbahasa Inggris sebagai default; versi Indonesia dipindah ke
+  `README.id.md`.
+
 ## [v1.4.0] - 2026-11-26
 
 ### Ditambahkan
@@ -144,6 +184,7 @@ Rilis beta pertama.
   recording audio/MIDI, undo/redo, time signature 4/4 sampai 12/8,
   metronome dengan count-in, dan export WAV.
 
+[Unreleased]: https://github.com/djrecycle/DJR_Studio/compare/v1.4.0...HEAD
 [v1.1.0]: https://github.com/djrecycle/DJR_Studio/releases/tag/v1.1.0
 [v1.0.0]: https://github.com/djrecycle/DJR_Studio/releases/tag/v1.0.0
 [v0.2.1-beta]: https://github.com/djrecycle/DJR_Studio/releases/tag/v0.2.1-beta
