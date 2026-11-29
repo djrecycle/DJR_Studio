@@ -2031,6 +2031,52 @@ int main()
         check(midi.takeRecordedNotes().isEmpty(), "nothing is captured once disarmed");
     }
 
+    // --- A controller ticked in Preferences -> MIDI reaches the engine ------
+    // Ticking an input only opens it in the device manager; MidiEngine has to
+    // be listening to it as well, or the controller shows up, opens, and is
+    // never heard. ALSA's kernel "Midi Through" port loops what is sent to it
+    // back out as an input, so it stands in for a real controller here.
+    {
+        juce::String throughInput, throughOutput;
+
+        for (const auto& device : juce::MidiInput::getAvailableDevices())
+            if (device.name.containsIgnoreCase("Midi Through"))
+                throughInput = device.identifier;
+
+        for (const auto& device : juce::MidiOutput::getAvailableDevices())
+            if (device.name.containsIgnoreCase("Midi Through"))
+                throughOutput = device.identifier;
+
+        auto output = throughOutput.isNotEmpty() ? juce::MidiOutput::openDevice(throughOutput) : nullptr;
+
+        if (throughInput.isEmpty() || output == nullptr)
+        {
+            std::cout << "skip : no ALSA Midi Through port, hardware MIDI input check skipped\n";
+        }
+        else
+        {
+            juce::AudioDeviceManager devices;
+            djr::Transport inputTransport;
+            djr::MidiEngine midi(devices, inputTransport);
+
+            // What the Preferences checkbox does.
+            devices.setMidiInputDeviceEnabled(throughInput, true);
+
+            output->sendMessageNow(juce::MidiMessage::noteOn(1, 64, 0.5f));
+
+            const auto deadline = juce::Time::getMillisecondCounter() + 2000;
+
+            while (midi.getLastNote() != 64 && juce::Time::getMillisecondCounter() < deadline)
+                juce::Thread::sleep(5);
+
+            check(midi.getLastNote() == 64,
+                  "a note from an input enabled in the device manager reaches MidiEngine");
+
+            output->sendMessageNow(juce::MidiMessage::noteOff(1, 64));
+            devices.setMidiInputDeviceEnabled(throughInput, false);
+        }
+    }
+
     // --- Time stretch: the tempo moves, the pitch does not ------------------
     {
         const auto stretchRate = 44100.0;

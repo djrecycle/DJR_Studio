@@ -1,7 +1,5 @@
 #include "MidiEngine.h"
 
-#include "utils/Logger.h"
-
 namespace djr
 {
 
@@ -16,55 +14,17 @@ MidiEngine::MidiEngine(juce::AudioDeviceManager& manager, Transport& transportTo
     noteStartBeats.fill(0.0);
     noteVelocities.fill(0.0f);
     noteHeld.fill(false);
+
+    // An empty identifier means "every enabled input": the device manager opens
+    // whatever is ticked in Preferences -> MIDI, but without a callback the
+    // notes were opened, received and dropped - the controller showed up and
+    // stayed silent.
+    deviceManager.addMidiInputDeviceCallback({}, this);
 }
 
 MidiEngine::~MidiEngine()
 {
-    if (activeInputIdentifier.isNotEmpty())
-    {
-        deviceManager.removeMidiInputDeviceCallback(activeInputIdentifier, this);
-        deviceManager.setMidiInputDeviceEnabled(activeInputIdentifier, false);
-    }
-}
-
-juce::Array<juce::MidiDeviceInfo> MidiEngine::getAvailableInputs() const
-{
-    return juce::MidiInput::getAvailableDevices();
-}
-
-bool MidiEngine::setInputDevice(const juce::String& identifier)
-{
-    if (activeInputIdentifier == identifier)
-        return true;
-
-    if (activeInputIdentifier.isNotEmpty())
-    {
-        deviceManager.removeMidiInputDeviceCallback(activeInputIdentifier, this);
-        deviceManager.setMidiInputDeviceEnabled(activeInputIdentifier, false);
-    }
-
-    activeInputIdentifier.clear();
-
-    if (identifier.isEmpty())
-        return true;
-
-    const auto devices = getAvailableInputs();
-    const auto exists = std::any_of(devices.begin(), devices.end(),
-                                    [&identifier] (const auto& device) { return device.identifier == identifier; });
-
-    if (! exists)
-        return false;
-
-    deviceManager.setMidiInputDeviceEnabled(identifier, true);
-    deviceManager.addMidiInputDeviceCallback(identifier, this);
-    activeInputIdentifier = identifier;
-    Logger::write("MIDI input selected: " + identifier);
-    return true;
-}
-
-juce::String MidiEngine::getCurrentInputIdentifier() const
-{
-    return activeInputIdentifier;
+    deviceManager.removeMidiInputDeviceCallback({}, this);
 }
 
 int MidiEngine::getLastNote() const noexcept
