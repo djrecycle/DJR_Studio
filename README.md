@@ -23,12 +23,9 @@ A native Linux DAW built with C++20, JUCE 8, and CMake. MIDI, audio, VST3/LV2/
 LADSPA plugins, a mixer, a piano roll, and a step sequencer, all in one FL
 Studio-style shell of floating panels.
 
-> **Status: v1.4.0.** You can already build patterns, record, mix with
+> **Status: v1.5.0.** You can already build patterns, record, mix with
 > automation and bus routing, and export to WAV — but it has not been tested
 > on many distros yet. Save your important work often.
->
-> Items marked **(next release)** are already on `master` but not yet in a
-> tagged release — build from source to try them.
 
 ![DJR_Studio](docs/screenshots/overview.png)
 
@@ -59,7 +56,7 @@ Studio-style shell of floating panels.
 - Seven tools: Select (note marquee, move & delete groups), Draw (sweep
   notes), Delete, Mute, Slice, Zoom, Playback.
 - Note names drawn inside each note block, spelled like the keyboard labels,
-  so a MIDI part can be read at a glance. **(next release)**
+  so a MIDI part can be read at a glance.
 - Scale/key highlighting and a chord stamp with a categorized chord menu.
 - **Quantize ▾** with a choice of grid (follow snap, 1/16, 1/8, 1 beat,
   1/2 bar, 1 bar); **Ctrl+Q** repeats the last grid. Applies to the selected
@@ -77,16 +74,15 @@ Studio-style shell of floating panels.
 
 - Insert FX slots on every strip, above the fader: click a name to open the
   plugin, the dot to bypass it, right-click to move or remove; **+ FX** loads
-  an effect from the plugin library. **(next release)**
+  an effect from the plugin library.
 - Three-band EQ per channel (low shelf, mid bell with adjustable frequency,
   high shelf), placed after the inserts and before the fader, with an editor
   that shows the response curve. Skipped entirely when off or flat.
-  **(next release)**
 - Send/bus routing: a track can send to other buses via pre- or post-fader
   sends, or have its own output routed directly to a bus.
 - Each send has its own row on the strip (drag, mouse wheel in 0.5 dB steps,
   double-click for 0 dB, right-click for bus and pre/post); **+ Send** can
-  create a new bus on the spot. **(next release)**
+  create a new bus on the spot.
 - Per-track freeze: renders to a file and plays back only that render, with
   instruments & inserts taken off the CPU until unfrozen.
 - Automatic plugin delay compensation, so tracks with different plugin
@@ -114,7 +110,6 @@ Studio-style shell of floating panels.
   to 1024 samples with their latency in ms, a live latency readout, and a
   **Use JACK (lowest latency)** button that sets the JACK/PipeWire period and
   restores it on quit. The device setup is remembered between sessions.
-  **(next release)**
 - Audio (WAV) and MIDI recording, with metronome and count-in.
 - Time signatures from 4/4 to 12/8.
 - 64-step undo/redo for all clip and note edits.
@@ -128,14 +123,14 @@ Studio-style shell of floating panels.
 - Automatic interface scale for large screens (1440p/4K):
   **Preferences → Appearance → Interface scale** — Auto or 75–250%.
 - Shortcut buttons in the transport header to show or hide the Playlist,
-  Editor, Mixer, Plugins, and Insert Chain panels. **(next release)**
+  Editor, Mixer, Plugins, and Insert Chain panels.
 - The UI no longer repaints while idle, so the mouse stays responsive even
-  with a maximized window. **(next release)**
+  with a maximized window.
 
 ## Install from `.deb`
 
 ```bash
-sudo apt install ./djr-studio-1.4.0-Linux.deb
+sudo apt install ./djr-studio-1.5.0-Linux.deb
 ```
 
 Launch it from the application menu (**DJR_Studio**) or from a terminal:
