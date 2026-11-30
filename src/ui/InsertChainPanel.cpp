@@ -8,8 +8,8 @@ namespace djr
 namespace
 {
     constexpr int headerHeight = Metrics::panelToolbarHeight;
-    constexpr int captionHeight = 15;
-    constexpr int rowHeight = 22;
+    constexpr int captionHeight = 17;
+    constexpr int rowHeight = 25;
     constexpr int rowGap = 3;
     constexpr int contentPadding = 7;
 }
@@ -40,7 +40,7 @@ void InsertChainPanel::paint(juce::Graphics& g)
     headerContent.removeFromLeft(6);
 
     const auto trackName = track != nullptr ? track->getName() : juce::String(TRANS("No track"));
-    const auto nameFont = Theme::ui(12.0f, true);
+    const auto nameFont = Theme::ui(13.0f, true);
     const auto nameWidth = Theme::textWidth(nameFont, trackName);
 
     g.setColour(Theme::text());
@@ -59,7 +59,7 @@ void InsertChainPanel::paint(juce::Graphics& g)
                               : juce::String("AUDIO");
 
         g.setColour(Theme::faintText());
-        g.setFont(Theme::mono(9.5f));
+        g.setFont(Theme::mono(10.5f));
         g.drawText(kind, headerContent, juce::Justification::centredLeft, true);
     }
 
@@ -100,12 +100,12 @@ void InsertChainPanel::paint(juce::Graphics& g)
         if (! empty)
         {
             g.setColour(Theme::faintText());
-            g.setFont(Theme::mono(9.5f));
+            g.setFont(Theme::mono(10.5f));
             g.drawText("SYNTH", content.removeFromRight(38), juce::Justification::centredRight, false);
         }
 
         g.setColour(empty ? Theme::faintText() : Theme::text());
-        g.setFont(Theme::ui(11.5f));
+        g.setFont(Theme::ui(12.5f));
         g.drawText(empty ? TRANS("No instrument yet") : instrumentName,
                    content, juce::Justification::centredLeft, true);
     }
@@ -159,14 +159,14 @@ void InsertChainPanel::paint(juce::Graphics& g)
             // The real format, not a fixed label: with LV2 and VST3 side by side
             // it is the difference between a plugin's own editor and a generic one.
             g.setColour(Theme::faintText().withMultipliedAlpha(dim));
-            g.setFont(Theme::mono(9.5f));
+            g.setFont(Theme::mono(10.5f));
             g.drawText(i < pluginFormats.size() ? pluginFormats[i] : juce::String(),
-                       content.removeFromRight(34), juce::Justification::centredRight, false);
+                       content.removeFromRight(40), juce::Justification::centredRight, false);
         }
 
         g.setColour((isDropSlot ? Theme::faintText() : Theme::text()).withMultipliedAlpha(dim));
-        g.setFont(Theme::ui(11.5f));
-        g.drawText(isDropSlot ? TRANS("Click to load the selected plugin")
+        g.setFont(Theme::ui(12.5f));
+        g.drawText(isDropSlot ? TRANS("+ Load selected plugin")
                               : bypassed ? pluginNames[i] + " (" + TRANS("bypassed") + ")"
                                          : pluginNames[i],
                    content,
@@ -316,6 +316,11 @@ void InsertChainPanel::setOpenEditorCallback(std::function<void(int)> callback)
 void InsertChainPanel::refresh()
 {
     repaint();
+}
+
+int InsertChainPanel::getPreferredHeight() const
+{
+    return getRowBounds(getNumRows() - 1).getBottom() + 7;
 }
 
 bool InsertChainPanel::isShowingMaster() const noexcept

@@ -36,8 +36,17 @@ juce::String get(const juce::String& key, const juce::String& fallback)
 
 void set(const juce::String& key, const juce::String& value)
 {
+    juce::StringPairArray values;
+    values.set(key, value);
+    setAll(values);
+}
+
+void setAll(const juce::StringPairArray& values)
+{
     auto settings = load();
-    settings.setValue(key, value);
+
+    for (const auto& key : values.getAllKeys())
+        settings.setValue(key, values[key]);
 
     const auto file = getSettingsFile();
     file.getParentDirectory().createDirectory();

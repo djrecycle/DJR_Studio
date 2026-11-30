@@ -127,6 +127,7 @@ set(DJR_STUDIO_SOURCES
     src/app/Settings.cpp
     src/app/TypingKeyboard.cpp
     src/app/UiScale.cpp
+    src/app/UserPreferences.cpp
     src/audio/AudioEngine.cpp
     src/audio/JackServer.cpp
     src/audio/ExternalAppBridge.cpp
@@ -163,6 +164,7 @@ set(DJR_STUDIO_SOURCES
     src/ui/PreferencesDialog.cpp
     src/ui/Icons.cpp
     src/ui/UiControls.cpp
+    src/ui/TrackNameEditor.cpp
     src/ui/DJRLookAndFeel.cpp
     src/ui/Theme.cpp
     src/utils/FileUtils.cpp)

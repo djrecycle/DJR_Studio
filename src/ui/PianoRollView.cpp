@@ -33,7 +33,7 @@ namespace
     /** The bar-number strip along the top, the same height as the playlist's so
         the two read as one timeline seen twice.
     */
-    constexpr int rulerHeight = 18;
+    constexpr int rulerHeight = 21;
     /** How far ahead of the main note a flam's grace note lands, in beats. */
     constexpr double flamOffsetBeats = 0.08;
     /** A flam's grace note is struck softer than the one it leads into. */
@@ -230,7 +230,7 @@ void PianoRollView::paint(juce::Graphics& g)
                                                                  : juce::Colour::fromString("ff3a4152").withAlpha(0.45f))
                   : black                               ? Theme::mutedText()
                                                         : juce::Colour::fromString("ff3a4152"));
-        g.setFont(Theme::mono(9.0f));
+        g.setFont(Theme::mono(11.5f));
         g.drawText(juce::MidiMessage::getMidiNoteName(pitch, true, true, 3),
                    0, y, keyboardWidth - 4, keyHeight,
                    juce::Justification::centredRight, false);
@@ -292,7 +292,7 @@ void PianoRollView::paint(juce::Graphics& g)
             if (keyHeight >= 8)
             {
                 const auto label = juce::MidiMessage::getMidiNoteName(notes[i].pitch, true, true, 3);
-                const auto font = Theme::mono(juce::jmin(10.0f, static_cast<float>(keyHeight - 2)));
+                const auto font = Theme::mono(juce::jmin(12.0f, static_cast<float>(keyHeight - 2)));
 
                 // A note that starts left of the view keeps its name at the
                 // visible edge, instead of scrolling it out of sight.
@@ -351,7 +351,7 @@ void PianoRollView::paint(juce::Graphics& g)
                 continue;
 
             g.setColour(Theme::mutedText());
-            g.setFont(Theme::mono(10.0f));
+            g.setFont(Theme::mono(12.0f));
             g.drawText(juce::String(static_cast<int>(std::round(beat / beatsPerBar)) + 1),
                        x + 4, ruler.getY(), 34, ruler.getHeight(),
                        juce::Justification::centredLeft, false);

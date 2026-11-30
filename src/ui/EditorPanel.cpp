@@ -11,8 +11,15 @@ namespace djr
 namespace
 {
     constexpr int tabStripHeight = Metrics::panelToolbarHeight;
-    constexpr int velocityLaneHeight = 52;
-    constexpr int keyboardHeight = 34;
+    constexpr int velocityLaneHeight = 56;
+    constexpr int keyboardHeight = 38;
+    constexpr int toolButtonSize = 22;
+    constexpr int toolButtonPitch = toolButtonSize + 2;
+    constexpr int helperBadgeWidth = 116;
+    constexpr int velocityToggleWidth = 64;
+    constexpr int followButtonWidth = 22;
+    constexpr int fullQuantizeWidth = 82;
+    constexpr int compactQuantizeWidth = 32;
 }
 
 void EditorPanel::KeyboardBridge::handleNoteOn(juce::MidiKeyboardState*, int channel, int note, float velocity)
@@ -62,7 +69,7 @@ EditorPanel::EditorPanel(PianoRollModel& modelToUse, Transport& transport)
     addAndMakeVisible(velocityLane);
     addChildComponent(stepSequencer);
 
-    keyboard.setKeyWidth(11.0f);
+    keyboard.setKeyWidth(13.0f);
     keyboard.setLowestVisibleKey(48);
     keyboard.setScrollButtonsVisible(false);
     keyboard.setColour(juce::MidiKeyboardComponent::shadowColourId, juce::Colours::transparentBlack);
@@ -161,15 +168,18 @@ void EditorPanel::paint(juce::Graphics& g)
     const auto bounds = getLocalBounds();
     g.fillAll(Theme::panelDeep());
 
-    auto strip = bounds.withHeight(tabStripHeight);
+    auto strip = bounds.withHeight(getStripHeight());
     g.setColour(Theme::panel());
     g.fillRect(strip);
     g.setColour(Theme::outline());
     g.fillRect(strip.removeFromBottom(1));
 
     // Right hand info cluster ------------------------------------------------
-    auto info = bounds.withHeight(tabStripHeight).withTrimmedRight(8);
-    info.setLeft(juce::jmax(info.getX(), getPatternLengthBounds().getRight() + 8));
+    auto info = getToolRow().withTrimmedRight(8);
+
+    if (! usesTwoRows())
+        info.setLeft(juce::jmax(info.getX(), getPatternLengthBounds().getRight() + 8));
+
     const auto noteCount = model.getNotes().size();
 
     const auto drawDivider = [&g] (juce::Rectangle<int> area)
@@ -180,7 +190,7 @@ void EditorPanel::paint(juce::Graphics& g)
 
     auto toggleArea = velocityToggle.getBounds();
     g.setColour(velocityLaneVisible ? Theme::accent() : Theme::mutedText());
-    g.setFont(Theme::ui(11.0f));
+    g.setFont(Theme::ui(12.5f));
     g.drawText("Velocity", toggleArea, juce::Justification::centred, false);
 
     // Drawn as a chip like the Key | Chord badge, so it reads as something
@@ -208,12 +218,12 @@ void EditorPanel::paint(juce::Graphics& g)
     // Only an at-a-glance count, so it is the first thing to go when the
     // strip is too narrow - rather than being drawn under the Key | Chord badge.
     const auto notesText = juce::String(noteCount) + " notes";
-    const auto notesWidth = Theme::textWidth(Theme::ui(11.0f), notesText);
+    const auto notesWidth = Theme::textWidth(Theme::ui(12.5f), notesText);
 
     if (info.getRight() - notesWidth - 11 >= getLeftClusterRight() + 8)
     {
         g.setColour(Theme::mutedText());
-        g.setFont(Theme::ui(11.0f));
+        g.setFont(Theme::ui(12.5f));
         g.drawText(notesText, info.removeFromRight(notesWidth), juce::Justification::centredRight, false);
 
         drawDivider(info.removeFromRight(11));
@@ -225,7 +235,7 @@ void EditorPanel::paint(juce::Graphics& g)
         g.setColour(enabled ? Theme::control() : Theme::control().withAlpha(0.4f));
         g.fillRoundedRectangle(area.toFloat(), 3.0f);
         g.setColour(enabled ? Theme::text() : Theme::faintText());
-        g.setFont(Theme::mono(10.0f));
+        g.setFont(Theme::mono(11.5f));
         g.drawText(glyph, area, juce::Justification::centred, false);
     };
 
@@ -235,7 +245,7 @@ void EditorPanel::paint(juce::Graphics& g)
 
     const auto nameArea = getPatternNameBounds();
     g.setColour(Theme::accent());
-    g.setFont(Theme::mono(11.0f, true));
+    g.setFont(Theme::mono(12.5f, true));
     g.drawText(patternName.isNotEmpty() ? patternName : "PAT " + juce::String(activePattern + 1),
                nameArea,
                juce::Justification::centredLeft,
@@ -246,7 +256,7 @@ void EditorPanel::paint(juce::Graphics& g)
     if (trackName.isNotEmpty())
     {
         g.setColour(Theme::mutedText());
-        g.setFont(Theme::ui(10.5f));
+        g.setFont(Theme::ui(12.0f));
         g.drawText(trackName,
                    nameArea.withX(nameArea.getRight() + 6).withWidth(110),
                    juce::Justification::centredLeft,
@@ -258,7 +268,7 @@ void EditorPanel::paint(juce::Graphics& g)
     g.setColour(Theme::control());
     g.fillRoundedRectangle(lengthArea.toFloat(), 3.0f);
     g.setColour(patternLengthLocked ? Theme::amber() : Theme::mutedText());
-    g.setFont(Theme::mono(10.0f));
+    g.setFont(Theme::mono(11.5f));
     const auto barBeats = pianoRoll.getBeatsPerBar();
     g.drawText(juce::String(patternLengthBeats / barBeats, patternLengthBeats < barBeats ? 2 : 0) + " bar"
                    + (patternLengthLocked ? "*" : ""),
@@ -287,7 +297,7 @@ void EditorPanel::paint(juce::Graphics& g)
             ? Chord::shortNameFor(pianoRoll.getActiveChordType())
             : juce::String(TRANS("Chord"));
 
-        g.setFont(Theme::mono(10.0f));
+        g.setFont(Theme::mono(11.5f));
         const auto scaleArea = badge.removeFromLeft(badge.getWidth() / 2);
         g.setColour(scaleActive ? Theme::accent() : Theme::mutedText());
         g.drawText(scaleText, scaleArea, juce::Justification::centred, false);
@@ -304,7 +314,7 @@ juce::Rectangle<int> EditorPanel::getPatternNameBounds() const
 {
     const auto next = getNextPatternBounds();
     const auto text = patternName.isNotEmpty() ? patternName : "PAT " + juce::String(activePattern + 1);
-    const auto width = juce::jlimit(42, 150, Theme::textWidth(Theme::mono(11.0f, true), text) + 6);
+    const auto width = juce::jlimit(42, 150, Theme::textWidth(Theme::mono(12.5f, true), text) + 6);
 
     return juce::Rectangle<int>(next.getRight() + 5, next.getY(), width, next.getHeight());
 }
@@ -316,8 +326,8 @@ juce::Rectangle<int> EditorPanel::getPatternLengthBounds() const
     const auto name = trackName.isEmpty()
         ? getPatternNameBounds()
         : getPatternNameBounds().withWidth(getPatternNameBounds().getWidth() + 6
-                                               + juce::jmin(110, Theme::textWidth(Theme::ui(10.5f), trackName) + 4));
-    return juce::Rectangle<int>(name.getRight() + 8, name.getY(), 48, name.getHeight());
+                                               + juce::jmin(110, Theme::textWidth(Theme::ui(12.0f), trackName) + 4));
+    return juce::Rectangle<int>(name.getRight() + 8, name.getY(), 56, name.getHeight());
 }
 int EditorPanel::getLeftClusterRight() const
 {
@@ -331,9 +341,36 @@ juce::Rectangle<int> EditorPanel::getHelperBadgeBounds() const
 {
     // Right after the tool chips, level with the Piano Roll tab rather than
     // tucked into one of the roll's own cramped corners.
-    const auto strip = getLocalBounds().withHeight(tabStripHeight).reduced(5, 0);
-    const auto toolsRight = getPatternLengthBounds().getRight() + 10 + toolButtons.size() * 21;
-    return juce::Rectangle<int>(toolsRight + 8, strip.getY() + 4, 100, tabStripHeight - 8);
+    const auto toolsRight = getToolsLeft() + toolButtons.size() * toolButtonPitch;
+    return juce::Rectangle<int>(toolsRight + 8, getToolRow().getY() + 4, helperBadgeWidth, tabStripHeight - 8);
+}
+
+bool EditorPanel::usesTwoRows() const
+{
+    // Beside the mixer the editor is narrower than its strip: rather than the
+    // tools running under the buttons on the right, they get a row of their
+    // own. Only the roll has tools; the step sequencer's strip always fits.
+    const auto needed = getPatternLengthBounds().getRight() + 10
+                      + toolButtons.size() * toolButtonPitch + 8 + helperBadgeWidth + 8
+                      + compactQuantizeWidth + 6 + followButtonWidth + velocityToggleWidth + 5;
+
+    return pianoRollVisible && getWidth() < needed;
+}
+
+int EditorPanel::getStripHeight() const
+{
+    return usesTwoRows() ? tabStripHeight * 2 : tabStripHeight;
+}
+
+juce::Rectangle<int> EditorPanel::getToolRow() const
+{
+    return getLocalBounds().withHeight(tabStripHeight)
+                           .withY(usesTwoRows() ? tabStripHeight : 0);
+}
+
+int EditorPanel::getToolsLeft() const
+{
+    return usesTwoRows() ? 5 : getPatternLengthBounds().getRight() + 10;
 }
 
 juce::Rectangle<int> EditorPanel::getInstrumentNameBounds() const
@@ -347,7 +384,7 @@ juce::Rectangle<int> EditorPanel::getInstrumentNameBounds() const
     // an invisible region that swallows clicks is worse than none at all.
     const auto width = trackName.isEmpty()
         ? 0
-        : juce::jmin(110, Theme::textWidth(Theme::ui(10.5f), trackName) + 4);
+        : juce::jmin(110, Theme::textWidth(Theme::ui(12.0f), trackName) + 4);
 
     return juce::Rectangle<int>(nameArea.getRight() + 6, nameArea.getY(), width, nameArea.getHeight());
 }
@@ -594,14 +631,16 @@ void EditorPanel::mouseDown(const juce::MouseEvent& event)
 void EditorPanel::resized()
 {
     auto area = getLocalBounds();
-    auto strip = area.removeFromTop(tabStripHeight).reduced(5, 0);
+    area.removeFromTop(getStripHeight());
 
-    pianoRollTab.setBounds(strip.removeFromLeft(pianoRollTab.getPreferredWidth()));
-    strip.removeFromLeft(2);
-    stepSequencerTab.setBounds(strip.removeFromLeft(stepSequencerTab.getPreferredWidth()));
+    auto tabs = getLocalBounds().withHeight(tabStripHeight).reduced(5, 0);
+    pianoRollTab.setBounds(tabs.removeFromLeft(pianoRollTab.getPreferredWidth()));
+    tabs.removeFromLeft(2);
+    stepSequencerTab.setBounds(tabs.removeFromLeft(stepSequencerTab.getPreferredWidth()));
 
-    velocityToggle.setBounds(strip.removeFromRight(58).withSizeKeepingCentre(58, 16));
-    followButton.setBounds(strip.removeFromRight(19).withSizeKeepingCentre(18, 18));
+    auto strip = getToolRow().reduced(5, 0);
+    velocityToggle.setBounds(strip.removeFromRight(velocityToggleWidth).withSizeKeepingCentre(velocityToggleWidth, 18));
+    followButton.setBounds(strip.removeFromRight(followButtonWidth).withSizeKeepingCentre(21, 21));
     strip.removeFromRight(2);
 
     // The right-hand cluster is laid out from the right and the tools and
@@ -609,20 +648,18 @@ void EditorPanel::resized()
     // with the browser and plugin panels open) they met and the badge was
     // painted over the middle of "Quantize". paint() drops the note count
     // first; if the full chip still does not fit, it shrinks to "Q".
-    constexpr int fullQuantizeWidth = 72;
-    constexpr int compactQuantizeWidth = 30;
     compactQuantize = strip.getRight() - fullQuantizeWidth < getLeftClusterRight() + 8;
     const auto quantizeWidth = compactQuantize ? compactQuantizeWidth : fullQuantizeWidth;
-    quantizeButton.setBounds(strip.removeFromRight(quantizeWidth).withSizeKeepingCentre(quantizeWidth, 16));
+    quantizeButton.setBounds(strip.removeFromRight(quantizeWidth).withSizeKeepingCentre(quantizeWidth, 18));
     strip.removeFromRight(4);
 
     // Tools sit after the pattern controls, in the gap before the note count.
-    auto tools = strip.withX(getPatternLengthBounds().getRight() + 10)
-                      .withWidth(toolButtons.size() * 21);
+    auto tools = strip.withX(getToolsLeft())
+                      .withWidth(toolButtons.size() * toolButtonPitch);
 
     for (auto* button : toolButtons)
     {
-        button->setBounds(tools.removeFromLeft(19).withSizeKeepingCentre(19, 19));
+        button->setBounds(tools.removeFromLeft(toolButtonSize).withSizeKeepingCentre(toolButtonSize, toolButtonSize));
         tools.removeFromLeft(2);
     }
 
@@ -786,7 +823,7 @@ void EditorPanel::buttonClicked(juce::Button* button)
 void EditorPanel::changeListenerCallback(juce::ChangeBroadcaster* source)
 {
     juce::ignoreUnused(source);
-    repaint(getLocalBounds().withHeight(tabStripHeight));
+    repaint(getLocalBounds().withHeight(getStripHeight()));
 }
 
 void EditorPanel::refreshTabs()

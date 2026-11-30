@@ -8,9 +8,12 @@ namespace djr
 
 namespace
 {
-    constexpr int mixerHeaderHeight = 20;
-    constexpr int stripWidth = 72;
+    constexpr int mixerHeaderHeight = 22;
+    constexpr int stripWidth = 84;
     constexpr int stripGap = 3;
+    constexpr int insertColumnWidth = 204;
+    /** Space around the two columns that do not scroll. */
+    constexpr int columnGap = 6;
 }
 
 void MixerView::StripHolder::resized()
@@ -24,15 +27,25 @@ void MixerView::StripHolder::resized()
     }
 }
 
-MixerView::MixerView(Mixer& mixerToUse)
-    : mixer(mixerToUse)
+MixerView::MixerView(Mixer& mixerToUse, InsertChainPanel& insertChainToShow)
+    : mixer(mixerToUse), insertChain(insertChainToShow)
 {
     viewport.setViewedComponent(&holder, false);
     // Vertical too, when the panel is shorter than a strip can be: inserts,
     // EQ and sends added rows, and squeezed they stacked onto each other.
     viewport.setScrollBarsShown(true, true);
     viewport.setScrollBarThickness(8);
+    viewport.onScrolled = [this] { layOutMaster(); };
     addAndMakeVisible(viewport);
+
+    masterClip.setInterceptsMouseClicks(false, true);
+    addAndMakeVisible(masterClip);
+
+    // A chain longer than the mixer is tall scrolls on its own.
+    insertViewport.setViewedComponent(&insertChain, false);
+    insertViewport.setScrollBarsShown(true, false);
+    insertViewport.setScrollBarThickness(8);
+    addAndMakeVisible(insertViewport);
 
     refreshStrips();
     startTimerHz(10);
@@ -61,15 +74,15 @@ void MixerView::paint(juce::Graphics& g)
             ++busCount;
 
     g.setColour(Theme::faintText());
-    g.setFont(Theme::mono(10.0f));
+    g.setFont(Theme::mono(11.5f));
     g.drawText(juce::String(mixer.getNumTracks() - busCount + 1) + " channels - "
                    + juce::String(busCount) + " bus",
-               content.removeFromLeft(140),
+               content.removeFromLeft(180),
                juce::Justification::centredLeft,
                false);
 
     g.setColour(Theme::mutedText());
-    g.setFont(Theme::mono(10.0f));
+    g.setFont(Theme::mono(11.5f));
     g.drawText(getMasterReadout(), content, juce::Justification::centredRight, false);
 }
 
@@ -93,6 +106,8 @@ void MixerView::timerCallback()
         holder.resized();
     }
 
+    layOutInsertChain();
+
     const auto readout = getMasterReadout();
 
     if (readout == lastMasterReadout || isCoveredByPanelAbove(*this))
@@ -109,9 +124,22 @@ int MixerView::getPreferredHeight() const
     return mixerHeaderHeight + 10 + getStripsMinimumHeight() + 9;
 }
 
+int MixerView::getPreferredWidth() const
+{
+    // The strips and their scroll bar, the master, the insert chain, and the
+    // 6 px inset either side.
+    auto width = holder.strips.size() * (stripWidth + stripGap) + viewport.getScrollBarThickness()
+               + columnGap + stripWidth + 12;
+
+    if (insertChainVisible)
+        width += columnGap + insertColumnWidth;
+
+    return width;
+}
+
 int MixerView::getStripsMinimumHeight() const
 {
-    auto minimum = 1;
+    auto minimum = masterStrip != nullptr ? masterStrip->getMinimumHeight() : 1;
 
     for (auto* strip : holder.strips)
         minimum = juce::jmax(minimum, strip->getMinimumHeight());
@@ -121,12 +149,93 @@ int MixerView::getStripsMinimumHeight() const
 
 void MixerView::resized()
 {
-    viewport.setBounds(getLocalBounds().withTrimmedTop(mixerHeaderHeight).reduced(6, 5));
+    auto area = getLocalBounds().withTrimmedTop(mixerHeaderHeight).reduced(6, 5);
+
+    // Narrower than one strip, the master and the column, the column is what
+    // goes: the chain is still reachable from the strips, the strips from
+    // nowhere else.
+    const auto columnFits = area.getWidth() >= insertColumnWidth + stripWidth * 2 + columnGap * 2;
+    insertViewport.setVisible(insertChainVisible && columnFits);
+
+    if (insertViewport.isVisible())
+    {
+        insertViewport.setBounds(area.removeFromRight(insertColumnWidth));
+        area.removeFromRight(columnGap);
+    }
+
+    masterClip.setBounds(area.removeFromRight(juce::jmin(stripWidth, area.getWidth())));
+    area.removeFromRight(juce::jmin(columnGap, area.getWidth()));
+    viewport.setBounds(area);
 
     const auto count = holder.strips.size();
     laidOutMinimumHeight = getStripsMinimumHeight();
     holder.setSize(juce::jmax(1, count * (stripWidth + stripGap)),
                    juce::jmax(laidOutMinimumHeight, viewport.getHeight() - 9));
+
+    layOutMaster();
+    layOutInsertChain();
+}
+
+void MixerView::layOutMaster()
+{
+    // In step with the strips: as tall as they are, and scrolled as far up.
+    if (masterStrip != nullptr)
+        masterStrip->setBounds(0, -viewport.getViewPositionY(), masterClip.getWidth(), holder.getHeight());
+}
+
+void MixerView::layOutInsertChain()
+{
+    if (! insertViewport.isVisible())
+        return;
+
+    const auto needed = insertChain.getPreferredHeight();
+    const auto scrolls = needed > insertViewport.getHeight();
+
+    insertChain.setSize(insertViewport.getWidth() - (scrolls ? insertViewport.getScrollBarThickness() : 0),
+                        juce::jmax(needed, insertViewport.getHeight()));
+}
+
+void MixerView::mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel)
+{
+    // Over the master, the header or the gaps: scroll the strips from there too.
+    if (! viewport.useMouseWheelMoveIfNeeded(event.getEventRelativeTo(&viewport), wheel))
+        juce::Component::mouseWheelMove(event, wheel);
+}
+
+void MixerView::setInsertChainVisible(bool shouldBeVisible)
+{
+    if (insertChainVisible == shouldBeVisible)
+        return;
+
+    insertChainVisible = shouldBeVisible;
+    resized();
+    scrollToStrip(selectedTrack);
+    repaint();
+}
+
+bool MixerView::isInsertChainVisible() const noexcept
+{
+    return insertChainVisible;
+}
+
+bool MixerView::isSelectedMaster() const noexcept
+{
+    return selectedTrack == Mixer::masterTrackIndex;
+}
+
+void MixerView::scrollToStrip(int trackIndex)
+{
+    if (! juce::isPositiveAndBelow(trackIndex, holder.strips.size()))
+        return;
+
+    const auto left = holder.strips[trackIndex]->getX();
+    const auto right = left + stripWidth;
+    const auto view = viewport.getViewPosition();
+
+    if (left < view.x)
+        viewport.setViewPosition(left, view.y);
+    else if (right > view.x + viewport.getViewWidth())
+        viewport.setViewPosition(right - viewport.getViewWidth(), view.y);
 }
 
 void MixerView::setDeviceInputCount(int count)
@@ -200,9 +309,19 @@ void MixerView::refreshStrips()
         }
     }
 
-    auto* master = holder.strips.add(new MixerChannelStrip(mixer.getMasterBus(), mixer.getMasterTrack()));
-    wireInserts(*master, Mixer::masterTrackIndex);
-    holder.addAndMakeVisible(master);
+    if (masterStrip == nullptr)
+    {
+        masterStrip = std::make_unique<MixerChannelStrip>(mixer.getMasterBus(), mixer.getMasterTrack());
+        wireInserts(*masterStrip, Mixer::masterTrackIndex);
+        masterStrip->onSelected = [this]
+        {
+            if (trackSelectedCallback)
+                trackSelectedCallback(Mixer::masterTrackIndex);
+        };
+        masterClip.addAndMakeVisible(*masterStrip);
+    }
+
+    masterStrip->setSelected(isSelectedMaster());
 
     resized();
     holder.resized();
@@ -222,11 +341,19 @@ void MixerView::wireInserts(MixerChannelStrip& strip, int trackIndex)
 
 void MixerView::setSelectedTrack(int trackIndex)
 {
+    const auto changed = selectedTrack != trackIndex;
     selectedTrack = trackIndex;
 
     for (int i = 0; i < holder.strips.size(); ++i)
-        if (auto* strip = holder.strips[i])
-            strip->setSelected(! strip->isMaster() && i == selectedTrack);
+        holder.strips[i]->setSelected(i == selectedTrack);
+
+    if (masterStrip != nullptr)
+        masterStrip->setSelected(isSelectedMaster());
+
+    // Only for a new selection: this is also called to refresh the same one,
+    // and that must not pull the strips back from wherever they were scrolled.
+    if (changed)
+        scrollToStrip(selectedTrack);
 }
 
 void MixerView::setTrackSelectedCallback(std::function<void(int)> callback)

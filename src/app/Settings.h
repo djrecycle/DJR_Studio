@@ -16,6 +16,8 @@ namespace Settings
 {
     juce::String get(const juce::String& key, const juce::String& fallback = {});
     void set(const juce::String& key, const juce::String& value);
+    /** Several at once, in one write. */
+    void setAll(const juce::StringPairArray& values);
 }
 
 } // namespace djr

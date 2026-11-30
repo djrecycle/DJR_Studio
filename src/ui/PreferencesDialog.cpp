@@ -10,7 +10,8 @@ namespace djr
 namespace
 {
     constexpr int cardWidth = 780;
-    constexpr int cardHeight = 500;
+    constexpr int cardHeight = 548;
+    constexpr int footerHeight = 48;
     constexpr int sidebarWidth = 186;
     constexpr int sidebarItemHeight = 30;
     constexpr int contentPadding = 18;
@@ -49,6 +50,12 @@ PreferencesDialog::PreferencesDialog(juce::AudioDeviceManager& deviceManagerToUs
     closeButton.setCornerSize(6.0f);
     closeButton.addListener(this);
     addAndMakeVisible(closeButton);
+
+    for (auto* button : { &saveButton, &revertButton, &keepOpenButton })
+    {
+        button->addListener(this);
+        addAndMakeVisible(button);
+    }
 
     scanButton.setFillColour(Theme::purple());
     scanButton.addListener(this);
@@ -132,6 +139,7 @@ PreferencesDialog::PreferencesDialog(juce::AudioDeviceManager& deviceManagerToUs
 
     refreshPluginPaths();
     refreshPageVisibility();
+    refreshFooter();
 }
 
 PreferencesDialog::~PreferencesDialog()
@@ -142,6 +150,9 @@ PreferencesDialog::~PreferencesDialog()
 
     for (auto* chip : bufferChips)
         chip->removeListener(this);
+
+    for (auto* button : { &saveButton, &revertButton, &keepOpenButton })
+        button->removeListener(this);
 
     closeButton.removeListener(this);
     scanButton.removeListener(this);
@@ -198,6 +209,37 @@ void PreferencesDialog::paint(juce::Graphics& g)
         g.setColour(active ? Theme::text() : Theme::textSoft());
         g.setFont(Theme::ui(12.5f, active));
         g.drawText(pageNames[i], item.reduced(10, 0), juce::Justification::centredLeft, true);
+    }
+
+    // Footer -----------------------------------------------------------------
+    {
+        auto footer = getFooterBounds();
+        g.setColour(Theme::outline());
+        g.fillRect(footer.withHeight(1));
+
+        footer = footer.reduced(contentPadding, 0).withTrimmedRight(getCardBounds().getRight() - contentPadding
+                                                                    - (unsavedChanges ? keepOpenButton.isVisible() ? keepOpenButton.getX()
+                                                                                                                   : revertButton.getX()
+                                                                                      : getCardBounds().getRight() - contentPadding));
+
+        // The pages of hardware and folders have nothing for Save to wait for.
+        const auto savesItself = currentPage == 0 || currentPage == 2;
+        const auto text = askingToClose    ? TRANS("Save your changes before closing?")
+                        : unsavedChanges   ? TRANS("Not saved yet - shown as a preview")
+                        : savesItself      ? TRANS("Changes on this page are saved right away")
+                        : currentPage == 4 ? juce::String()
+                                           : TRANS("All changes saved");
+
+        if (unsavedChanges)
+        {
+            auto dot = footer.removeFromLeft(14).withSizeKeepingCentre(7, 7).translated(-3, 0);
+            g.setColour(Theme::amber());
+            g.fillEllipse(dot.toFloat());
+        }
+
+        g.setColour(askingToClose ? Theme::amber() : unsavedChanges ? Theme::text() : Theme::faintText());
+        g.setFont(Theme::ui(12.5f, askingToClose));
+        g.drawText(text, footer, juce::Justification::centredLeft, true);
     }
 
     // Content header ---------------------------------------------------------
@@ -310,6 +352,9 @@ void PreferencesDialog::paint(juce::Graphics& g)
         return;
     }
 
+    if (currentPage == 0)
+        paintAudioPage(g);
+
     if (currentPage != 3)
         return;
 
@@ -367,7 +412,10 @@ void PreferencesDialog::paint(juce::Graphics& g)
         g.setFont(Theme::ui(12.5f));
         g.drawText(toggleLabels[i], row.withTrimmedRight(50), juce::Justification::centredLeft, true);
     }
+}
 
+void PreferencesDialog::paintAudioPage(juce::Graphics& g)
+{
     // Latency block on the audio page
     if (currentPage == 0)
     {
@@ -399,8 +447,8 @@ void PreferencesDialog::paint(juce::Graphics& g)
     // Input level meter pada audio page
     if (currentPage == 0)
     {
-        const auto meterArea = getContentBounds().withTrimmedTop(30 + 14).removeFromBottom(inputMeterHeight - 10).reduced(10, 10);
-        
+        const auto meterArea = getInputMeterBounds();
+
         // Smooth input level untuk visual yang lebih halus
         const auto inputLevel = Theme::meterPosition(audioEngine.getInputPeak());
         const auto smoothFactor = 0.7f;
@@ -419,8 +467,18 @@ void PreferencesDialog::paint(juce::Graphics& g)
 
 void PreferencesDialog::resized()
 {
-    auto card = getCardBounds();
     auto content = getContentBounds();
+
+    {
+        auto footer = getFooterBounds().reduced(contentPadding, 0);
+
+        for (auto* button : { &saveButton, &revertButton, &keepOpenButton })
+        {
+            const auto width = button->getPreferredWidth() + 10;
+            button->setBounds(footer.removeFromRight(width).withSizeKeepingCentre(width, 28));
+            footer.removeFromRight(8);
+        }
+    }
 
     closeButton.setBounds(content.removeFromTop(30).removeFromRight(26).withSizeKeepingCentre(26, 26));
 
@@ -477,7 +535,7 @@ void PreferencesDialog::resized()
     }
 
     scanButton.setBounds(juce::Rectangle<int>(page.getX(),
-                                              card.getBottom() - contentPadding - 30,
+                                              getContentBounds().getBottom() - 30,
                                               scanButton.getPreferredWidth(),
                                               30));
 
@@ -514,9 +572,7 @@ void PreferencesDialog::mouseDown(const juce::MouseEvent& event)
 
     if (! getCardBounds().contains(position))
     {
-        if (closeCallback)
-            closeCallback();
-
+        requestClose();
         return;
     }
 
@@ -538,8 +594,6 @@ void PreferencesDialog::mouseDown(const juce::MouseEvent& event)
     {
         if (! getThemeCardBounds(i).contains(position))
             continue;
-
-        Theme::setVariant(variants[i]);
 
         if (themeChangedCallback)
             themeChangedCallback(variants[i]);
@@ -625,6 +679,58 @@ void PreferencesDialog::setToggleStates(bool tooltips, bool autoScroll, bool aut
 void PreferencesDialog::setCloseCallback(std::function<void()> callback)
 {
     closeCallback = std::move(callback);
+}
+
+void PreferencesDialog::setUnsavedChanges(bool hasChanges)
+{
+    unsavedChanges = hasChanges;
+    // A change made while the question is up answers it: not closing yet.
+    askingToClose = false;
+    refreshFooter();
+}
+
+void PreferencesDialog::requestClose()
+{
+    if (unsavedChanges)
+    {
+        askingToClose = true;
+        refreshFooter();
+        return;
+    }
+
+    if (closeCallback)
+        closeCallback();
+}
+
+void PreferencesDialog::refreshFooter()
+{
+    saveButton.setVisible(unsavedChanges);
+    revertButton.setVisible(unsavedChanges);
+    revertButton.setButtonText(askingToClose ? TRANS("Don't Save") : TRANS("Revert"));
+    keepOpenButton.setVisible(askingToClose);
+    resized();
+    repaint();
+}
+
+void PreferencesDialog::refreshInputMeter()
+{
+    if (isShowing() && currentPage == 0)
+        repaint(getInputMeterBounds());
+}
+
+void PreferencesDialog::setSaveCallback(std::function<void()> callback)
+{
+    saveCallback = std::move(callback);
+}
+
+void PreferencesDialog::setRevertCallback(std::function<void()> callback)
+{
+    revertCallback = std::move(callback);
+}
+
+void PreferencesDialog::setCloseCancelledCallback(std::function<void()> callback)
+{
+    closeCancelledCallback = std::move(callback);
 }
 
 void PreferencesDialog::setThemeChangedCallback(std::function<void(ThemeVariant)> callback)
@@ -713,8 +819,25 @@ void PreferencesDialog::buttonClicked(juce::Button* button)
 
     if (button == &closeButton)
     {
-        if (closeCallback)
+        requestClose();
+    }
+    else if (button == &saveButton || button == &revertButton)
+    {
+        const auto closing = askingToClose;
+
+        if (const auto& callback = button == &saveButton ? saveCallback : revertCallback)
+            callback();
+
+        if (closing && closeCallback)
             closeCallback();
+    }
+    else if (button == &keepOpenButton)
+    {
+        askingToClose = false;
+        refreshFooter();
+
+        if (closeCancelledCallback)
+            closeCancelledCallback();
     }
     else if (button == &scanButton)
     {
@@ -979,7 +1102,20 @@ juce::Rectangle<int> PreferencesDialog::getSidebarBounds() const
 
 juce::Rectangle<int> PreferencesDialog::getContentBounds() const
 {
-    return getCardBounds().withTrimmedLeft(sidebarWidth).reduced(contentPadding, contentPadding);
+    return getCardBounds().withTrimmedLeft(sidebarWidth)
+                          .withTrimmedBottom(footerHeight)
+                          .reduced(contentPadding, contentPadding)
+                          .withTrimmedBottom(-6);
+}
+
+juce::Rectangle<int> PreferencesDialog::getFooterBounds() const
+{
+    return getCardBounds().withTrimmedLeft(sidebarWidth).removeFromBottom(footerHeight);
+}
+
+juce::Rectangle<int> PreferencesDialog::getInputMeterBounds() const
+{
+    return getContentBounds().withTrimmedTop(30 + 14).removeFromBottom(inputMeterHeight - 10).reduced(10, 10);
 }
 
 juce::Rectangle<int> PreferencesDialog::getSidebarItemBounds(int index) const

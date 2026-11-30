@@ -20,6 +20,9 @@ target_sources(djr_studio_engine_tests PRIVATE
     # are pulled in only because its editor references PillButton/Icon - the
     # editor itself is never instantiated by the test.
     ${CMAKE_SOURCE_DIR}/src/ui/UiControls.cpp
+    # What a finished edit does with the name - kept, trimmed, thrown away -
+    # needs no window.
+    ${CMAKE_SOURCE_DIR}/src/ui/TrackNameEditor.cpp
     ${CMAKE_SOURCE_DIR}/src/ui/Icons.cpp
     ${CMAKE_SOURCE_DIR}/src/plugins/MidiSamplerProcessor.cpp
     # PluginShell's zero-size-editor guard (see its test block in
@@ -40,6 +43,8 @@ target_sources(djr_studio_engine_tests PRIVATE
     # engine_tests.cpp) are plain arithmetic on a measured screen - no
     # display is ever asked.
     ${CMAKE_SOURCE_DIR}/src/app/UiScale.cpp
+    # How preferences are written down and read back.
+    ${CMAKE_SOURCE_DIR}/src/app/UserPreferences.cpp
     # PanelHost's layout save/restore and window-resize fitting (see its test
     # block in engine_tests.cpp) is plain Component geometry with no peer, so
     # it is headless-testable the same way.

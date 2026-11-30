@@ -6,6 +6,8 @@
 #include "DJRLookAndFeel.h"
 #include "EditorPanel.h"
 #include "InsertChainPanel.h"
+#include "app/AutoSave.h"
+#include "app/UserPreferences.h"
 #include "SampleEditorView.h"
 
 #include "plugins/AudioEditorProcessor.h"
@@ -62,6 +64,11 @@ public:
     void resized() override;
     bool keyPressed(const juce::KeyPress& key) override;
 
+    /** Calls `onClose` once the session may be closed: straight away when
+        there is nothing to lose, otherwise after offering to save it.
+    */
+    void requestClose(std::function<void()> onClose);
+
 private:
     /** Plain container that forwards its resize to an owner supplied layout pass,
         so nested StretchableLayoutResizerBars actually re-run the layout.
@@ -79,6 +86,15 @@ private:
     /** UiScale::autoChoice or a percentage; saved, and applied live. */
     void setInterfaceScaleChoice(int choice);
     void applyThemeVariant(ThemeVariant variant);
+    /** What is in force right now, saved or not. */
+    UserPreferences getCurrentPreferences() const;
+    /** Puts `preferences` in force; touches only what differs. */
+    void applyPreferences(const UserPreferences& preferences);
+    /** Sets the dialog's controls to what is in force. */
+    void showPreferencesInDialog();
+    /** After a control in the dialog changed something: is there anything to save? */
+    void preferenceChanged();
+    void openPreferences(int page);
     /** Installs a language and re-reads every caption that is not redrawn by a
         plain repaint - button texts and tooltips are set once, so they have to
         be asked for again.
@@ -90,6 +106,11 @@ private:
     void toggleBrowserVisible();
     void refreshBrowserLayoutState();
     void refreshMenuState();
+    /** The insert chain is a column of the mixer, so it shows only with it. */
+    bool isInsertChainShown() const;
+    void showInsertChain(bool shouldShow);
+    juce::var capturePanelLayout() const;
+    void applyPanelLayout(const juce::var& layout);
     void syncBrowserPluginLibrary();
     void showDialog(juce::Component* dialog);
     void closeDialogs();
@@ -139,7 +160,26 @@ private:
     /** First audio track at or after the selection, so takes land somewhere sensible. */
     int findAudioTrackForRecording();
     void newProject();
-    void saveProject(bool forceChooser);
+    /** `onDone` hears whether the project ended up saved - false when the
+        write failed or the file chooser was cancelled.
+    */
+    void saveProject(bool forceChooser, std::function<void(bool saved)> onDone = {});
+    /** Writes the project and, if that worked, notes what is now on disk. */
+    bool writeProjectTo(const juce::File& file, juce::String& error);
+    /** Everything that decides whether saving is safe starts over: called
+        when the session is about to hold another project.
+    */
+    void beginProjectLoad();
+    /** Notes the moment the session is whole, and what it holds right then. */
+    void updateSettledState();
+    /** Compares the session, as it would be saved, with what was last saved. */
+    bool hasUnsavedChanges();
+    void refreshProjectInfo();
+    void runAutoSave();
+    void toggleAutoSave();
+    void askToSaveBeforeClosing();
+    /** Plugins the project has that the session does not, for whatever reason. */
+    juce::StringArray getMissingPlugins() const;
     void openProject();
     void openProjectFile(const juce::File& file);
     /** Asks for format and bit depth, then for where to put the result: one
@@ -221,6 +261,8 @@ private:
     void endPatternAuditionSolo();
     void soloTrackExclusively(int trackIndex);
     void selectTrack(int trackIndex);
+    /** Points the mixer and its insert column at the master. */
+    void selectMaster();
     /** Pushes the current selection into every panel and the audio engine. */
     void applySelectionToPanels();
     /** Reverses or replays the last edit, then re-reads the model everywhere. */
@@ -231,7 +273,7 @@ private:
     /** Asks for a new name for `patternIndex` and stores it on the session. */
     void renamePattern(int patternIndex);
     /** Asks for a new name for a track and pushes it everywhere it is shown. */
-    void renameTrack(int trackIndex);
+    void renameTrack(int trackIndex, const juce::String& newName);
     /** Renders one track on its own to a wav under Renders/. Empty on failure,
         which it has already reported.
     */
@@ -324,6 +366,42 @@ private:
     bool browserVisible = true;
     bool autoOpenPluginEditor = true;
     bool projectDirty = false;
+
+    /** In force, whatever the piano roll's override is doing meanwhile. */
+    UserPreferences preferences;
+    /** What Revert goes back to. */
+    UserPreferences preferencesWhenOpened;
+    /** A close that is waiting for the Preferences dialog's question. */
+    std::function<void()> closeAfterPreferences;
+
+    bool autoSaveOn = true;
+    juce::uint32 lastAutoSaveCheck = 0;
+    /** So a reason auto-save is paused is reported once, not every minute. */
+    AutoSave::Verdict lastAutoSaveVerdict = AutoSave::Verdict::wait;
+    /** The file on disk as this session last read or wrote it. */
+    juce::Time projectFileTime;
+    juce::int64 savedContentHash = 0;
+    /** The mixer and its insert column are on the master, which the session
+        cannot select; cleared as soon as a track is picked.
+    */
+    bool masterSelected = false;
+    /** False from asking for a project until the session holds all of it. */
+    bool sessionSettled = false;
+    /** The project file has been read, but the session still holds the old one. */
+    bool projectApplyPending = false;
+    int ticksSinceLoad = 0;
+    /** Built-ins a new track is given by itself that are still on their way. */
+    int autoLoadsPending = 0;
+    /** Counts projects, so a plugin that finishes loading after another
+        project was opened is told apart from that project's own.
+    */
+    int projectGeneration = 0;
+    juce::StringArray pluginsStillLoading;
+    juce::StringArray pluginsFailedToLoad;
+    /** Set while a close request waits for loading, or for an answer. */
+    std::function<void()> pendingClose;
+    juce::uint32 closeRequestedAt = 0;
+    bool closePromptOpen = false;
     /** Captured once per piano-roll visit; the velocity-lane toggle also
         refreshes the editor, so it must not overwrite the original value.
     */

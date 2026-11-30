@@ -12,6 +12,7 @@ enum class AppCommand
     openProject,
     saveProject,
     saveProjectAs,
+    toggleAutoSave,
     showProjectManager,
     exportAudio,
     exportStems,
@@ -62,6 +63,7 @@ struct ViewState
     bool metronomeOn = false;
     /** 0 = count-in off, otherwise the number of bars. */
     int countInBars = 0;
+    bool autoSaveOn = true;
     juce::String undoName;
     juce::String redoName;
 };

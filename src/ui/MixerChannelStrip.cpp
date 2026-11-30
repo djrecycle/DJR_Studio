@@ -13,18 +13,18 @@ namespace djr
 namespace
 {
     constexpr int stripPadding = 5;
-    constexpr int nameRowHeight = 13;
-    constexpr int panRowHeight = 19;
+    constexpr int nameRowHeight = 16;
+    constexpr int panRowHeight = 22;
     constexpr int faderRowHeight = 40;
-    constexpr int buttonRowHeight = 15;
-    constexpr int faderColumnWidth = 32;
-    constexpr int faderHandleHeight = 9;
+    constexpr int buttonRowHeight = 19;
+    constexpr int faderColumnWidth = 34;
+    constexpr int faderHandleHeight = 11;
     constexpr int rowGap = 4;
-    constexpr int dbRowHeight = 13;
-    constexpr int routingRowHeight = 13;
+    constexpr int dbRowHeight = 15;
+    constexpr int routingRowHeight = 16;
     constexpr float maxLevel = 1.5f;
-    /** One line per send, name and level: tall enough for 8.5 pt text. */
-    constexpr int sendSlotHeight = 14;
+    /** One line per send, name and level: tall enough for 10 pt text. */
+    constexpr int sendSlotHeight = 17;
     constexpr int sendSlotGap = 2;
     /** Pixels of drag for silence to full; the strip is only ~60 px wide, so a
         drag is relative and may leave it, rather than an absolute position.
@@ -202,7 +202,7 @@ void MixerChannelStrip::paint(juce::Graphics& g)
 {
     const auto bounds = getLocalBounds();
 
-    const auto border = selected ? colour
+    const auto border = selected ? (isMaster() ? Theme::accent() : colour)
                                  : (isMaster() ? Theme::outlineStrong() : Theme::outline());
 
     // The channel's colour carries the strip: a wash that is strongest at the
@@ -234,12 +234,12 @@ void MixerChannelStrip::paint(juce::Graphics& g)
 
     // Name -------------------------------------------------------------------
     auto nameRow = area.removeFromTop(nameRowHeight);
-    auto chip = nameRow.removeFromLeft(3).withSizeKeepingCentre(3, 9);
+    auto chip = nameRow.removeFromLeft(3).withSizeKeepingCentre(3, 11);
     g.setColour(colour);
     g.fillRoundedRectangle(chip.toFloat(), 1.5f);
     nameRow.removeFromLeft(4);
     g.setColour(Theme::text());
-    g.setFont(Theme::ui(11.0f, true));
+    g.setFont(Theme::ui(13.0f, true));
     g.drawText(getDisplayName(), nameRow, juce::Justification::centredLeft, true);
 
     // Pan --------------------------------------------------------------------
@@ -258,9 +258,9 @@ void MixerChannelStrip::paint(juce::Graphics& g)
     g.fillPath(pointer);
 
     auto panText = juce::Rectangle<int>(knob.getRight() + 5, knob.getY(), area.getRight() - knob.getRight() - 5, knob.getHeight());
-    Theme::drawCaption(g, panText.removeFromTop(9), "Pan");
+    Theme::drawCaption(g, panText.removeFromTop(10), "Pan");
     g.setColour(Theme::textSoft());
-    g.setFont(Theme::mono(9.5f));
+    g.setFont(Theme::mono(11.5f));
     g.drawText(isMaster() ? juce::String("--")
                           : (std::abs(panValue) < 0.01f
                                  ? juce::String("C")
@@ -308,7 +308,7 @@ void MixerChannelStrip::paint(juce::Graphics& g)
     if (track != nullptr && track->isVolumeAutomated())
     {
         g.setColour(Theme::amber());
-        g.setFont(Theme::mono(8.0f, true));
+        g.setFont(Theme::mono(10.0f, true));
         g.drawText("A", handle.getX() - 9, handle.getY(), 8, handle.getHeight(),
                    juce::Justification::centred, false);
     }
@@ -334,7 +334,7 @@ void MixerChannelStrip::paint(juce::Graphics& g)
         }
 
         g.setColour(on ? Theme::windowBackground() : Theme::mutedText());
-        g.setFont(Theme::ui(10.5f, true));
+        g.setFont(Theme::ui(12.5f, true));
         g.drawText(label, area2, juce::Justification::centred, false);
     };
 
@@ -365,9 +365,9 @@ void MixerChannelStrip::paint(juce::Graphics& g)
             g.drawEllipse(dot, 1.0f);
 
         auto content = eqRow.withTrimmedLeft(12);
-        g.setFont(Theme::mono(8.0f, settings.enabled));
+        g.setFont(Theme::mono(10.0f, settings.enabled));
         g.setColour(settings.enabled ? Theme::textSoft() : Theme::faintText());
-        g.drawText("EQ", content.removeFromLeft(14), juce::Justification::centredLeft, false);
+        g.drawText("EQ", content.removeFromLeft(17), juce::Justification::centredLeft, false);
 
         ChannelEqEditor::drawCurve(g, content.reduced(2, 2).toFloat(), settings,
                                    track->getPreparedSampleRate(), colour, false);
@@ -394,7 +394,7 @@ void MixerChannelStrip::paint(juce::Graphics& g)
                 g.setColour(Theme::outline().withAlpha(0.8f));
                 g.drawRoundedRectangle(area.toFloat().reduced(0.5f), 2.5f, 1.0f);
                 g.setColour(hovered ? Theme::text() : Theme::mutedText());
-                g.setFont(Theme::mono(8.5f));
+                g.setFont(Theme::mono(10.0f));
                 g.drawText(kind == addInsertRow ? juce::String("+ FX")
                                                 : "... " + juce::String(insertTrack->getPluginCount() - (maxVisibleInserts - 1)) + TRANS(" more"),
                            area, juce::Justification::centred, false);
@@ -414,7 +414,7 @@ void MixerChannelStrip::paint(juce::Graphics& g)
             else
                 g.fillEllipse(dot);
 
-            g.setFont(Theme::mono(8.0f, ! bypassed));
+            g.setFont(Theme::mono(10.0f, ! bypassed));
             g.setColour(bypassed ? Theme::faintText() : Theme::textSoft());
             g.drawText(kind < names.size() ? names[kind] : juce::String("?"),
                        area.withTrimmedLeft(12).withTrimmedRight(2), juce::Justification::centredLeft, true);
@@ -443,7 +443,7 @@ void MixerChannelStrip::paint(juce::Graphics& g)
                 g.setColour(Theme::outline().withAlpha(0.8f));
                 g.drawRoundedRectangle(area.toFloat().reduced(0.5f), 2.5f, 1.0f);
                 g.setColour(hovered ? Theme::text() : Theme::mutedText());
-                g.setFont(Theme::mono(8.5f));
+                g.setFont(Theme::mono(10.0f));
                 g.drawText("+ Send", area, juce::Justification::centred, false);
                 continue;
             }
@@ -462,9 +462,9 @@ void MixerChannelStrip::paint(juce::Graphics& g)
 
             auto text = area.reduced(3, 0);
             const auto levelText = describeSendLevel(send.level);
-            g.setFont(Theme::mono(8.0f));
+            g.setFont(Theme::mono(10.0f));
             g.setColour(Theme::text());
-            const auto levelWidth = Theme::textWidth(Theme::mono(8.0f), levelText);
+            const auto levelWidth = Theme::textWidth(Theme::mono(10.0f), levelText);
             g.drawText(levelText, text.removeFromRight(levelWidth), juce::Justification::centredRight, false);
             text.removeFromRight(2);
 
@@ -473,7 +473,7 @@ void MixerChannelStrip::paint(juce::Graphics& g)
             if (const auto* destination = mixer->getTrack(send.destination))
                 name = destination->getName();
 
-            g.setFont(Theme::mono(8.0f, true));
+            g.setFont(Theme::mono(10.0f, true));
             g.setColour(send.preFader ? Theme::amber() : Theme::textSoft());
             g.drawText(name, text, juce::Justification::centredLeft, true);
         }
@@ -493,7 +493,7 @@ void MixerChannelStrip::paint(juce::Graphics& g)
             g.fillRoundedRectangle(routingBounds.toFloat(), 2.5f);
 
             g.setColour(isBusRoute ? Theme::amber() : Theme::mutedText());
-            g.setFont(Theme::mono(8.5f, true));
+            g.setFont(Theme::mono(10.0f, true));
             g.drawText("Out: " + getOutputDestinationName(), routingBounds, juce::Justification::centred, true);
         }
     }
@@ -504,8 +504,8 @@ void MixerChannelStrip::paint(juce::Graphics& g)
                                      : juce::String(juce::Decibels::gainToDecibels(level), 1);
 
     g.setColour(Theme::faintText());
-    g.setFont(Theme::mono(9.5f));
-    g.drawText(db, bounds.withTrimmedBottom(3).removeFromBottom(10), juce::Justification::centred, false);
+    g.setFont(Theme::mono(11.5f));
+    g.drawText(db, bounds.withTrimmedBottom(3).removeFromBottom(13), juce::Justification::centred, false);
 }
 
 void MixerChannelStrip::mouseMove(const juce::MouseEvent& event)
@@ -1226,7 +1226,7 @@ void MixerChannelStrip::mouseDown(const juce::MouseEvent& event)
     draggingSend = -1;
 
     // Touching a strip anywhere makes it the session's current track.
-    if (! isMaster() && onSelected)
+    if (onSelected)
         onSelected();
 
     if (handleInsertPress(event))
@@ -1534,7 +1534,7 @@ juce::Rectangle<int> MixerChannelStrip::getFaderHandle() const
     const auto column = getFaderColumn();
     const auto centre = getFaderTravelY(gainToFaderPosition(getLevel()));
     const auto top = juce::roundToInt(centre - static_cast<float>(faderHandleHeight) * 0.5f);
-    return { column.getX() + 6, top, 19, faderHandleHeight };
+    return { column.getX() + 5, top, 21, faderHandleHeight };
 }
 
 float MixerChannelStrip::getFaderTravelY(float position) const
@@ -1593,7 +1593,7 @@ juce::Rectangle<int> MixerChannelStrip::getPanKnobArea() const
 {
     auto area = getLocalBounds().reduced(stripPadding);
     area.removeFromTop(nameRowHeight + rowGap);
-    return area.removeFromTop(panRowHeight).removeFromLeft(19);
+    return area.removeFromTop(panRowHeight).removeFromLeft(panRowHeight);
 }
 
 juce::Rectangle<int> MixerChannelStrip::getButtonRow() const

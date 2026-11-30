@@ -3,6 +3,7 @@
 #include "app/Settings.h"
 #include "app/UiScale.h"
 
+#include "PanelLayoutMigration.h"
 #include "Theme.h"
 #include "audio/BusTrack.h"
 #include "plugins/MidiSamplerProcessor.h"
@@ -12,6 +13,7 @@
 #include "utils/Logger.h"
 
 #include <algorithm>
+#include <utility>
 #include <map>
 
 namespace djr
@@ -30,6 +32,15 @@ namespace
     const juce::String mixerPanelId = "mixer";
     const juce::String pluginsPanelId = "plugins";
     const juce::String insertPanelId = "inserts";
+
+    /** A session counts as whole no sooner than this many timer ticks after a
+        project starts loading: the last of it arrives in messages posted along
+        the way. Ticks rather than time, which also passes while a slow start
+        keeps those messages waiting.
+    */
+    constexpr int settleTicks = 12;
+    /** How long closing waits for plugins that are still loading. */
+    constexpr juce::uint32 closeWaitMs = 10000;
     const juce::String samplePanelId = "sample";
 
     /** JUCE builds every TooltipWindow opaque, which tells it nothing behind
@@ -52,7 +63,7 @@ MainComponent::MainComponent()
       editorPanel(pianoRollModel, audioEngine.getTransport()),
       pluginBrowserView(pluginManager, audioEngine.getMixer()),
       insertChainPanel(audioEngine.getMixer()),
-      mixerView(audioEngine.getMixer()),
+      mixerView(audioEngine.getMixer(), insertChainPanel),
       statusBar(audioEngine),
       preferencesDialog(audioEngine.getDeviceManager(), audioEngine)
 {
@@ -74,7 +85,6 @@ MainComponent::MainComponent()
     panelHost.addPanel(editorPanelId, "Editor", Icon::notes, editorPanel);
     panelHost.addPanel(mixerPanelId, "Mixer", Icon::waveform, mixerView);
     panelHost.addPanel(pluginsPanelId, "Plugins", Icon::plug, pluginBrowserView);
-    panelHost.addPanel(insertPanelId, "Insert Chain", Icon::panel, insertChainPanel);
     // Closed until a clip asks for it: a window with nothing in it
     // is a window in the way.
     panelHost.addPanel(samplePanelId, "Sample Editor", Icon::waveform, sampleEditorView);
@@ -182,7 +192,10 @@ MainComponent::MainComponent()
     transportBar.setRedoCallback([this] { redoEdit(); });
 
     arrangementView.setTrackSelectedCallback([this] (int trackIndex) { selectTrack(trackIndex); });
-    arrangementView.setTrackRenameCallback([this] (int trackIndex) { renameTrack(trackIndex); });
+    arrangementView.setTrackRenameCallback([this] (int trackIndex, const juce::String& newName)
+    {
+        renameTrack(trackIndex, newName);
+    });
     arrangementView.setTrackFreezeCallback([this] (int trackIndex) { freezeTrack(trackIndex); });
     arrangementView.setTrackChannelCallback([this] (int trackIndex) { openTrackPluginEditor(trackIndex); });
     arrangementView.setTrackBounceCallback([this] (int trackIndex) { bounceTrackToAudio(trackIndex); });
@@ -295,6 +308,19 @@ MainComponent::MainComponent()
 
     wireUndoHooks();
 
+    // Before the piano roll gets a say: what it suspends, and hands back
+    // later, has to be the saved choice rather than the built-in default.
+    preferences = UserPreferences::load();
+    arrangementView.setFollowPlayhead(preferences.autoScroll);
+    autoOpenPluginEditor = preferences.autoOpenEditor;
+    typingKeyboard.setEnabled(preferences.typingKeyboard);
+    typingKeyboard.setKeymap(preferences.simpleKeymap ? TypingKeyboard::Keymap::simple
+                                                      : TypingKeyboard::Keymap::flStudio);
+    typingKeyboard.setBaseOctave(preferences.typingOctave);
+
+    if (! preferences.tooltips)
+        tooltipWindow = nullptr;
+
     editorPanel.setViewChangedCallback([this] { handleEditorViewChanged(); });
     handleEditorViewChanged();
     editorPanel.setPatternChangedCallback([this] (int patternIndex)
@@ -367,6 +393,8 @@ MainComponent::MainComponent()
     preferencesDialog.setTypingKeyboardEnabledCallback([this] (bool enabled)
     {
         typingKeyboard.setEnabled(enabled);
+        preferences.typingKeyboard = enabled;
+        preferenceChanged();
         setStatusMessage(enabled ? TRANS("Computer keyboard is now a MIDI controller.")
                                  : TRANS("The computer keyboard no longer plays notes."));
     });
@@ -376,12 +404,15 @@ MainComponent::MainComponent()
         const auto keymap = keymapIndex == 1 ? TypingKeyboard::Keymap::simple
                                              : TypingKeyboard::Keymap::flStudio;
         typingKeyboard.setKeymap(keymap);
+        preferences.simpleKeymap = keymapIndex == 1;
+        preferenceChanged();
         setStatusMessage("Keymap: " + TypingKeyboard::getKeymapName(keymap));
     });
 
     preferencesDialog.setTypingOctaveCallback([this] (int octave)
     {
         typingKeyboard.setBaseOctave(octave);
+        preferenceChanged();
         setStatusMessage(TRANS("Keyboard octave: ") + juce::String(typingKeyboard.getBaseOctave()));
     });
 
@@ -389,46 +420,93 @@ MainComponent::MainComponent()
     {
         applyLanguage(index == 1 ? Localisation::Language::indonesian
                                  : Localisation::Language::english);
+        preferenceChanged();
     });
 
-    preferencesDialog.setCloseCallback([this] { closeDialogs(); });
-    preferencesDialog.setThemeChangedCallback([this] (ThemeVariant variant) { applyThemeVariant(variant); });
-    preferencesDialog.setScaleChangedCallback([this] (int choice) { setInterfaceScaleChoice(choice); });
+    preferencesDialog.setCloseCallback([this]
+    {
+        closeDialogs();
+
+        // The window was asked to close over the open dialog; its question is
+        // settled, so the close goes on from where it stopped.
+        if (auto resume = std::exchange(closeAfterPreferences, nullptr))
+            requestClose(std::move(resume));
+    });
+    preferencesDialog.setCloseCancelledCallback([this] { closeAfterPreferences = nullptr; });
+    preferencesDialog.setSaveCallback([this]
+    {
+        preferences = getCurrentPreferences();
+        preferences.save();
+        preferencesWhenOpened = preferences;
+        preferencesDialog.setUnsavedChanges(false);
+        setStatusMessage(TRANS("Preferences saved."));
+    });
+    preferencesDialog.setRevertCallback([this]
+    {
+        applyPreferences(preferencesWhenOpened);
+        showPreferencesInDialog();
+        preferencesDialog.setUnsavedChanges(false);
+        setStatusMessage(TRANS("Preferences put back as they were."));
+    });
+    preferencesDialog.setThemeChangedCallback([this] (ThemeVariant variant)
+    {
+        applyThemeVariant(variant);
+        preferenceChanged();
+    });
+    preferencesDialog.setScaleChangedCallback([this] (int choice)
+    {
+        setInterfaceScaleChoice(choice);
+        preferenceChanged();
+    });
     preferencesDialog.setScanRequestedCallback([this] { handleCommand(AppCommand::scanPlugins); });
     preferencesDialog.setTooltipsChangedCallback([this] (bool enabled)
     {
+        preferences.tooltips = enabled;
         tooltipWindow = enabled ? makeTooltipWindow(*this) : nullptr;
+        preferenceChanged();
     });
     preferencesDialog.setAutoScrollChangedCallback([this] (bool enabled)
     {
+        preferences.autoScroll = enabled;
+        // Takes effect now, and is what leaving the piano roll goes back to.
+        wasFollowingPlayhead = enabled;
         arrangementView.setFollowPlayhead(enabled);
+        preferenceChanged();
     });
     preferencesDialog.setAutoOpenEditorChangedCallback([this] (bool enabled)
     {
         autoOpenPluginEditor = enabled;
+        preferenceChanged();
     });
-    preferencesDialog.setToggleStates(true, arrangementView.isFollowingPlayhead(), autoOpenPluginEditor);
-    preferencesDialog.setInterfaceScale(UiScale::loadSavedChoice(),
-                                        juce::roundToInt(juce::Desktop::getInstance().getGlobalScaleFactor() * 100.0f));
-    preferencesDialog.setLanguageIndex(Localisation::getLanguage() == Localisation::Language::indonesian ? 1 : 0);
-    preferencesDialog.setTypingKeyboardState(typingKeyboard.isEnabled(),
-                                             typingKeyboard.getKeymap() == TypingKeyboard::Keymap::simple ? 1 : 0,
-                                             typingKeyboard.getBaseOctave());
+    showPreferencesInDialog();
 
     // The header's panel shortcuts toggle exactly what View > Playlist and the
     // rest toggle; refreshMenuState() lights them, via onPanelStateChanged.
     transportBar.setPanelShortcutCallback([this] (TransportBar::PanelShortcut shortcut)
     {
         using Shortcut = TransportBar::PanelShortcut;
+
+        // Not a panel of its own but a column of the mixer.
+        if (shortcut == Shortcut::insertChain)
+        {
+            showInsertChain(! isInsertChainShown());
+            return;
+        }
+
         const auto& id = shortcut == Shortcut::playlist ? playlistPanelId
                        : shortcut == Shortcut::editor   ? editorPanelId
                        : shortcut == Shortcut::mixer    ? mixerPanelId
-                       : shortcut == Shortcut::plugins  ? pluginsPanelId
-                                                        : insertPanelId;
+                                                        : pluginsPanelId;
         panelHost.togglePanel(id);
     });
 
-    mixerView.setTrackSelectedCallback([this] (int trackIndex) { selectTrack(trackIndex); });
+    mixerView.setTrackSelectedCallback([this] (int trackIndex)
+    {
+        if (trackIndex == Mixer::masterTrackIndex)
+            selectMaster();
+        else
+            selectTrack(trackIndex);
+    });
     mixerView.setOpenChannelCallback([this] (int trackIndex) { openTrackPluginEditor(trackIndex); });
 
     // A strip's insert slots: the same loading, windows and refreshes the
@@ -447,14 +525,12 @@ MainComponent::MainComponent()
     };
     insertCallbacks.showChain = [this] (int trackIndex)
     {
-        // The master is not a track the session can select: only the panel
-        // follows it, until a track is picked again.
         if (trackIndex == Mixer::masterTrackIndex)
-            insertChainPanel.setSelectedTrack(trackIndex);
+            selectMaster();
         else
             selectTrack(trackIndex);
 
-        panelHost.setPanelOpen(insertPanelId, true);
+        showInsertChain(true);
     };
     mixerView.setInsertCallbacks(std::move(insertCallbacks));
 
@@ -501,6 +577,7 @@ MainComponent::MainComponent()
 
     // Live playing reaches the graph only once the engine knows where to pull it.
     audioEngine.setLiveMidiSource(&midiEngine);
+    autoSaveOn = Settings::get("autoSave", "on") != "off";
     startTimerHz(12);
 
     refreshBrowserLayoutState();
@@ -509,6 +586,7 @@ MainComponent::MainComponent()
     refreshMenuState();
     browserPanel.refreshContent();
     projectDirty = false;
+    lastAutoSaveCheck = juce::Time::getMillisecondCounter();
 }
 
 MainComponent::~MainComponent()
@@ -587,32 +665,32 @@ void MainComponent::layoutWorkspace()
 
 void MainComponent::buildDefaultPanelLayout(PanelHost& host, juce::Rectangle<int> area)
 {
-    // Familiar DAW tiling: playlist over editor on the left, plugin rack on the
-    // right, mixer across the bottom. Every panel is free to move from here.
+    // Playlist on top with the plugin rack beside it; editor and mixer side by
+    // side below. The mixer is only as wide as its strips: across the whole
+    // window half of it was empty, and the height it took left the playlist
+    // and the editor a few rows each on a laptop screen. Every panel is free
+    // to move from here.
     //
-    // The mixer gets the height its strips need to show whole - EQ, inserts,
-    // fader, sends, M/S/R and the output - rather than a fixed third of the
-    // window: since the strips grew those rows, a third of a laptop screen cut
-    // them off at the sends. Playlist and editor share what is left, but
-    // never less than a usable 120 px each.
+    // The lower row gets the height the strips need to show whole - EQ,
+    // inserts, fader, sends, M/S/R and the output - or a little over half,
+    // whichever is more, but the playlist never less than a usable 120 px.
     const auto mixerWanted = mixerView.getPreferredHeight() + Metrics::panelTitleHeight + 1;
-    const auto mixerCeiling = juce::jmax(120, area.getHeight() - 2 * 120 - 2 * gap);
-    const auto mixerHeight = juce::jlimit(120, mixerCeiling,
-                                          juce::jmax(juce::jlimit(120, 220, area.getHeight() / 3), mixerWanted));
+    const auto lowerHeight = juce::jlimit(120, juce::jmax(120, area.getHeight() - 120 - gap),
+                                          juce::jmax(area.getHeight() * 55 / 100, mixerWanted));
+    const auto mixerWidth = juce::jlimit(240, juce::jmax(240, area.getWidth() * 54 / 100),
+                                         mixerView.getPreferredWidth() + 2);
     const auto rightWidth = juce::jlimit(200, 320, area.getWidth() / 4);
 
     auto remaining = area;
-    auto mixerRow = remaining.removeFromBottom(mixerHeight);
+    const auto lowerRow = remaining.removeFromBottom(lowerHeight);
     remaining.removeFromBottom(gap);
 
-    auto rightColumnArea = remaining.removeFromRight(rightWidth);
+    const auto pluginsArea = remaining.removeFromRight(rightWidth);
     remaining.removeFromRight(gap);
 
-    auto pluginsArea = rightColumnArea.removeFromTop(juce::jmax(120, rightColumnArea.getHeight() * 3 / 5));
-    rightColumnArea.removeFromTop(gap);
-
-    auto playlistArea = remaining.removeFromTop(juce::jmax(120, remaining.getHeight() / 2));
-    remaining.removeFromTop(gap);
+    auto editorArea = lowerRow;
+    const auto mixerArea = editorArea.removeFromRight(mixerWidth);
+    editorArea.removeFromRight(gap);
 
     const auto place = [&host] (const juce::String& id, juce::Rectangle<int> bounds)
     {
@@ -620,14 +698,13 @@ void MainComponent::buildDefaultPanelLayout(PanelHost& host, juce::Rectangle<int
             panel->setRestoredBounds(bounds);
     };
 
-    place(playlistPanelId, playlistArea);
-    place(editorPanelId, remaining);
+    place(playlistPanelId, remaining);
+    place(editorPanelId, editorArea);
     place(pluginsPanelId, pluginsArea);
-    place(insertPanelId, rightColumnArea);
-    // Over the editor: it is the same kind of work on the same clip, and the
-    // two are never wanted at once.
-    place(samplePanelId, remaining);
-    place(mixerPanelId, mixerRow);
+    // Over the editor, but the width of the row: it is the same kind of work
+    // on the same clip, and a waveform wants the room.
+    place(samplePanelId, lowerRow);
+    place(mixerPanelId, mixerArea);
 }
 
 void MainComponent::handleCommand(AppCommand command)
@@ -638,6 +715,7 @@ void MainComponent::handleCommand(AppCommand command)
         case AppCommand::openProject:         openProject(); break;
         case AppCommand::saveProject:         saveProject(false); break;
         case AppCommand::saveProjectAs:       saveProject(true); break;
+        case AppCommand::toggleAutoSave:      toggleAutoSave(); break;
 
         case AppCommand::exportAudio:
             exportAudio();
@@ -656,13 +734,11 @@ void MainComponent::handleCommand(AppCommand command)
             // Audio Device, not Appearance: the first thing a new user needs is
             // an input and an output, and the page was reachable only by
             // knowing to click past the theme picker.
-            preferencesDialog.showPage(0);
-            showDialog(&preferencesDialog);
+            openPreferences(0);
             break;
 
         case AppCommand::audioSettings:
-            preferencesDialog.showPage(0);
-            showDialog(&preferencesDialog);
+            openPreferences(0);
             break;
 
         case AppCommand::quit:
@@ -696,7 +772,7 @@ void MainComponent::handleCommand(AppCommand command)
         case AppCommand::toggleEditor:      panelHost.togglePanel(editorPanelId); break;
         case AppCommand::toggleMixer:       panelHost.togglePanel(mixerPanelId); break;
         case AppCommand::togglePlugins:     panelHost.togglePanel(pluginsPanelId); break;
-        case AppCommand::toggleInsertChain: panelHost.togglePanel(insertPanelId); break;
+        case AppCommand::toggleInsertChain: showInsertChain(! isInsertChainShown()); break;
         case AppCommand::toggleSampleEditor: panelHost.togglePanel(samplePanelId); break;
 
         case AppCommand::resetPanelLayout:
@@ -724,7 +800,7 @@ void MainComponent::handleCommand(AppCommand command)
 
 void MainComponent::setInterfaceScaleChoice(int choice)
 {
-    UiScale::saveChoice(choice);
+    preferences.scaleChoice = choice;
     const auto factor = UiScale::apply(choice);
     preferencesDialog.setInterfaceScale(choice, juce::roundToInt(factor * 100.0));
 
@@ -753,7 +829,7 @@ void MainComponent::setInterfaceScaleChoice(int choice)
 void MainComponent::applyLanguage(Localisation::Language language)
 {
     Localisation::setLanguage(language);
-    Localisation::saveChoice(language);
+    preferences.indonesian = language == Localisation::Language::indonesian;
 
     // Everything drawn in paint() picks the new language up on the next
     // repaint, which is the great majority of the interface. A handful of
@@ -762,6 +838,73 @@ void MainComponent::applyLanguage(Localisation::Language language)
     setStatusMessage(Localisation::getLanguageName(language)
                          + " - " + TRANS("some labels change after a restart"));
     repaint();
+}
+
+UserPreferences MainComponent::getCurrentPreferences() const
+{
+    auto current = preferences;
+    current.theme = Theme::getVariant();
+    current.autoOpenEditor = autoOpenPluginEditor;
+    // Ctrl + Up/Down moves this one from outside the dialog as well.
+    current.typingOctave = typingKeyboard.getBaseOctave();
+    return current;
+}
+
+void MainComponent::applyPreferences(const UserPreferences& wanted)
+{
+    const auto current = getCurrentPreferences();
+
+    if (wanted.theme != current.theme)
+        applyThemeVariant(wanted.theme);
+
+    if (wanted.tooltips != current.tooltips)
+        tooltipWindow = wanted.tooltips ? makeTooltipWindow(*this) : nullptr;
+
+    if (wanted.autoScroll != current.autoScroll)
+    {
+        wasFollowingPlayhead = wanted.autoScroll;
+        arrangementView.setFollowPlayhead(wanted.autoScroll && ! pianoRollFollowOverrideActive);
+    }
+
+    if (wanted.scaleChoice != current.scaleChoice)
+        setInterfaceScaleChoice(wanted.scaleChoice);
+
+    if (wanted.indonesian != current.indonesian)
+        applyLanguage(wanted.indonesian ? Localisation::Language::indonesian : Localisation::Language::english);
+
+    autoOpenPluginEditor = wanted.autoOpenEditor;
+    typingKeyboard.setEnabled(wanted.typingKeyboard);
+    typingKeyboard.setKeymap(wanted.simpleKeymap ? TypingKeyboard::Keymap::simple : TypingKeyboard::Keymap::flStudio);
+    typingKeyboard.setBaseOctave(wanted.typingOctave);
+    preferences = wanted;
+}
+
+void MainComponent::showPreferencesInDialog()
+{
+    const auto current = getCurrentPreferences();
+
+    preferencesDialog.setToggleStates(current.tooltips, current.autoScroll, current.autoOpenEditor);
+    preferencesDialog.setInterfaceScale(current.scaleChoice,
+                                        juce::roundToInt(juce::Desktop::getInstance().getGlobalScaleFactor() * 100.0f));
+    preferencesDialog.setLanguageIndex(current.indonesian ? 1 : 0);
+    preferencesDialog.setTypingKeyboardState(current.typingKeyboard, current.simpleKeymap ? 1 : 0, current.typingOctave);
+}
+
+void MainComponent::preferenceChanged()
+{
+    preferencesDialog.setUnsavedChanges(getCurrentPreferences() != preferencesWhenOpened);
+}
+
+void MainComponent::openPreferences(int page)
+{
+    preferencesDialog.showPage(page);
+    showDialog(&preferencesDialog);
+
+    // What was in force before any of it is touched, which is what Revert
+    // means - not the file, which the octave shortcut may have drifted from.
+    preferencesWhenOpened = getCurrentPreferences();
+    showPreferencesInDialog();
+    preferencesDialog.setUnsavedChanges(false);
 }
 
 void MainComponent::applyThemeVariant(ThemeVariant variant)
@@ -832,6 +975,53 @@ void MainComponent::refreshBrowserLayoutState()
 
 }
 
+bool MainComponent::isInsertChainShown() const
+{
+    return panelHost.isPanelOpen(mixerPanelId) && mixerView.isInsertChainVisible();
+}
+
+void MainComponent::showInsertChain(bool shouldShow)
+{
+    mixerView.setInsertChainVisible(shouldShow);
+
+    if (shouldShow)
+        panelHost.setPanelOpen(mixerPanelId, true);
+
+    refreshMenuState();
+}
+
+juce::var MainComponent::capturePanelLayout() const
+{
+    auto layout = panelHost.getLayoutState();
+
+    // Kept under the id it had as a panel of its own, so whether it is shown
+    // carries over from the projects saved back then, and to older versions.
+    if (auto* entries = layout.getArray())
+    {
+        auto* object = new juce::DynamicObject();
+        object->setProperty("id", insertPanelId);
+        object->setProperty("open", mixerView.isInsertChainVisible());
+        object->setProperty("inMixer", true);
+        object->setProperty("x", 0);
+        object->setProperty("y", 0);
+        object->setProperty("width", 254);
+        object->setProperty("height", 160);
+        object->setProperty("hostWidth", panelHost.getWidth());
+        object->setProperty("hostHeight", panelHost.getHeight());
+        entries->add(juce::var(object));
+    }
+
+    return layout;
+}
+
+void MainComponent::applyPanelLayout(const juce::var& layout)
+{
+    if (const auto* inserts = PanelLayoutMigration::findEntry(layout, insertPanelId))
+        mixerView.setInsertChainVisible(static_cast<bool>(inserts->getProperty("open")));
+
+    panelHost.applyLayoutState(PanelLayoutMigration::giveRoomTo(layout, insertPanelId, pluginsPanelId));
+}
+
 void MainComponent::refreshMenuState()
 {
     ViewState state;
@@ -839,7 +1029,7 @@ void MainComponent::refreshMenuState()
     state.editorVisible = panelHost.isPanelOpen(editorPanelId);
     state.mixerVisible = panelHost.isPanelOpen(mixerPanelId);
     state.pluginsVisible = panelHost.isPanelOpen(pluginsPanelId);
-    state.insertChainVisible = panelHost.isPanelOpen(insertPanelId);
+    state.insertChainVisible = isInsertChainShown();
     state.sampleEditorVisible = panelHost.isPanelOpen(samplePanelId);
     state.velocityLaneVisible = editorPanel.isVelocityLaneVisible();
     state.browserVisible = browserVisible;
@@ -848,6 +1038,7 @@ void MainComponent::refreshMenuState()
     state.canRedo = editHistory.canRedo();
     state.metronomeOn = audioEngine.getMetronome().isEnabled();
     state.countInBars = countInBars;
+    state.autoSaveOn = autoSaveOn;
     state.undoName = editHistory.getUndoName();
     state.redoName = editHistory.getRedoName();
     menuBar.setViewState(state);
@@ -884,6 +1075,14 @@ void MainComponent::showDialog(juce::Component* dialog)
 
 void MainComponent::closeDialogs()
 {
+    // Closed past its own question - by a shortcut opening something else -
+    // so nothing was agreed to: the preview goes.
+    if (preferencesDialog.isVisible() && preferencesDialog.hasUnsavedChanges())
+    {
+        applyPreferences(preferencesWhenOpened);
+        preferencesDialog.setUnsavedChanges(false);
+    }
+
     projectManagerDialog.setVisible(false);
     preferencesDialog.setVisible(false);
 }
@@ -903,7 +1102,11 @@ bool MainComponent::keyPressed(const juce::KeyPress& key)
 {
     if (key == juce::KeyPress::escapeKey)
     {
-        closeDialogs();
+        if (preferencesDialog.isVisible())
+            preferencesDialog.requestClose();
+        else
+            closeDialogs();
+
         return true;
     }
 
@@ -1130,6 +1333,15 @@ void MainComponent::timerCallback()
     }
 
     collectRecordedNotes();
+    updateSettledState();
+    runAutoSave();
+    preferencesDialog.refreshInputMeter();
+
+    // A close that came while the project was still loading: once it is whole,
+    // or after long enough that something is clearly stuck, ask then.
+    if (pendingClose != nullptr && ! closePromptOpen
+        && (sessionSettled || juce::Time::getMillisecondCounter() - closeRequestedAt > closeWaitMs))
+        askToSaveBeforeClosing();
 }
 
 void MainComponent::toggleMetronome()
@@ -1326,6 +1538,7 @@ void MainComponent::collectRecordedNotes()
 
 void MainComponent::newProject()
 {
+    beginProjectLoad();
     projectManager.newProject(FileUtils::getDefaultProjectRoot().getChildFile("Untitled"));
     for (int i = 0; i < audioEngine.getMixer().getNumTracks(); ++i)
     {
@@ -1344,26 +1557,58 @@ void MainComponent::newProject()
     setStatusMessage(TRANS("New project created."));
 }
 
-void MainComponent::saveProject(bool forceChooser)
+bool MainComponent::writeProjectTo(const juce::File& file, juce::String& error)
+{
+    if (! projectManager.saveProject(file, error))
+        return false;
+
+    projectDirty = false;
+    projectFileTime = file.getLastModificationTime();
+    savedContentHash = projectManager.getProject().getContentHash();
+    lastAutoSaveCheck = juce::Time::getMillisecondCounter();
+    lastAutoSaveVerdict = AutoSave::Verdict::wait;
+    refreshProjectInfo();
+    refreshMenuState();
+    return true;
+}
+
+void MainComponent::saveProject(bool forceChooser, std::function<void(bool)> onDone)
 {
     synchroniseProjectState();
+
+    const auto finish = [onDone] (bool saved)
+    {
+        if (onDone)
+            onDone(saved);
+    };
+
+    const auto saveTo = [this, finish] (const juce::File& file)
+    {
+        // Asked for by hand, so it is written as it stands: whatever could not
+        // be loaded is not in the file any more, and not missing from it.
+        juce::String error;
+        const auto previousFile = projectManager.getProject().projectFile;
+
+        if (! writeProjectTo(file, error))
+        {
+            // The manager takes the new path before it writes. Left there, a
+            // failed Save As would point auto-save at a file that never was.
+            projectManager.getProject().projectFile = previousFile;
+            showError("Save failed", error);
+            finish(false);
+            return;
+        }
+
+        pluginsFailedToLoad.clear();
+        setStatusMessage(TRANS("Saved: ") + file.getFileName());
+        finish(true);
+    };
 
     const auto currentFile = projectManager.getProject().projectFile;
 
     if (! forceChooser && currentFile.existsAsFile())
     {
-        juce::String error;
-        if (projectManager.saveProject(currentFile, error))
-        {
-            projectDirty = false;
-            refreshMenuState();
-            setStatusMessage(TRANS("Saved: ") + currentFile.getFileName());
-        }
-        else
-        {
-            showError("Save failed", error);
-        }
-
+        saveTo(currentFile);
         return;
     }
 
@@ -1376,26 +1621,248 @@ void MainComponent::saveProject(bool forceChooser)
     fileChooser->launchAsync(juce::FileBrowserComponent::saveMode
                            | juce::FileBrowserComponent::canSelectFiles
                            | juce::FileBrowserComponent::warnAboutOverwriting,
-        [this] (const juce::FileChooser& chooser)
+        [saveTo, finish] (const juce::FileChooser& chooser)
         {
             auto file = chooser.getResult();
+
             if (file == juce::File())
+            {
+                finish(false);
                 return;
+            }
 
             if (! file.hasFileExtension(".djrs"))
                 file = file.withFileExtension(".djrs");
 
-            juce::String error;
-            if (! projectManager.saveProject(file, error))
+            saveTo(file);
+        });
+}
+
+void MainComponent::beginProjectLoad()
+{
+    // A name half typed belongs to a track of the project that is going.
+    arrangementView.cancelRename();
+
+    ++projectGeneration;
+    sessionSettled = false;
+    projectApplyPending = true;
+    masterSelected = false;
+    pluginsStillLoading.clear();
+    pluginsFailedToLoad.clear();
+    ticksSinceLoad = 0;
+    lastAutoSaveCheck = juce::Time::getMillisecondCounter();
+    lastAutoSaveVerdict = AutoSave::Verdict::wait;
+}
+
+void MainComponent::updateSettledState()
+{
+    if (sessionSettled || projectApplyPending || ! pluginsStillLoading.isEmpty() || autoLoadsPending > 0)
+    {
+        ticksSinceLoad = 0;
+        return;
+    }
+
+    if (++ticksSinceLoad < settleTicks)
+        return;
+
+    // What the session holds now is what the file holds: loading touches the
+    // same models an edit does, so they have all reported changes by now.
+    synchroniseProjectState();
+    savedContentHash = projectManager.getProject().getContentHash();
+    sessionSettled = true;
+    projectDirty = false;
+    refreshProjectInfo();
+}
+
+bool MainComponent::hasUnsavedChanges()
+{
+    // Asked of the content itself: faders, pan and plugin knobs are moved
+    // without anything being told, so the dirty flag alone misses them.
+    synchroniseProjectState();
+    return ! sessionSettled || projectManager.getProject().getContentHash() != savedContentHash;
+}
+
+juce::StringArray MainComponent::getMissingPlugins() const
+{
+    auto missing = pluginsFailedToLoad;
+    missing.addArray(pluginsStillLoading);
+    return missing;
+}
+
+void MainComponent::runAutoSave()
+{
+    const auto now = juce::Time::getMillisecondCounter();
+
+    if (now - lastAutoSaveCheck < static_cast<juce::uint32>(AutoSave::intervalSeconds) * 1000u)
+        return;
+
+    const auto file = projectManager.getProject().projectFile;
+
+    AutoSave::Situation situation;
+    situation.enabled = autoSaveOn;
+    situation.hasFile = file != juce::File();
+    situation.settled = sessionSettled;
+    situation.busy = audioEngine.getTransport().isRecording()
+                  || waitingForCountIn
+                  || closePromptOpen
+                  || juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0
+                  || juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown();
+    situation.fileExists = file.existsAsFile();
+    situation.fileChangedOnDisk = situation.fileExists && file.getLastModificationTime() != projectFileTime;
+    situation.pluginsMissing = ! getMissingPlugins().isEmpty();
+
+    const auto verdict = AutoSave::decide(situation);
+
+    if (verdict == AutoSave::Verdict::wait)
+        return;             // looked at again on the next tick, not in a minute
+
+    lastAutoSaveCheck = now;
+
+    if (! hasUnsavedChanges())
+    {
+        if (projectDirty)
+        {
+            projectDirty = false;
+            refreshProjectInfo();
+        }
+
+        return;
+    }
+
+    if (verdict == AutoSave::Verdict::save)
+    {
+        juce::String error;
+
+        // No dialog: one popping up by itself every minute would be worse
+        // than the failure it reports.
+        setStatusMessage(writeProjectTo(file, error) ? TRANS("Auto-saved: ") + file.getFileName()
+                                                     : TRANS("Auto-save failed: ") + error);
+        return;
+    }
+
+    if (verdict == lastAutoSaveVerdict)
+        return;
+
+    lastAutoSaveVerdict = verdict;
+
+    const auto reason = verdict == AutoSave::Verdict::fileMissing
+                            ? TRANS("the project file is gone. Use Save As to choose a new place.")
+                      : verdict == AutoSave::Verdict::fileChangedOnDisk
+                            ? TRANS("the project file was changed by another program. Use Save to overwrite it.")
+                            : TRANS("these plugins could not be loaded and saving would remove them: ")
+                                  + getMissingPlugins().joinIntoString(", ");
+
+    setStatusMessage(TRANS("Auto-save paused: ") + reason);
+}
+
+void MainComponent::toggleAutoSave()
+{
+    autoSaveOn = ! autoSaveOn;
+    Settings::set("autoSave", autoSaveOn ? "on" : "off");
+    refreshMenuState();
+
+    if (! autoSaveOn)
+        setStatusMessage(TRANS("Auto-save off."));
+    else if (projectManager.getProject().projectFile == juce::File())
+        setStatusMessage(TRANS("Auto-save on. It starts once the project has been saved for the first time."));
+    else
+        setStatusMessage(TRANS("Auto-save on."));
+}
+
+void MainComponent::requestClose(std::function<void()> onClose)
+{
+    // Asked again while the question is already on screen: it stays the one.
+    if (closePromptOpen)
+        return;
+
+    // Preferences first, in the dialog that is showing them; the close goes on
+    // once that question has its answer.
+    if (preferencesDialog.isVisible() && preferencesDialog.hasUnsavedChanges())
+    {
+        closeAfterPreferences = std::move(onClose);
+        preferencesDialog.requestClose();
+        return;
+    }
+
+    if (pendingClose == nullptr)
+        closeRequestedAt = juce::Time::getMillisecondCounter();
+
+    pendingClose = std::move(onClose);
+
+    // The take in progress is part of what there is to save.
+    if (waitingForCountIn || audioEngine.getTransport().isRecording())
+        toggleRecording();
+
+    if (sessionSettled)
+        askToSaveBeforeClosing();
+    else
+        setStatusMessage(TRANS("Finishing loading before closing..."));
+}
+
+void MainComponent::askToSaveBeforeClosing()
+{
+    const auto close = [this]
+    {
+        if (auto callback = std::exchange(pendingClose, nullptr))
+            callback();
+    };
+
+    if (! hasUnsavedChanges())
+    {
+        close();
+        return;
+    }
+
+    const auto file = projectManager.getProject().projectFile;
+    const auto name = file != juce::File() ? file.getFileName() : juce::String("Untitled.djrs");
+
+    auto message = TRANS("Do you want to save your changes to ") + name + "?\n"
+                 + TRANS("If you don't save, your changes will be lost.");
+
+    if (const auto missing = getMissingPlugins(); ! missing.isEmpty())
+        message << "\n\n" << TRANS("These plugins could not be loaded. Saving removes them from the project: ")
+                << missing.joinIntoString(", ");
+
+    auto* window = new juce::AlertWindow(TRANS("Save changes before closing?"), message,
+                                         juce::AlertWindow::NoIcon);
+    window->addButton(TRANS("Save"), 1, juce::KeyPress(juce::KeyPress::returnKey));
+    window->addButton(TRANS("Don't Save"), 2);
+    window->addButton(TRANS("Cancel"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+
+    closePromptOpen = true;
+
+    window->enterModalState(true,
+        juce::ModalCallbackFunction::create([this, window, close] (int result)
+        {
+            std::unique_ptr<juce::AlertWindow> owned(window);
+
+            if (result == 2)
             {
-                showError("Save failed", error);
+                closePromptOpen = false;
+                close();
                 return;
             }
 
-            projectDirty = false;
-            refreshMenuState();
-            setStatusMessage(TRANS("Saved: ") + file.getFileName());
-        });
+            if (result != 1)
+            {
+                closePromptOpen = false;
+                pendingClose = nullptr;
+                return;
+            }
+
+            // A project with no file yet is asked for one; backing out of
+            // that, or a failed write, leaves the app open with nothing lost.
+            saveProject(false, [this, close] (bool saved)
+            {
+                closePromptOpen = false;
+
+                if (saved)
+                    close();
+                else
+                    pendingClose = nullptr;
+            });
+        }),
+        false);
 }
 
 void MainComponent::openProject()
@@ -1423,6 +1890,9 @@ void MainComponent::openProjectFile(const juce::File& file)
         return;
     }
 
+    // Only now: a file that failed to load leaves the session as it was.
+    beginProjectLoad();
+    projectFileTime = file.getLastModificationTime();
     projectDirty = false;
     setStatusMessage(TRANS("Project opened: ") + file.getFileName());
 }
@@ -1821,7 +2291,11 @@ void MainComponent::setStatusMessage(const juce::String& message)
 void MainComponent::markDirty()
 {
     projectDirty = true;
+    refreshProjectInfo();
+}
 
+void MainComponent::refreshProjectInfo()
+{
     const auto& project = projectManager.getProject();
     const auto file = project.projectFile;
     menuBar.setProjectInfo(file.existsAsFile() ? file.getParentDirectory().getFullPathName() + "/"
@@ -1853,13 +2327,8 @@ void MainComponent::changeListenerCallback(juce::ChangeBroadcaster* source)
     if (source == &projectManager)
     {
         applyProjectToSession();
-
-        const auto& project = projectManager.getProject();
-        const auto file = project.projectFile;
-        menuBar.setProjectInfo(file.existsAsFile() ? file.getParentDirectory().getFullPathName() + "/"
-                                                   : FileUtils::getDefaultProjectRoot().getFullPathName() + "/",
-                               file.existsAsFile() ? file.getFileName() : juce::String("Untitled.djrs"),
-                               projectDirty);
+        projectApplyPending = false;
+        refreshProjectInfo();
         return;
     }
 
@@ -2335,8 +2804,19 @@ void MainComponent::closeEmptyChannelWindow(Track* track)
     pluginWindows.erase(stale, pluginWindows.end());
 }
 
+void MainComponent::selectMaster()
+{
+    // Not a track the session can be on: the editors, the keyboard and the
+    // playlist stay with the track they are on, only the mixer moves.
+    masterSelected = true;
+    insertChainPanel.setSelectedTrack(Mixer::masterTrackIndex);
+    mixerView.setSelectedTrack(Mixer::masterTrackIndex);
+}
+
 void MainComponent::selectTrack(int trackIndex)
 {
+    masterSelected = false;
+
     const auto clamped = juce::jlimit(0, juce::jmax(0, audioEngine.getMixer().getNumTracks() - 1), trackIndex);
 
     if (clamped == sessionState.getSelectedTrack())
@@ -2480,47 +2960,25 @@ void MainComponent::redoEdit()
     setStatusMessage("Redo: " + (name.isEmpty() ? TRANS("the last edit") : name));
 }
 
-void MainComponent::renameTrack(int trackIndex)
+void MainComponent::renameTrack(int trackIndex, const juce::String& newName)
 {
     auto* track = getTrack(trackIndex);
 
     if (track == nullptr)
         return;
 
-    auto* window = new juce::AlertWindow(TRANS("Rename track"),
-                                         TRANS("Name for track ") + juce::String(trackIndex + 1) + ":",
-                                         juce::AlertWindow::NoIcon);
+    editHistory.pushSnapshot(TRANS("Rename track"));
+    track->setName(newName);
 
-    window->addTextEditor("name", track->getName(), juce::String());
-    window->addButton(TRANS("Save"), 1, juce::KeyPress(juce::KeyPress::returnKey));
-    window->addButton(TRANS("Cancel"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
-
-    window->enterModalState(true,
-        juce::ModalCallbackFunction::create([this, trackIndex, window] (int result)
-        {
-            std::unique_ptr<juce::AlertWindow> owned(window);
-
-            if (result != 1)
-                return;
-
-            auto* renamed = getTrack(trackIndex);
-
-            if (renamed == nullptr)
-                return;
-
-            editHistory.pushSnapshot(TRANS("Rename track"));
-            renamed->setName(owned->getTextEditorContents("name"));
-
-            // The name is shown in four places at once, so all of them are
-            // re-read rather than left to notice on their own.
-            arrangementView.repaint();
-            mixerView.refreshStrips();
-            mixerView.setSelectedTrack(sessionState.getSelectedTrack());
-            insertChainPanel.refresh();
-            markDirty();
-            setStatusMessage(TRANS("Track: ") + renamed->getName());
-        }),
-        false);
+    // The name is shown all over the window at once, so every place is
+    // re-read rather than left to notice on its own.
+    arrangementView.repaint();
+    mixerView.refreshStrips();
+    applySelectionToPanels();
+    insertChainPanel.refresh();
+    pluginBrowserView.refreshTrackList();
+    markDirty();
+    setStatusMessage(TRANS("Track: ") + track->getName());
 }
 
 void MainComponent::renamePattern(int patternIndex)
@@ -2600,9 +3058,9 @@ void MainComponent::applySelectionToPanels()
     editorPanel.setSelectedTrackIndex(trackIndex);
 
     arrangementView.setSelectedTrack(trackIndex);
-    insertChainPanel.setSelectedTrack(trackIndex);
+    insertChainPanel.setSelectedTrack(masterSelected ? Mixer::masterTrackIndex : trackIndex);
     pluginBrowserView.setTargetTrack(trackIndex);
-    mixerView.setSelectedTrack(trackIndex);
+    mixerView.setSelectedTrack(masterSelected ? Mixer::masterTrackIndex : trackIndex);
 
     // Playing the keyboard should sound on whichever track is selected.
     audioEngine.getMixer().setLiveMidiTarget(trackIndex);
@@ -2633,7 +3091,7 @@ void MainComponent::synchroniseProjectState()
     project.timeSigDenominator = audioEngine.getTransport().getTimeSignatureDenominator();
     project.sampleRate = audioEngine.getCurrentSampleRate();
     project.tracks.clear();
-    project.panelLayout = panelHost.getLayoutState();
+    project.panelLayout = capturePanelLayout();
 
     project.patternNames.clear();
     project.patternLengths.clear();
@@ -2715,9 +3173,15 @@ void MainComponent::synchroniseProjectState()
         state.volume = track->getVolume();
         state.pan = track->getPan();
         state.mute = track->isMuted();
-        state.solo = track->isSoloed();
+        // Auditioning a pattern solos its track for the moment; what is saved
+        // is the solo the user set, which comes back when it ends.
+        state.solo = patternAuditionSoloActive && i < soloStateBeforeAudition.size()
+                         ? soloStateBeforeAudition[i]
+                         : track->isSoloed();
         state.plugins = track->getPluginNames();
-        state.laneHeight = arrangementView.getRowHeight(i);
+        // Zero for a lane left at the default, so it follows the default
+        // should that change, instead of keeping today's number.
+        state.laneHeight = arrangementView.hasCustomRowHeight(i) ? arrangementView.getRowHeight(i) : 0;
 
         auto* editableTrack = audioEngine.getMixer().getTrack(i);
 
@@ -2889,11 +3353,15 @@ void MainComponent::autoAddBuiltInEditorToTrack(int trackIndex)
     if (findBuiltInEditor(trackIndex) != nullptr)
         return;
 
+    ++autoLoadsPending;
+
     pluginManager.createPluginAsync(AudioEditorProcessor::getDescription(),
                                     audioEngine.getCurrentSampleRate(),
                                     audioEngine.getCurrentBufferSize(),
         [this, trackIndex] (std::unique_ptr<juce::AudioPluginInstance> instance, juce::String error)
         {
+            --autoLoadsPending;
+
             if (instance == nullptr)
             {
                 setStatusMessage(error.isNotEmpty() ? error : TRANS("The audio editor could not be created."));
@@ -2927,11 +3395,15 @@ void MainComponent::autoAddMidiSamplerToTrack(int trackIndex)
     if (track == nullptr || track->getKind() != TrackKind::midi || track->hasInstrument())
         return;
 
+    ++autoLoadsPending;
+
     pluginManager.createPluginAsync(MidiSamplerProcessor::getDescription(),
                                     audioEngine.getCurrentSampleRate(),
                                     audioEngine.getCurrentBufferSize(),
         [this, trackIndex] (std::unique_ptr<juce::AudioPluginInstance> instance, juce::String error)
         {
+            --autoLoadsPending;
+
             if (instance == nullptr)
             {
                 setStatusMessage(error.isNotEmpty() ? error : TRANS("The MIDI sampler could not be created."));
@@ -3056,17 +3528,29 @@ void MainComponent::restorePluginsForTrack(int trackIndex, const juce::Array<juc
         if (auto xml = juce::parseXML(xmlText); xml == nullptr || ! description.loadFromXml(*xml))
         {
             setStatusMessage("Plugin " + name + TRANS(" could not be restored: its description is damaged."));
+            pluginsFailedToLoad.add(name);
             continue;
         }
+
+        pluginsStillLoading.add(name);
 
         pluginManager.createPluginAsync(description,
                                         audioEngine.getCurrentSampleRate(),
                                         audioEngine.getCurrentBufferSize(),
-            [this, trackIndex, isInstrument, stateBase64, name]
+            [this, trackIndex, isInstrument, stateBase64, name, generation = projectGeneration]
             (std::unique_ptr<juce::AudioPluginInstance> instance, juce::String error)
             {
+                // Another project was opened meanwhile: this one belongs to
+                // the old project, and adding it would put it in the new one.
+                if (generation != projectGeneration)
+                    return;
+
+                // One of them, not every plugin of that name.
+                pluginsStillLoading.remove(pluginsStillLoading.indexOf(name));
+
                 if (instance == nullptr)
                 {
+                    pluginsFailedToLoad.add(name);
                     setStatusMessage("Plugin " + name + TRANS(" could not be found")
                                          + (error.isNotEmpty() ? ": " + error : "."));
                     return;
@@ -3286,7 +3770,11 @@ void MainComponent::applyProjectToSession()
         runtimeTrack->setPan(projectTrack.pan);
         runtimeTrack->setMuted(projectTrack.mute);
         runtimeTrack->setSoloed(projectTrack.solo);
-        arrangementView.setRowHeight(i, projectTrack.laneHeight);
+
+        // Files used to store the default itself, 30 px then: not a height
+        // anybody chose, so it becomes whatever the default is now.
+        constexpr int formerDefaultRowHeight = 30;
+        arrangementView.setRowHeight(i, projectTrack.laneHeight == formerDefaultRowHeight ? 0 : projectTrack.laneHeight);
 
         if (auto* midiTrack = dynamic_cast<MidiTrack*>(runtimeTrack))
         {
@@ -3333,7 +3821,7 @@ void MainComponent::applyProjectToSession()
     audioEngine.getMixer().getMasterBus().setGain(project.masterGain);
     restorePluginsForTrack(Mixer::masterTrackIndex, project.masterPlugins);
 
-    panelHost.applyLayoutState(project.panelLayout);
+    applyPanelLayout(project.panelLayout);
 
     for (int i = 0; i < SessionState::maxPatterns; ++i)
     {

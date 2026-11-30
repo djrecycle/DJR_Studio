@@ -31,6 +31,7 @@ enum class Icon
     lines,
     plus,
     close,
+    check,
     plug,
     waveform,
     notes,

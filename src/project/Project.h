@@ -92,6 +92,12 @@ public:
     void reset();
     juce::var toVar() const;
     void fromVar(const juce::var& value);
+
+    /** Identifies what would be saved, so two moments can be compared for
+        unsaved changes. Leaves out what changes without the project being
+        edited: where the panels are, and the device's sample rate.
+    */
+    juce::int64 getContentHash() const;
 };
 
 } // namespace djr

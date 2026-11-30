@@ -12,7 +12,12 @@ namespace djr
 MainWindow::MainWindow(juce::String name)
     : DocumentWindow(std::move(name),
                      Theme::windowBackground(),
-                     DocumentWindow::allButtons)
+                     DocumentWindow::allButtons,
+                     // Not on the desktop yet. Put there now, switching to the
+                     // native title bar would raise it, and a black 128 px box
+                     // would sit in the screen's corner until the content below
+                     // is built and the window gets its real size.
+                     false)
 {
     setUsingNativeTitleBar(true);
     setResizable(true, true);
@@ -31,6 +36,7 @@ MainWindow::MainWindow(juce::String name)
     const auto width = juce::jmin(1600, juce::roundToInt(userArea.getWidth() * 0.9));
     const auto height = juce::jmin(1000, juce::roundToInt(userArea.getHeight() * 0.9));
     centreWithSize(width, height);
+    addToDesktop();
     setVisible(true);
 
     // On a screen no bigger than that default, start maximised instead -
@@ -53,6 +59,14 @@ MainWindow::~MainWindow() = default;
 void MainWindow::closeButtonPressed()
 {
     juce::JUCEApplication::getInstance()->systemRequestedQuit();
+}
+
+void MainWindow::requestClose(std::function<void()> onClose)
+{
+    if (auto* content = dynamic_cast<MainComponent*>(getContentComponent()))
+        content->requestClose(std::move(onClose));
+    else if (onClose)
+        onClose();
 }
 
 } // namespace djr

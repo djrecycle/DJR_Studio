@@ -94,6 +94,19 @@ juce::var Project::toVar() const
     return root;
 }
 
+juce::int64 Project::getContentHash() const
+{
+    const auto content = toVar();
+
+    if (auto* root = content.getDynamicObject())
+    {
+        root->removeProperty("panelLayout");
+        root->removeProperty("sampleRate");
+    }
+
+    return juce::JSON::toString(content, true).hashCode64();
+}
+
 void Project::fromVar(const juce::var& value)
 {
     reset();

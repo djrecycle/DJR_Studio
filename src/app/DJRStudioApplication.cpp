@@ -4,6 +4,7 @@
 #include "Localisation.h"
 #include "MainWindow.h"
 #include "UiScale.h"
+#include "UserPreferences.h"
 #include "utils/Logger.h"
 
 #include <cstdlib>
@@ -66,6 +67,10 @@ void DJRStudioApplication::initialise(const juce::String& commandLine)
     Logger::write("Interface scale: " + juce::String(juce::roundToInt(scaleFactor * 100.0)) + "%"
                   + (scaleChoice == UiScale::autoChoice ? " (auto)" : ""));
 
+    // The colours too: set after the window is up, the app would open in the
+    // default theme and then change under the user.
+    Theme::setVariant(UserPreferences::load().theme);
+
     // Up first, before anything that takes real time to build - plugin
     // scanning and MainComponent's own panel tree included - the way a DAW's
     // splash covers its own startup rather than leaving a blank screen.
@@ -95,7 +100,14 @@ void DJRStudioApplication::shutdown()
 
 void DJRStudioApplication::systemRequestedQuit()
 {
-    quit();
+    if (mainWindow == nullptr)
+    {
+        quit();
+        return;
+    }
+
+    // Unsaved work gets a say first; nothing happens if the answer is Cancel.
+    mainWindow->requestClose([] { quit(); });
 }
 
 void DJRStudioApplication::anotherInstanceStarted(const juce::String& commandLine)

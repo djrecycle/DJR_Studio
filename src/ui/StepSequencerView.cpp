@@ -9,12 +9,12 @@ namespace djr
 
 namespace
 {
-    constexpr int padSize = 26;
+    constexpr int padSize = 32;
     constexpr int padGap = 4;
-    constexpr int cardWidth = 104;
+    constexpr int cardWidth = 122;
     constexpr int contentPaddingX = 8;
     constexpr int contentPaddingY = 7;
-    constexpr int numbersHeight = 14;
+    constexpr int numbersHeight = 18;
     constexpr int laneGap = 5;
     constexpr double stepBeats = 0.25;
 }
@@ -134,7 +134,7 @@ void StepSequencerView::paint(juce::Graphics& g)
     if (! hasClip)
     {
         g.setColour(Theme::faintText());
-        g.setFont(Theme::ui(12.5f));
+        g.setFont(Theme::ui(13.5f));
         g.drawText(TRANS("Select a MIDI track to use the step sequencer"),
                    getLocalBounds(), juce::Justification::centred, true);
         return;
@@ -146,7 +146,7 @@ void StepSequencerView::paint(juce::Graphics& g)
         g.setColour(enabled ? Theme::control() : Theme::control().withAlpha(0.4f));
         g.fillRoundedRectangle(area.toFloat(), 3.0f);
         g.setColour(enabled ? Theme::text() : Theme::faintText());
-        g.setFont(Theme::mono(10.0f));
+        g.setFont(Theme::mono(11.5f));
         g.drawText(glyph, area, juce::Justification::centred, false);
     };
 
@@ -154,7 +154,7 @@ void StepSequencerView::paint(juce::Graphics& g)
     drawBarButton(getNextBarBounds(), ">", page + 1 < getNumPages());
 
     g.setColour(Theme::mutedText());
-    g.setFont(Theme::mono(10.0f));
+    g.setFont(Theme::mono(11.5f));
     g.drawText("BAR " + juce::String(page + 1) + "/" + juce::String(getNumPages()),
                juce::Rectangle<int>(contentPaddingX + 45, contentPaddingY, 70, numbersHeight - 3),
                juce::Justification::centredLeft,
@@ -165,7 +165,7 @@ void StepSequencerView::paint(juce::Graphics& g)
     {
         const auto pad = getPadBounds(0, step);
         g.setColour(step % 4 == 0 ? Theme::text() : Theme::faintText());
-        g.setFont(Theme::mono(10.0f));
+        g.setFont(Theme::mono(11.5f));
         g.drawText(juce::String(page * getNumSteps() + step + 1),
                    pad.withY(contentPaddingY).withHeight(numbersHeight - 6),
                    juce::Justification::centred,
@@ -186,12 +186,12 @@ void StepSequencerView::paint(juce::Graphics& g)
         cardContent.removeFromLeft(6);
 
         g.setColour(Theme::text());
-        g.setFont(Theme::ui(11.5f, true));
+        g.setFont(Theme::ui(13.5f, true));
         g.drawText(lanes[static_cast<size_t>(lane)].name,
                    cardContent.removeFromTop(card.getHeight() / 2).withTrimmedTop(2),
                    juce::Justification::bottomLeft, true);
         g.setColour(Theme::faintText());
-        g.setFont(Theme::mono(9.0f));
+        g.setFont(Theme::mono(11.0f));
         g.drawText(lanes[static_cast<size_t>(lane)].note, cardContent, juce::Justification::topLeft, true);
 
         for (int step = 0; step < getNumSteps(); ++step)
@@ -282,7 +282,10 @@ int StepSequencerView::getPadSize() const
 {
     const auto lanes4 = static_cast<int>(lanes.size());
     const auto available = getHeight() - contentPaddingY * 2 - numbersHeight - (lanes4 - 1) * laneGap;
-    return juce::jlimit(14, padSize, available / juce::jmax(1, lanes4));
+    // The bar has to fit across as well: beside the mixer the editor can be
+    // narrower than sixteen full-size pads.
+    const auto across = (getWidth() - contentPaddingX * 2 - cardWidth) / getNumSteps() - padGap;
+    return juce::jlimit(14, padSize, juce::jmin(across, available / juce::jmax(1, lanes4)));
 }
 
 int StepSequencerView::getLaneGap() const
