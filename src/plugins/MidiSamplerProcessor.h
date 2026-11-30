@@ -151,6 +151,11 @@ private:
         float pitchRatio = 1.0f;
     };
 
+    /** Puts `audio` into the pad and hands back what was there, for the caller
+        to free once the lock is released: the audio thread may be playing the
+        old sample, and must neither read it freed nor wait on the freeing.
+    */
+    void swapSample(Pad& pad, juce::AudioBuffer<float>& audio, double sampleRate) noexcept;
     void triggerPad(int padIndex, int playedNote) noexcept;
     /** The first keyboard-mode pad with a sample loaded, or -1 - what a note
         with no exact pad match falls back to.
@@ -163,6 +168,8 @@ private:
     juce::File getWorkingFolder() const;
 
     std::array<Pad, numPads> pads;
+    /** Guards every pad's sample and sampleRate against processBlock(). */
+    juce::SpinLock sampleLock;
     std::array<Voice, maxVoices> voices;
     int nextVoiceToSteal = 0;
     /** Notes queued by previewPad(), read and cleared at the top of the next

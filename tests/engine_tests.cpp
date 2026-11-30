@@ -5539,6 +5539,40 @@ int main()
         check(closed.getNumSamples() < open.getNumSamples(), "the closed hat is shorter than the open hat");
     }
 
+    // --- MidiSamplerProcessor: its window opens ready to load a sample ------
+    // With nothing selected the "Load Sample..." button looked enabled and did
+    // nothing at all when clicked.
+    {
+        djr::MidiSamplerProcessor sampler;
+        juce::AudioBuffer<float> tone(1, 1024);
+        tone.clear();
+        sampler.loadGeneratedSampleIntoPad(0, tone, sampleRate, "Kick");
+
+        const std::unique_ptr<juce::AudioProcessorEditor> editor(sampler.createEditor());
+        juce::ListBox* padList = nullptr;
+        juce::Button* loadButton = nullptr;
+
+        for (auto* child : editor->getChildren())
+        {
+            if (auto* list = dynamic_cast<juce::ListBox*>(child))
+                padList = list;
+            else if (auto* button = dynamic_cast<juce::Button*>(child);
+                     button != nullptr && button->getButtonText().startsWith("Load"))
+                loadButton = button;
+        }
+
+        check(padList != nullptr && loadButton != nullptr, "sampler window: has a pad list and a load button");
+
+        if (padList != nullptr && loadButton != nullptr)
+        {
+            check(padList->getSelectedRow() == 1, "sampler window: opens on the first pad without a sample");
+            check(loadButton->isEnabled(), "sampler window: load is enabled while a pad is selected");
+
+            padList->deselectAllRows();
+            check(! loadButton->isEnabled(), "sampler window: load is disabled with no pad to load into");
+        }
+    }
+
     // --- MidiSamplerProcessor: generated pad content + persistence ---------
     // loadGeneratedSampleIntoPad() is what gives a fresh track a sound before
     // the user has loaded anything - it needs to (a) actually make the pad

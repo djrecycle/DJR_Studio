@@ -10,8 +10,8 @@
 namespace djr
 {
 
-/** Velocity bars underneath the piano roll. Shares the roll's horizontal
-    geometry so bars line up with their notes.
+/** Velocity stems underneath the piano roll. Shares the roll's horizontal
+    geometry so stems line up with their notes.
 */
 class VelocityLane final : public juce::Component,
                            private juce::ChangeListener
@@ -32,8 +32,8 @@ public:
 
 private:
     void changeListenerCallback(juce::ChangeBroadcaster* source) override;
-    int barAtPosition(juce::Point<int> position) const;
-    juce::Rectangle<int> barBounds(const MidiNote& note) const;
+    int noteAtPosition(juce::Point<int> position) const;
+    juce::Rectangle<int> stemBounds(const MidiNote& note) const;
     void applyVelocityFromY(int noteIndex, int y);
 
     PianoRollModel& model;
