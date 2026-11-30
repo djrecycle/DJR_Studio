@@ -82,6 +82,12 @@ public:
     */
     int scaleRoot = 0;
     int scaleType = 0;
+    /** The master fader. Files saved before it was kept open at 0 dB, where a
+        new session's master starts.
+    */
+    float masterGain = 1.0f;
+    /** The master's insert effects with their state, like a track's pluginStates. */
+    juce::Array<juce::var> masterPlugins;
 
     void reset();
     juce::var toVar() const;

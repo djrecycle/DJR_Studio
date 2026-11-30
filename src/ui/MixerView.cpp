@@ -176,10 +176,7 @@ void MixerView::refreshStrips()
                     automationChangedCallback();
             };
 
-            strip->onAddInsert = [this, i] { if (insertCallbacks.add) insertCallbacks.add(i); };
-            strip->onOpenInsert = [this, i] (int insert) { if (insertCallbacks.open) insertCallbacks.open(i, insert); };
-            strip->onInsertsChanged = [this, i] { if (insertCallbacks.changed) insertCallbacks.changed(i); };
-            strip->onShowInsertChain = [this, i] { if (insertCallbacks.showChain) insertCallbacks.showChain(i); };
+            wireInserts(*strip, i);
 
             strip->onOpenChannel = [this, i]
             {
@@ -203,7 +200,8 @@ void MixerView::refreshStrips()
         }
     }
 
-    auto* master = holder.strips.add(new MixerChannelStrip(mixer.getMasterBus()));
+    auto* master = holder.strips.add(new MixerChannelStrip(mixer.getMasterBus(), mixer.getMasterTrack()));
+    wireInserts(*master, Mixer::masterTrackIndex);
     holder.addAndMakeVisible(master);
 
     resized();
@@ -212,6 +210,14 @@ void MixerView::refreshStrips()
     // The header counts channels and buses, so it goes stale the moment the
     // track list changes - laying the strips out again does not redraw it.
     repaint();
+}
+
+void MixerView::wireInserts(MixerChannelStrip& strip, int trackIndex)
+{
+    strip.onAddInsert = [this, trackIndex] { if (insertCallbacks.add) insertCallbacks.add(trackIndex); };
+    strip.onOpenInsert = [this, trackIndex] (int insert) { if (insertCallbacks.open) insertCallbacks.open(trackIndex, insert); };
+    strip.onInsertsChanged = [this, trackIndex] { if (insertCallbacks.changed) insertCallbacks.changed(trackIndex); };
+    strip.onShowInsertChain = [this, trackIndex] { if (insertCallbacks.showChain) insertCallbacks.showChain(trackIndex); };
 }
 
 void MixerView::setSelectedTrack(int trackIndex)

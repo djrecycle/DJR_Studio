@@ -447,7 +447,13 @@ MainComponent::MainComponent()
     };
     insertCallbacks.showChain = [this] (int trackIndex)
     {
-        selectTrack(trackIndex);
+        // The master is not a track the session can select: only the panel
+        // follows it, until a track is picked again.
+        if (trackIndex == Mixer::masterTrackIndex)
+            insertChainPanel.setSelectedTrack(trackIndex);
+        else
+            selectTrack(trackIndex);
+
         panelHost.setPanelOpen(insertPanelId, true);
     };
     mixerView.setInsertCallbacks(std::move(insertCallbacks));
@@ -1973,7 +1979,7 @@ void MainComponent::quitExternalApp(int appIndex)
 void MainComponent::loadSelectedPluginIntoTrack(int pluginIndex, int trackIndex)
 {
     const auto plugins = pluginManager.getKnownPlugins();
-    auto* track = getTrack(trackIndex);
+    auto* track = audioEngine.getMixer().getTrackOrMaster(trackIndex);
 
     if (! juce::isPositiveAndBelow(pluginIndex, plugins.size()) || track == nullptr)
     {
@@ -1982,6 +1988,13 @@ void MainComponent::loadSelectedPluginIntoTrack(int pluginIndex, int trackIndex)
     }
 
     const auto description = plugins[pluginIndex];
+
+    if (description.isInstrument && trackIndex == Mixer::masterTrackIndex)
+    {
+        setStatusMessage(description.name + TRANS(" is an instrument - the master only takes effects."));
+        return;
+    }
+
     setStatusMessage(TRANS("Loading ") + description.name + TRANS(" into ") + track->getName() + "...");
 
     pluginManager.createPluginAsync(description,
@@ -1995,7 +2008,7 @@ void MainComponent::loadSelectedPluginIntoTrack(int pluginIndex, int trackIndex)
                 return;
             }
 
-            if (auto* targetTrack = getTrack(trackIndex))
+            if (auto* targetTrack = audioEngine.getMixer().getTrackOrMaster(trackIndex))
             {
                 prepareBuiltInEditor(*instance, trackIndex);
 
@@ -2031,7 +2044,7 @@ void MainComponent::loadSelectedPluginIntoTrack(int pluginIndex, int trackIndex)
 
 void MainComponent::showAddInsertMenu(int trackIndex)
 {
-    if (getTrack(trackIndex) == nullptr)
+    if (audioEngine.getMixer().getTrackOrMaster(trackIndex) == nullptr)
         return;
 
     // Effects only: an instrument belongs in the channel's instrument slot,
@@ -2106,7 +2119,7 @@ void MainComponent::openTrackPluginEditor(int trackIndex)
 
 void MainComponent::openTrackPlugin(int trackIndex, PluginSlot slot, int insertIndex)
 {
-    auto* track = getTrack(trackIndex);
+    auto* track = audioEngine.getMixer().getTrackOrMaster(trackIndex);
     if (track == nullptr)
         return;
 
@@ -2260,6 +2273,9 @@ void MainComponent::closeWindowsForMissingTracks()
 
             auto& mixer = audioEngine.getMixer();
 
+            if (track == &mixer.getMasterTrack())
+                return false;
+
             for (int i = 0; i < mixer.getNumTracks(); ++i)
                 if (mixer.getTrack(i) == track)
                     return false;
@@ -2288,8 +2304,8 @@ void MainComponent::wirePluginLifecycleNotifications()
 {
     auto& mixer = audioEngine.getMixer();
 
-    for (int i = 0; i < mixer.getNumTracks(); ++i)
-        if (auto* track = mixer.getTrack(i))
+    for (int i = 0; i <= mixer.getNumTracks(); ++i)
+        if (auto* track = i < mixer.getNumTracks() ? mixer.getTrack(i) : &mixer.getMasterTrack())
         {
             track->onPluginAboutToBeRemoved = [this] (juce::AudioPluginInstance* plugin)
             {
@@ -2630,6 +2646,37 @@ void MainComponent::synchroniseProjectState()
     project.scaleRoot = sessionState.getScale().getRoot();
     project.scaleType = static_cast<int>(sessionState.getScale().getType());
 
+    // Plugins are saved with their own parameter state so a project reopens
+    // sounding the way it was left, not just with the right names.
+    const auto capturePlugin = [this] (juce::AudioPluginInstance& plugin, bool isInstrument)
+    {
+        // Save-as moves the project; the plugin is told again rather than
+        // writing its audio next to where the project used to be.
+        if (auto* editor = dynamic_cast<AudioEditorProcessor*>(&plugin))
+            editor->setWorkingFolder(projectManager.getProject().samplesFolder);
+
+        juce::MemoryBlock stateBlock;
+        plugin.getStateInformation(stateBlock);
+
+        auto* object = new juce::DynamicObject();
+        object->setProperty("name", plugin.getName());
+        object->setProperty("isInstrument", isInstrument);
+        object->setProperty("state", stateBlock.toBase64Encoding());
+
+        if (auto xml = plugin.getPluginDescription().createXml())
+            object->setProperty("description", xml->toString());
+
+        return juce::var(object);
+    };
+
+    auto& masterTrack = audioEngine.getMixer().getMasterTrack();
+    project.masterGain = audioEngine.getMixer().getMasterBus().getGain();
+    project.masterPlugins.clear();
+
+    for (int slot = 0; slot < masterTrack.getPluginCount(); ++slot)
+        if (auto* insert = masterTrack.getPlugin(slot))
+            project.masterPlugins.add(capturePlugin(*insert, false));
+
     for (int i = 0; i < audioEngine.getMixer().getNumTracks(); ++i)
     {
         const auto* track = audioEngine.getMixer().getTrack(i);
@@ -2671,29 +2718,6 @@ void MainComponent::synchroniseProjectState()
         state.solo = track->isSoloed();
         state.plugins = track->getPluginNames();
         state.laneHeight = arrangementView.getRowHeight(i);
-
-        // Plugins are saved with their own parameter state so a project reopens
-        // sounding the way it was left, not just with the right names.
-        const auto capturePlugin = [this] (juce::AudioPluginInstance& plugin, bool isInstrument)
-        {
-            // Save-as moves the project; the plugin is told again rather than
-            // writing its audio next to where the project used to be.
-            if (auto* editor = dynamic_cast<AudioEditorProcessor*>(&plugin))
-                editor->setWorkingFolder(projectManager.getProject().samplesFolder);
-
-            juce::MemoryBlock stateBlock;
-            plugin.getStateInformation(stateBlock);
-
-            auto* object = new juce::DynamicObject();
-            object->setProperty("name", plugin.getName());
-            object->setProperty("isInstrument", isInstrument);
-            object->setProperty("state", stateBlock.toBase64Encoding());
-
-            if (auto xml = plugin.getPluginDescription().createXml())
-                object->setProperty("description", xml->toString());
-
-            return juce::var(object);
-        };
 
         auto* editableTrack = audioEngine.getMixer().getTrack(i);
 
@@ -3000,7 +3024,7 @@ void MainComponent::populateStarterKit(MidiSamplerProcessor& sampler, const juce
 
 void MainComponent::restorePluginsForTrack(int trackIndex, const juce::Array<juce::var>& pluginStates)
 {
-    auto* track = getTrack(trackIndex);
+    auto* track = audioEngine.getMixer().getTrackOrMaster(trackIndex);
 
     if (track == nullptr)
         return;
@@ -3056,7 +3080,7 @@ void MainComponent::restorePluginsForTrack(int trackIndex, const juce::Array<juc
                     instance->setStateInformation(stateBlock.getData(),
                                                   static_cast<int>(stateBlock.getSize()));
 
-                if (auto* target = getTrack(trackIndex))
+                if (auto* target = audioEngine.getMixer().getTrackOrMaster(trackIndex))
                 {
                     if (isInstrument)
                         target->setInstrument(std::move(instance));
@@ -3303,6 +3327,11 @@ void MainComponent::applyProjectToSession()
     // Routing comes last and in its own pass: a destination is a track index, so
     // every track has to exist before any of them can point at another.
     restoreRoutingFromProject();
+
+    // Set even when the file says nothing about them, so the master does not
+    // keep what the project open before had on it.
+    audioEngine.getMixer().getMasterBus().setGain(project.masterGain);
+    restorePluginsForTrack(Mixer::masterTrackIndex, project.masterPlugins);
 
     panelHost.applyLayoutState(project.panelLayout);
 

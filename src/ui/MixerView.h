@@ -40,7 +40,9 @@ public:
     */
     void setCreateBusForSendCallback(std::function<void(int trackIndex, int slot)> callback);
 
-    /** A strip's insert section, reported with the strip's track index. */
+    /** A strip's insert section, reported with the strip's track index -
+        Mixer::masterTrackIndex from the master's.
+    */
     struct InsertCallbacks
     {
         std::function<void(int trackIndex)> add;
@@ -52,6 +54,10 @@ public:
 
 private:
     void timerCallback() override;
+    /** Reports `strip`'s insert section as `trackIndex` - a track's, or
+        Mixer::masterTrackIndex.
+    */
+    void wireInserts(MixerChannelStrip& strip, int trackIndex);
     /** The header's live master readout - "MASTER -12.3 dB". */
     juce::String getMasterReadout() const;
 

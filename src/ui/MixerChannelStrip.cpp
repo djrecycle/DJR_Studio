@@ -180,13 +180,13 @@ std::vector<int> MixerChannelStrip::insertRowsFor(int pluginCount)
 }
 
 MixerChannelStrip::MixerChannelStrip(Track& trackToUse, int colourIndex)
-    : track(&trackToUse), colour(Theme::trackColour(colourIndex))
+    : track(&trackToUse), insertTrack(&trackToUse), colour(Theme::trackColour(colourIndex))
 {
     startTimerHz(24);
 }
 
-MixerChannelStrip::MixerChannelStrip(MasterBus& masterBusToUse)
-    : masterBus(&masterBusToUse), colour(Theme::text())
+MixerChannelStrip::MixerChannelStrip(MasterBus& masterBusToUse, Track& masterTrack)
+    : insertTrack(&masterTrack), masterBus(&masterBusToUse), colour(Theme::text())
 {
     startTimerHz(24);
 }
@@ -376,10 +376,10 @@ void MixerChannelStrip::paint(juce::Graphics& g)
     // Inserts ----------------------------------------------------------------
     // Above the fader, in the order the signal meets them: plugin, then fader,
     // then sends. A dot per insert says on (track colour) or bypassed.
-    if (track != nullptr && ! isMaster())
+    if (insertTrack != nullptr)
     {
         const auto rows = getInsertRows();
-        const auto names = track->getPluginNames();
+        const auto names = insertTrack->getPluginNames();
 
         for (size_t row = 0; row < rows.size(); ++row)
         {
@@ -396,12 +396,12 @@ void MixerChannelStrip::paint(juce::Graphics& g)
                 g.setColour(hovered ? Theme::text() : Theme::mutedText());
                 g.setFont(Theme::mono(8.5f));
                 g.drawText(kind == addInsertRow ? juce::String("+ FX")
-                                                : "... " + juce::String(track->getPluginCount() - (maxVisibleInserts - 1)) + TRANS(" more"),
+                                                : "... " + juce::String(insertTrack->getPluginCount() - (maxVisibleInserts - 1)) + TRANS(" more"),
                            area, juce::Justification::centred, false);
                 continue;
             }
 
-            const auto bypassed = track->isPluginBypassed(kind);
+            const auto bypassed = insertTrack->isPluginBypassed(kind);
 
             g.setColour(Theme::inset().brighter(hovered ? 0.15f : 0.0f));
             g.fillRoundedRectangle(area.toFloat(), 2.5f);
@@ -555,12 +555,13 @@ juce::String MixerChannelStrip::getTooltip()
     if (getEqRowBounds().contains(hoverPosition))
         return TRANS("Channel EQ - click: edit - dot: on/off - right-click: reset");
 
-    if (const auto row = getInsertRowAt(hoverPosition); row >= 0 && track != nullptr)
+    if (const auto row = getInsertRowAt(hoverPosition); row >= 0 && insertTrack != nullptr)
     {
         const auto kind = getInsertRows()[(size_t) row];
 
         if (kind == addInsertRow)
-            return TRANS("Add an effect plugin to this channel");
+            return isMaster() ? TRANS("Add an effect plugin to the whole mix")
+                              : TRANS("Add an effect plugin to this channel");
 
         if (kind == moreInsertsRow)
             return TRANS("Show the whole insert chain");
@@ -706,10 +707,10 @@ void MixerChannelStrip::showEqMenu()
 
 std::vector<int> MixerChannelStrip::getInsertRows() const
 {
-    if (track == nullptr || isMaster())
+    if (insertTrack == nullptr)
         return {};
 
-    return insertRowsFor(track->getPluginCount());
+    return insertRowsFor(insertTrack->getPluginCount());
 }
 
 int MixerChannelStrip::getInsertSectionHeight() const
@@ -771,16 +772,16 @@ void MixerChannelStrip::notifyInsertsChanged()
 
 void MixerChannelStrip::showInsertMenu(int insertIndex)
 {
-    if (track == nullptr || ! juce::isPositiveAndBelow(insertIndex, track->getPluginCount()))
+    if (insertTrack == nullptr || ! juce::isPositiveAndBelow(insertIndex, insertTrack->getPluginCount()))
         return;
 
-    const auto count = track->getPluginCount();
-    const auto names = track->getPluginNames();
+    const auto count = insertTrack->getPluginCount();
+    const auto names = insertTrack->getPluginNames();
 
     juce::PopupMenu menu;
     menu.addSectionHeader(insertIndex < names.size() ? names[insertIndex] : juce::String("Insert"));
     menu.addItem(1, TRANS("Open plugin editor"));
-    menu.addItem(2, TRANS("Bypass"), true, track->isPluginBypassed(insertIndex));
+    menu.addItem(2, TRANS("Bypass"), true, insertTrack->isPluginBypassed(insertIndex));
     menu.addSeparator();
     menu.addItem(3, TRANS("Move up"), insertIndex > 0);
     menu.addItem(4, TRANS("Move down"), insertIndex < count - 1);
@@ -793,7 +794,7 @@ void MixerChannelStrip::showInsertMenu(int insertIndex)
                            .withStandardItemHeight(21),
         [this, insertIndex] (int result)
         {
-            if (result == 0 || track == nullptr || ! juce::isPositiveAndBelow(insertIndex, track->getPluginCount()))
+            if (result == 0 || insertTrack == nullptr || ! juce::isPositiveAndBelow(insertIndex, insertTrack->getPluginCount()))
                 return;
 
             if (result == 1)
@@ -805,16 +806,54 @@ void MixerChannelStrip::showInsertMenu(int insertIndex)
             }
 
             if (result == 2)
-                track->setPluginBypassed(insertIndex, ! track->isPluginBypassed(insertIndex));
+                insertTrack->setPluginBypassed(insertIndex, ! insertTrack->isPluginBypassed(insertIndex));
             else if (result == 3)
-                track->movePlugin(insertIndex, insertIndex - 1);
+                insertTrack->movePlugin(insertIndex, insertIndex - 1);
             else if (result == 4)
-                track->movePlugin(insertIndex, insertIndex + 1);
+                insertTrack->movePlugin(insertIndex, insertIndex + 1);
             else if (result == 5)
-                track->removePlugin(insertIndex);
+                insertTrack->removePlugin(insertIndex);
 
             notifyInsertsChanged();
         });
+}
+
+bool MixerChannelStrip::handleInsertPress(const juce::MouseEvent& event)
+{
+    const auto position = event.getPosition();
+    const auto row = getInsertRowAt(position);
+
+    if (row < 0 || insertTrack == nullptr)
+        return false;
+
+    const auto kind = getInsertRows()[(size_t) row];
+
+    if (kind == addInsertRow)
+    {
+        if (onAddInsert)
+            onAddInsert();
+    }
+    else if (kind == moreInsertsRow)
+    {
+        if (onShowInsertChain)
+            onShowInsertChain();
+    }
+    else if (event.mods.isRightButtonDown())
+    {
+        showInsertMenu(kind);
+    }
+    // The dot switches an insert on and off, the name opens it.
+    else if (getBypassDotArea(getInsertRowBounds(row)).contains(position))
+    {
+        insertTrack->setPluginBypassed(kind, ! insertTrack->isPluginBypassed(kind));
+        notifyInsertsChanged();
+    }
+    else if (onOpenInsert)
+    {
+        onOpenInsert(kind);
+    }
+
+    return true;
 }
 
 std::vector<int> MixerChannelStrip::getSendRows() const
@@ -1190,6 +1229,9 @@ void MixerChannelStrip::mouseDown(const juce::MouseEvent& event)
     if (! isMaster() && onSelected)
         onSelected();
 
+    if (handleInsertPress(event))
+        return;
+
     if (! isMaster() && track != nullptr)
     {
         // Right clicking a control is where FL puts "create automation clip",
@@ -1211,20 +1253,6 @@ void MixerChannelStrip::mouseDown(const juce::MouseEvent& event)
             if (getEqRowBounds().contains(position))
             {
                 showEqMenu();
-                return;
-            }
-
-            if (const auto row = getInsertRowAt(position); row >= 0)
-            {
-                const auto kind = getInsertRows()[(size_t) row];
-
-                if (kind >= 0)
-                    showInsertMenu(kind);
-                else if (kind == addInsertRow && onAddInsert)
-                    onAddInsert();
-                else if (kind == moreInsertsRow && onShowInsertChain)
-                    onShowInsertChain();
-
                 return;
             }
 
@@ -1259,34 +1287,6 @@ void MixerChannelStrip::mouseDown(const juce::MouseEvent& event)
                 setEqEnabled(! track->getChannelEq().getSettings().enabled);
             else
                 showEqEditor();
-
-            return;
-        }
-
-        // Inserts: the dot switches one on and off, the name opens it.
-        if (const auto row = getInsertRowAt(position); row >= 0)
-        {
-            const auto kind = getInsertRows()[(size_t) row];
-
-            if (kind == addInsertRow)
-            {
-                if (onAddInsert)
-                    onAddInsert();
-            }
-            else if (kind == moreInsertsRow)
-            {
-                if (onShowInsertChain)
-                    onShowInsertChain();
-            }
-            else if (getBypassDotArea(getInsertRowBounds(row)).contains(position))
-            {
-                track->setPluginBypassed(kind, ! track->isPluginBypassed(kind));
-                notifyInsertsChanged();
-            }
-            else if (onOpenInsert)
-            {
-                onOpenInsert(kind);
-            }
 
             return;
         }
@@ -1448,13 +1448,16 @@ void MixerChannelStrip::timerCallback()
 
     if (track != nullptr)
     {
-        stateKey << "|" << track->getPluginNames().joinIntoString(",");
-
         const auto eq = track->getChannelEq().getSettings();
         stateKey << "|eq" << (int) eq.enabled << ":" << eq.lowDb << ":" << eq.midDb << ":" << eq.midHz << ":" << eq.highDb;
+    }
 
-        for (int i = 0; i < track->getPluginCount(); ++i)
-            stateKey << (int) track->isPluginBypassed(i);
+    if (insertTrack != nullptr)
+    {
+        stateKey << "|" << insertTrack->getPluginNames().joinIntoString(",");
+
+        for (int i = 0; i < insertTrack->getPluginCount(); ++i)
+            stateKey << (int) insertTrack->isPluginBypassed(i);
     }
 
     if (track != nullptr)

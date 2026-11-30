@@ -6400,6 +6400,142 @@ int main()
               "fader default: a new channel's fader sits on the 0 dB line");
     }
 
+    // --- Master channel in the project file ------------------------------------
+    // The master fader was never written, so it came back at 0 dB after a
+    // reopen and leaked from one project into the next within a session.
+    {
+        const auto near = [] (float x, float y, float tolerance) { return std::abs(x - y) < tolerance; };
+
+        djr::Project saved;
+        saved.masterGain = 0.42f;
+
+        djr::Project reopened;
+        reopened.fromVar(juce::JSON::parse(juce::JSON::toString(saved.toVar())));
+        check(near(reopened.masterGain, 0.42f, 1.0e-5f), "master: the fader survives save and reopen");
+
+        // An older file says nothing about the master: unity, and not whatever
+        // the project open before it had.
+        auto legacy = saved.toVar();
+        legacy.getDynamicObject()->removeProperty("masterGain");
+        reopened.fromVar(legacy);
+        check(near(reopened.masterGain, 1.0f, 1.0e-6f), "master: a file without the fader opens at 0 dB");
+
+        saved.reset();
+        check(near(saved.masterGain, 1.0f, 1.0e-6f), "master: a new project starts at 0 dB");
+    }
+
+    // --- Master insert effects --------------------------------------------------
+    {
+        djr::Project saved;
+        auto* plugin = new juce::DynamicObject();
+        plugin->setProperty("name", "Limiter");
+        saved.masterPlugins.add(juce::var(plugin));
+
+        djr::Project reopened;
+        reopened.fromVar(juce::JSON::parse(juce::JSON::toString(saved.toVar())));
+        check(reopened.masterPlugins.size() == 1
+                  && reopened.masterPlugins[0].getProperty("name", {}).toString() == "Limiter",
+              "master fx: the inserts survive save and reopen");
+
+        reopened.fromVar(djr::Project().toVar());
+        check(reopened.masterPlugins.isEmpty(), "master fx: the next project does not inherit them");
+
+        djr::Mixer mixer;
+        mixer.prepare(sampleRate, blockSize);
+        auto& master = mixer.getMasterTrack();
+
+        check(mixer.indexOf(&master) == -1 && mixer.getNumTracks() == 6,
+              "master fx: the master's insert track is in no track list");
+        check(mixer.getTrackOrMaster(djr::Mixer::masterTrackIndex) == &master
+                  && mixer.getTrackOrMaster(1) == mixer.getTrack(1)
+                  && mixer.getTrackOrMaster(-1) == nullptr
+                  && mixer.getTrack(djr::Mixer::masterTrackIndex) == nullptr,
+              "master fx: only the master index reaches it");
+
+        // A fresh mixer for every render: the preview voices keep ringing from
+        // one to the next otherwise, and two renders of the same mix differ.
+        const auto render = [&] (int channels, const std::function<void(djr::Mixer&)>& setUp)
+        {
+            djr::Mixer session;
+
+            if (auto* bass = dynamic_cast<djr::MidiTrack*>(session.getTrack(1)))
+                bass->setClipNotes(makeFourBarChord());
+
+            session.prepare(sampleRate, blockSize, channels);
+            setUp(session);
+            session.getMasterBus().resetGainRamp();
+
+            juce::AudioBuffer<float> all(channels, blockSize * 8), block(channels, blockSize);
+
+            for (int i = 0; i < 8; ++i)
+            {
+                djr::TrackPlaybackContext context;
+                context.sampleRate = sampleRate;
+                context.tempoBpm = tempoBpm;
+                context.startBeat = i * (blockSize / sampleRate) * (tempoBpm / 60.0);
+                context.endBeat = (i + 1) * (blockSize / sampleRate) * (tempoBpm / 60.0);
+                context.isPlaying = true;
+                session.process(block, context);
+
+                for (int channel = 0; channel < channels; ++channel)
+                    all.copyFrom(channel, i * blockSize, block, channel, 0, blockSize);
+            }
+
+            return std::make_pair(std::move(all), session.getMasterBus().getPeakLevel());
+        };
+
+        const auto isScaled = [] (const juce::AudioBuffer<float>& a, const juce::AudioBuffer<float>& b, float scale)
+        {
+            for (int channel = 0; channel < 2; ++channel)
+                for (int i = 0; i < a.getNumSamples(); ++i)
+                    if (std::abs(a.getSample(channel, i) * scale - b.getSample(channel, i)) > 1.0e-5f)
+                        return false;
+
+            return true;
+        };
+
+        const auto addDoubler = [] (djr::Mixer& m) { m.getMasterTrack().addPlugin(std::make_unique<FakeDoublingPluginInstance>()); };
+
+        const auto dry = render(2, [] (djr::Mixer&) {}).first;
+        check(! isSilent(dry.getMagnitude(0, dry.getNumSamples())), "master fx: the dry mix is not silent");
+        check(isScaled(dry, render(2, [] (djr::Mixer&) {}).first, 1.0f), "master fx: two dry renders are the same");
+        check(isScaled(dry, render(2, addDoubler).first, 2.0f), "master fx: an insert is heard on the whole mix");
+
+        // Half the gain after twice the level: back to the dry mix, and the
+        // meter is on the far side of both.
+        const auto faded = render(2, [&] (djr::Mixer& m) { addDoubler(m); m.getMasterBus().setGain(0.5f); });
+        check(isScaled(dry, faded.first, 1.0f), "master fx: the fader still applies with an insert loaded");
+        check(std::abs(faded.second - faded.first.getMagnitude(7 * blockSize, blockSize)) < 1.0e-5f,
+              "master fx: the meter reads what leaves, inserts included");
+
+        // A stereo insert on a device with more outputs works on the main pair;
+        // folding four outputs into two would change the level.
+        const auto dryWide = render(4, [] (djr::Mixer&) {}).first;
+        check(isScaled(dryWide, render(4, addDoubler).first, 2.0f),
+              "master fx: the main pair is processed the same on a wider device");
+
+        check(isScaled(dry, render(2, [&] (djr::Mixer& m)
+                                   {
+                                       addDoubler(m);
+                                       m.getMasterTrack().setPluginBypassed(0, true);
+                                   }).first, 1.0f),
+              "master fx: a bypassed insert leaves the mix alone");
+        check(isScaled(dry, render(2, [&] (djr::Mixer& m) { addDoubler(m); m.getMasterTrack().clearPlugins(); }).first, 1.0f),
+              "master fx: removing the insert gives the dry mix back");
+        check(isScaled(dry, render(2, [&] (djr::Mixer& m) { addDoubler(m); m.setIsolatedTrack(1); }).first, 1.0f),
+              "master fx: a stem is rendered without the master's inserts");
+
+        addDoubler(mixer);
+        mixer.refreshLatencyCompensation();
+        const auto before = mixer.getReportedLatencySamples();
+        master.getPlugin(0)->setLatencySamples(256);
+        mixer.refreshLatencyCompensation();
+        check(mixer.getReportedLatencySamples() == before + 256,
+              "master fx: an insert's latency is part of what the mix reports");
+        check(mixer.getLatencyCompensationSamples(1) == 0,
+              "master fx: and holds back no track, as it delays them all alike");
+    }
+
     // --- Insert slots on the mixer strip -------------------------------------
     // Each insert gets a row, "+ FX" always comes last, and a chain longer
     // than the strip can show folds into "... N more" instead of squeezing

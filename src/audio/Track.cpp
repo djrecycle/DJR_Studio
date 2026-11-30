@@ -613,6 +613,22 @@ void Track::prepare(double sampleRate, int blockSize)
     }
 }
 
+void Track::processInserts(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    // Never block the audio thread for a plugin edit: skip the chain for this
+    // block instead, so the worst case is one unprocessed buffer.
+    const juce::SpinLock::ScopedTryLockType scoped(pluginLock);
+
+    if (! scoped.isLocked() || pluginChain.isEmpty())
+        return;
+
+    for (int slot = 0; pendingParameterCount > 0 && slot < pluginChain.size(); ++slot)
+        if (auto* insert = pluginChain.getPlugin(slot))
+            applyParameterAutomation(*insert, slot);
+
+    pluginChain.process(buffer, midi);
+}
+
 void Track::processAudio(juce::AudioBuffer<float>& buffer,
                          juce::MidiBuffer& midi,
                          const TrackPlaybackContext& context,
@@ -689,17 +705,7 @@ void Track::processAudio(juce::AudioBuffer<float>& buffer,
         if (trackKind == TrackKind::midi || trackKind == TrackKind::instrument)
             channelSettings.processAudio(buffer);
 
-        // Never block the audio thread for a plugin edit: skip the chain for this
-        // block instead, so the worst case is one unprocessed buffer.
-        const juce::SpinLock::ScopedTryLockType scoped(pluginLock);
-        if (scoped.isLocked() && ! pluginChain.isEmpty())
-        {
-            for (int slot = 0; pendingParameterCount > 0 && slot < pluginChain.size(); ++slot)
-                if (auto* insert = pluginChain.getPlugin(slot))
-                    applyParameterAutomation(*insert, slot);
-
-            pluginChain.process(buffer, midi);
-        }
+        processInserts(buffer, midi);
 
         // The channel EQ, after the inserts like a console's. Inside the
         // frozen check with them: a frozen render already went through it.

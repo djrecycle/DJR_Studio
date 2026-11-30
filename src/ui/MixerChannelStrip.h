@@ -20,7 +20,8 @@ class MixerChannelStrip final : public juce::Component,
 {
 public:
     MixerChannelStrip(Track& track, int colourIndex);
-    MixerChannelStrip(MasterBus& masterBus);
+    /** The master strip: `masterTrack` is where its inserts live. */
+    MixerChannelStrip(MasterBus& masterBus, Track& masterTrack);
     ~MixerChannelStrip() override;
 
     void paint(juce::Graphics& g) override;
@@ -158,6 +159,8 @@ private:
     /** The on/off dot at the left of an insert row. */
     static juce::Rectangle<int> getBypassDotArea(juce::Rectangle<int> row);
     void showInsertMenu(int insertIndex);
+    /** Handles a press on the insert section; false when it was not on one. */
+    bool handleInsertPress(const juce::MouseEvent& event);
     void notifyInsertsChanged();
 
     /** Slots that actually point somewhere, in slot order. */
@@ -209,6 +212,10 @@ private:
     juce::String getOutputDestinationName() const;
 
     Track* track = nullptr;
+    /** Whose inserts the strip shows: its own track's, or on the master strip
+        - which has no track, only a bus - the master's.
+    */
+    Track* insertTrack = nullptr;
     MasterBus* masterBus = nullptr;
     juce::Colour colour;
 

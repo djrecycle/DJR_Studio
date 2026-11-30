@@ -21,6 +21,8 @@ void Project::reset()
     patternLengths.clear();
     scaleRoot = 0;
     scaleType = 0;
+    masterGain = 1.0f;
+    masterPlugins.clear();
 }
 
 juce::var Project::toVar() const
@@ -87,6 +89,8 @@ juce::var Project::toVar() const
     root->setProperty("patternLengths", patternLengthArray);
     root->setProperty("scaleRoot", scaleRoot);
     root->setProperty("scaleType", scaleType);
+    root->setProperty("masterGain", masterGain);
+    root->setProperty("masterPlugins", masterPlugins);
     return root;
 }
 
@@ -128,6 +132,11 @@ void Project::fromVar(const juce::var& value)
 
     scaleRoot = static_cast<int>(getOr(*root, "scaleRoot", 0));
     scaleType = static_cast<int>(getOr(*root, "scaleType", 0));
+    masterGain = static_cast<float>(static_cast<double>(getOr(*root, "masterGain", 1.0)));
+
+    if (auto* masterPluginArray = root->getProperty("masterPlugins").getArray())
+        for (const auto& plugin : *masterPluginArray)
+            masterPlugins.add(plugin);
 
     if (auto* trackArray = root->getProperty("tracks").getArray())
     {
