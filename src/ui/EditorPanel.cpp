@@ -11,7 +11,15 @@ namespace djr
 namespace
 {
     constexpr int tabStripHeight = Metrics::panelToolbarHeight;
-    constexpr int velocityLaneHeight = 56;
+    constexpr int minVelocityLaneHeight = 44;
+    constexpr int maxVelocityLaneHeight = 600;
+    // What the roll keeps however far up the lane is dragged: its ruler, its
+    // scroll bar and a few rows.
+    constexpr int minPianoRollHeight = 96;
+    // The seam reaches further into the lane than into the roll, whose scroll
+    // bar sits right above it and is dragged too.
+    constexpr int resizerAbove = 2;
+    constexpr int resizerHeight = 7;
     constexpr int keyboardHeight = 38;
     constexpr int toolButtonSize = 22;
     constexpr int toolButtonPitch = toolButtonSize + 2;
@@ -32,6 +40,45 @@ void EditorPanel::KeyboardBridge::handleNoteOff(juce::MidiKeyboardState*, int ch
 {
     if (onMessage && ! muted)
         onMessage(juce::MidiMessage::noteOff(channel, note, velocity));
+}
+
+EditorPanel::LaneResizer::LaneResizer(EditorPanel& ownerToUse)
+    : owner(ownerToUse)
+{
+    setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
+    setRepaintsOnMouseActivity(true);
+}
+
+void EditorPanel::LaneResizer::paint(juce::Graphics& g)
+{
+    if (! isMouseOverOrDragging())
+        return;
+
+    g.setColour(Theme::accent().withAlpha(isMouseButtonDown() ? 1.0f : 0.6f));
+    g.fillRect(getLocalBounds().withTrimmedTop(resizerAbove).withHeight(2));
+}
+
+void EditorPanel::LaneResizer::mouseDown(const juce::MouseEvent& event)
+{
+    // From what is on screen, not from the height asked for: in a panel too
+    // short for that one, the first pixels of the drag would do nothing.
+    heightAtDown = owner.velocityLane.getHeight();
+    // Kept here rather than asked of the drag: the resizer moves along with
+    // the edge it drags, and JUCE works out where the mouse went down from
+    // where the component is now.
+    screenYAtDown = event.getScreenY();
+}
+
+void EditorPanel::LaneResizer::mouseDrag(const juce::MouseEvent& event)
+{
+    owner.setVelocityLaneHeight(juce::jmin(heightAtDown + screenYAtDown - event.getScreenY(),
+                                           owner.velocityLane.getHeight() + owner.pianoRoll.getHeight() - minPianoRollHeight));
+}
+
+void EditorPanel::LaneResizer::mouseDoubleClick(const juce::MouseEvent& event)
+{
+    juce::ignoreUnused(event);
+    owner.setVelocityLaneHeight(defaultVelocityLaneHeight);
 }
 
 EditorPanel::EditorPanel(PianoRollModel& modelToUse, Transport& transport)
@@ -67,6 +114,10 @@ EditorPanel::EditorPanel(PianoRollModel& modelToUse, Transport& transport)
 
     addAndMakeVisible(pianoRoll);
     addAndMakeVisible(velocityLane);
+    pianoRoll.onHorizontalViewChanged = [this] { velocityLane.repaint(); };
+
+    laneResizer.setTooltip(TRANS("Drag to resize the velocity lane, double-click for the default height"));
+    addAndMakeVisible(laneResizer);
     addChildComponent(stepSequencer);
 
     keyboard.setKeyWidth(13.0f);
@@ -674,10 +725,17 @@ void EditorPanel::resized()
     {
         stepSequencer.setBounds({});
 
-        if (velocityLaneVisible && area.getHeight() > velocityLaneHeight + 36)
-            velocityLane.setBounds(area.removeFromBottom(velocityLaneHeight));
+        if (velocityLaneVisible && area.getHeight() > defaultVelocityLaneHeight + 36)
+        {
+            const auto room = juce::jmax(defaultVelocityLaneHeight, area.getHeight() - minPianoRollHeight);
+            velocityLane.setBounds(area.removeFromBottom(juce::jmin(velocityLaneHeight, room)));
+            laneResizer.setBounds(velocityLane.getBounds().translated(0, -resizerAbove).withHeight(resizerHeight));
+        }
         else
+        {
             velocityLane.setBounds({});
+            laneResizer.setBounds({});
+        }
 
         pianoRoll.setBounds(area);
     }
@@ -685,6 +743,7 @@ void EditorPanel::resized()
     {
         pianoRoll.setBounds({});
         velocityLane.setBounds({});
+        laneResizer.setBounds({});
         stepSequencer.setBounds(area);
     }
 }
@@ -724,6 +783,22 @@ void EditorPanel::setVelocityLaneVisible(bool shouldBeVisible)
 bool EditorPanel::isVelocityLaneVisible() const noexcept
 {
     return velocityLaneVisible;
+}
+
+void EditorPanel::setVelocityLaneHeight(int newHeight)
+{
+    newHeight = juce::jlimit(minVelocityLaneHeight, maxVelocityLaneHeight, newHeight);
+
+    if (velocityLaneHeight == newHeight)
+        return;
+
+    velocityLaneHeight = newHeight;
+    resized();
+}
+
+int EditorPanel::getVelocityLaneHeight() const noexcept
+{
+    return velocityLaneHeight;
 }
 
 void EditorPanel::setViewChangedCallback(std::function<void()> callback)

@@ -103,6 +103,14 @@ void PianoRollView::refreshScrollBars()
     const auto visibleKeys = juce::jmax(1, (getContentBounds().getHeight() - rulerHeight)
                                               / juce::jmax(1, keyHeight));
     verticalBar.setRange((127.0 - topPitch) / 128.0, visibleKeys / 128.0);
+
+    const auto moved = ! juce::exactlyEqual(reportedPixelsPerBeat, pixelsPerBeat)
+                    || ! juce::exactlyEqual(reportedScrollBeats, scrollBeats);
+    reportedPixelsPerBeat = pixelsPerBeat;
+    reportedScrollBeats = scrollBeats;
+
+    if (moved && onHorizontalViewChanged)
+        onHorizontalViewChanged();
 }
 
 void PianoRollView::applyHorizontalRange(double start, double size)
@@ -687,6 +695,7 @@ void PianoRollView::mouseUp(const juce::MouseEvent& event)
 
             pixelsPerBeat = juce::jlimit(6.0, 96.0, (getContentBounds().getWidth() - keyboardWidth) / beats);
             scrollBeats = juce::jmax(0.0, fromBeat);
+            refreshScrollBars();
         }
 
         zoomDrag = {};

@@ -53,6 +53,12 @@ public:
 
     void setVelocityLaneVisible(bool shouldBeVisible);
     bool isVelocityLaneVisible() const noexcept;
+    /** The height the velocity lane was dragged to. It is shown at less while
+        the panel is too short for both it and the roll, and comes back to this
+        once there is room again.
+    */
+    void setVelocityLaneHeight(int newHeight);
+    int getVelocityLaneHeight() const noexcept;
 
     void setViewChangedCallback(std::function<void()> callback);
     /** Shows which pattern the editors are on and lets the user change it. */
@@ -121,10 +127,32 @@ private:
         bool muted = false;
     };
 
+    /** The seam between the roll and the velocity lane: drag it to share the
+        space out differently, double-click for the default height.
+    */
+    class LaneResizer final : public juce::Component,
+                              public juce::SettableTooltipClient
+    {
+    public:
+        explicit LaneResizer(EditorPanel& ownerToUse);
+
+        void paint(juce::Graphics& g) override;
+        void mouseDown(const juce::MouseEvent& event) override;
+        void mouseDrag(const juce::MouseEvent& event) override;
+        void mouseDoubleClick(const juce::MouseEvent& event) override;
+
+    private:
+        EditorPanel& owner;
+        int heightAtDown = 0;
+        int screenYAtDown = 0;
+    };
+
     void buttonClicked(juce::Button* button) override;
     void mouseDown(const juce::MouseEvent& event) override;
     void changeListenerCallback(juce::ChangeBroadcaster* source) override;
     void refreshTabs();
+
+    static constexpr int defaultVelocityLaneHeight = 56;
 
     PianoRollModel& model;
 
@@ -153,6 +181,7 @@ private:
 
     PianoRollView pianoRoll;
     VelocityLane velocityLane;
+    LaneResizer laneResizer { *this };
     StepSequencerView stepSequencer;
 
     juce::MidiKeyboardState keyboardState;
@@ -199,6 +228,7 @@ private:
     */
     bool compactQuantize = false;
     bool velocityLaneVisible = true;
+    int velocityLaneHeight = defaultVelocityLaneHeight;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(EditorPanel)
 };
