@@ -265,6 +265,42 @@ juce::String PluginShell::getFallbackNoticeText() const
 }
 
 //==============================================================================
+namespace
+{
+    /** The window manager's answer to a new window - moved down to make room
+        for its title bar - can be left sitting unread in Xlib's queue until
+        something else arrives on the connection. Until then JUCE believes the
+        window is where it was first asked to be, and every menu and tooltip of
+        it opens a title bar too high. A repaint is enough to get it read.
+    */
+    void nudgeUntilPlaced(juce::Component::SafePointer<juce::TopLevelWindow> window,
+                          juce::Point<int> asked, int triesLeft)
+    {
+        juce::Timer::callAfterDelay(60, [window, asked, triesLeft]
+        {
+            if (window == nullptr || ! window->isVisible() || window->getPosition() != asked)
+                return;
+
+            window->repaint();
+
+            if (triesLeft > 0)
+                nudgeUntilPlaced(window, asked, triesLeft - 1);
+        });
+    }
+
+    /** Shows a window in the middle of the screen, at its final size from the
+        moment it appears.
+    */
+    void showPlaced(juce::TopLevelWindow& window, int width, int height)
+    {
+        window.centreWithSize(width, height);
+        const auto asked = window.getPosition();
+        window.setVisible(true);
+        nudgeUntilPlaced(&window, asked, 8);
+    }
+}
+
+//==============================================================================
 /** A detached plugin editor's own top-level window: a DocumentWindow, so its
     close button actually does something (see PluginShell::detachedWindow).
     The editor is shown, never owned - the shell keeps it, and takes it back
@@ -274,7 +310,9 @@ class DetachedEditorWindow final : public juce::DocumentWindow
 {
 public:
     DetachedEditorWindow(const juce::String& name, juce::Component& editor, std::function<void()> onCloseToUse)
-        : DocumentWindow(name, Theme::panel(), DocumentWindow::closeButton),
+        : DocumentWindow(name, Theme::panel(), DocumentWindow::closeButton,
+                         // As PluginWindow: not on the desktop until it has its size.
+                         false),
           onClose(std::move(onCloseToUse))
     {
         setUsingNativeTitleBar(true);
@@ -284,8 +322,8 @@ public:
         const auto* processorEditor = dynamic_cast<juce::AudioProcessorEditor*>(&editor);
         setResizable(processorEditor != nullptr && processorEditor->isResizable(), false);
         setContentNonOwned(&editor, true);
-        centreWithSize(getWidth(), getHeight());
-        setVisible(true);
+        addToDesktop();
+        showPlaced(*this, getWidth(), getHeight());
         toFront(true);
     }
 
@@ -1465,7 +1503,11 @@ void PluginShell::resized()
 PluginWindow::PluginWindow(juce::AudioProcessor* processor, Track* track)
     : DocumentWindow(processor != nullptr ? processor->getName()
                                           : (track != nullptr ? track->getName() : TRANS("Channel")),
-                     Theme::panel(), DocumentWindow::closeButton),
+                     Theme::panel(), DocumentWindow::closeButton,
+                     // Not on the desktop yet: there, switching to the native
+                     // title bar would map the window at JUCE's 128 px default
+                     // in the screen's corner, before the plugin's GUI exists.
+                     false),
       audioProcessor(processor), channelTrack(track)
 {
     setUsingNativeTitleBar(true);
@@ -1496,19 +1538,19 @@ PluginWindow::PluginWindow(juce::AudioProcessor* processor, Track* track)
     setContentOwned(content.release(), false);
     setResizable(true, false);
 
-    // Sized before it is shown as well as after. A window is mapped with the
-    // bounds it had when its peer appeared, and the resize that follows can be
-    // dropped by the window manager - which is how a channel window sometimes
-    // came up as a 128 px stub. Setting it twice costs nothing and the first
-    // one is the geometry the window is actually mapped with.
+    // Sized and placed before it is shown. A window is mapped with the bounds
+    // it had at that point, and a resize that follows can be dropped by the
+    // window manager - which is how a channel window sometimes came up as a
+    // 128 px stub in the corner.
+    //
+    // Order matters: the peer only exists once the window is on the desktop,
+    // and the X11 peer publishes the limits as WM_NORMAL_HINTS the next time
+    // its bounds change - so the sizing has to come after the limits.
     setContentComponentSize(wanted.getWidth(), wanted.getHeight());
-    setVisible(true);
-
-    // Order matters: the peer only exists once the window is on screen, and the
-    // X11 peer publishes the limits as WM_NORMAL_HINTS the next time its bounds
-    // change - so the sizing has to come after the limits, not before.
+    addToDesktop();
     applyResizeLimits();
-    centreWithSize(wanted.getWidth(), wanted.getHeight());
+    // The size again, because the limits will have clamped it to their floor.
+    showPlaced(*this, wanted.getWidth(), wanted.getHeight());
 }
 
 PluginWindow::~PluginWindow()

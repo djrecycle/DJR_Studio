@@ -3,13 +3,23 @@
 #include "Theme.h"
 
 #include <cmath>
+#include <cstdlib>
 
 namespace djr
 {
 
 namespace
 {
-    constexpr int barWidth = 7;
+    // Stems rather than bars: a filled bar per note merges into one solid block
+    // as soon as the notes sit close together.
+    constexpr int stemWidth = 1;
+    constexpr int maxHeadWidth = 6;
+    constexpr int minHeadWidth = 2;
+    constexpr int headHeight = 2;
+    // A one pixel line is too thin to aim at, so it is grabbed from around it.
+    constexpr int grabRight = 10;
+    constexpr int grabLeft = 4;
+    constexpr int grabAbove = 6;
     constexpr int verticalPadding = 5;
 }
 
@@ -60,7 +70,7 @@ void VelocityLane::paint(juce::Graphics& g)
             g.fillRect(keyboardWidth, y, bounds.getWidth() - keyboardWidth, 1);
     }
 
-    // Bars -------------------------------------------------------------------
+    // Stems ------------------------------------------------------------------
     {
         juce::Graphics::ScopedSaveState state(g);
         g.reduceClipRegion(bounds.withTrimmedLeft(keyboardWidth));
@@ -68,16 +78,22 @@ void VelocityLane::paint(juce::Graphics& g)
         const auto notes = model.getNotes();
         for (int i = 0; i < notes.size(); ++i)
         {
-            const auto bar = barBounds(notes[i]);
-            if (bar.getRight() < keyboardWidth || bar.getX() > bounds.getRight())
+            const auto stem = stemBounds(notes[i]);
+            if (stem.getX() + maxHeadWidth < keyboardWidth || stem.getX() > bounds.getRight())
                 continue;
 
-            g.setColour(PianoRollView::velocityColour(notes[i].velocity)
-                            .withMultipliedBrightness(i == draggedNote ? 1.35f : 1.0f));
-            g.fillRoundedRectangle(bar.toFloat(), 1.5f);
+            // The stem stays dimmer than its head, so the velocities read as a
+            // row of heads instead of a row of lines.
+            const auto colour = i == draggedNote ? Theme::text()
+                                                 : PianoRollView::velocityColour(notes[i].velocity);
+            g.setColour(colour.withMultipliedAlpha(0.6f));
+            g.fillRect(stem);
 
-            g.setColour(Theme::text());
-            g.fillRoundedRectangle(juce::Rectangle<int>(bar.getX() - 1, bar.getY() - 2, barWidth + 2, 2).toFloat(), 1.0f);
+            // No wider than the note itself, so zoomed out the heads of a run do
+            // not join up into one line.
+            const auto noteWidth = juce::roundToInt(notes[i].lengthBeats * pianoRoll.getPixelsPerBeat());
+            g.setColour(colour);
+            g.fillRect(stem.getX(), stem.getY(), juce::jlimit(minHeadWidth, maxHeadWidth, noteWidth - 1), headHeight);
         }
 
         if (notes.isEmpty())
@@ -94,7 +110,7 @@ void VelocityLane::mouseDown(const juce::MouseEvent& event)
     if (onEditGesture)
         onEditGesture(true);
 
-    draggedNote = barAtPosition(event.getPosition());
+    draggedNote = noteAtPosition(event.getPosition());
 
     if (draggedNote >= 0)
         applyVelocityFromY(draggedNote, event.y);
@@ -123,25 +139,46 @@ void VelocityLane::changeListenerCallback(juce::ChangeBroadcaster* source)
     repaint();
 }
 
-int VelocityLane::barAtPosition(juce::Point<int> position) const
+int VelocityLane::noteAtPosition(juce::Point<int> position) const
 {
     const auto notes = model.getNotes();
+    auto closest = -1;
+    auto closestX = 0;
+    auto closestY = 0;
 
-    for (int i = notes.size(); --i >= 0;)
-        if (barBounds(notes[i]).expanded(3, 6).contains(position))
-            return i;
+    for (int i = 0; i < notes.size(); ++i)
+    {
+        const auto stem = stemBounds(notes[i]);
+        const auto offsetX = position.x - stem.getX();
 
-    return -1;
+        if (offsetX < -grabLeft || offsetX > grabRight || position.y < stem.getY() - grabAbove)
+            continue;
+
+        // Grab areas of neighbouring notes overlap, so the nearest stem wins.
+        // A chord shares one x; there the nearest head decides.
+        const auto distanceX = std::abs(offsetX);
+        const auto distanceY = std::abs(position.y - stem.getY());
+
+        if (closest < 0 || distanceX < closestX || (distanceX == closestX && distanceY <= closestY))
+        {
+            closest = i;
+            closestX = distanceX;
+            closestY = distanceY;
+        }
+    }
+
+    return closest;
 }
 
-juce::Rectangle<int> VelocityLane::barBounds(const MidiNote& note) const
+juce::Rectangle<int> VelocityLane::stemBounds(const MidiNote& note) const
 {
     const auto keyboardWidth = pianoRoll.getKeyboardWidth();
-    const auto x = keyboardWidth + juce::roundToInt((note.startBeat - pianoRoll.getScrollBeats()) * pianoRoll.getPixelsPerBeat()) + 2;
+    const auto x = keyboardWidth + juce::roundToInt((note.startBeat - pianoRoll.getScrollBeats()) * pianoRoll.getPixelsPerBeat());
     const auto usableHeight = juce::jmax(1, getHeight() - verticalPadding);
-    const auto height = juce::roundToInt(juce::jlimit(0.0f, 1.0f, note.velocity) * static_cast<float>(usableHeight));
+    // Never shorter than the head, so a silent note can still be seen.
+    const auto height = juce::jmax(headHeight, juce::roundToInt(juce::jlimit(0.0f, 1.0f, note.velocity) * static_cast<float>(usableHeight)));
 
-    return { x, getHeight() - height, barWidth, height };
+    return { x, getHeight() - height, stemWidth, height };
 }
 
 void VelocityLane::applyVelocityFromY(int noteIndex, int y)

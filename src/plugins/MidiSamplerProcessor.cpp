@@ -5,6 +5,7 @@
 
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace djr
 {
@@ -60,7 +61,18 @@ namespace
             keyboardModeToggle.addListener(this);
             addAndMakeVisible(keyboardModeToggle);
 
+            noticeLabel.setJustificationType(juce::Justification::centredRight);
+            noticeLabel.setColour(juce::Label::textColourId, Theme::textSoft());
+            noticeLabel.setInterceptsMouseClicks(false, false);
+            addAndMakeVisible(noticeLabel);
+
             setSize(560, 446);
+
+            // Something is always selected to begin with, so "Load Sample..."
+            // works on a window that was only just opened. The first free pad
+            // rather than the first one, so that click adds a sound instead of
+            // replacing one the kit already has.
+            padList.selectRow(firstFreePad());
             refreshSelection();
         }
 
@@ -77,7 +89,7 @@ namespace
         void resized() override
         {
             auto area = getLocalBounds();
-            area.removeFromTop(headerHeight);
+            noticeLabel.setBounds(area.removeFromTop(headerHeight).reduced(12, 0).withTrimmedLeft(150));
             area = area.reduced(12);
 
             auto controls = area.removeFromBottom(122);
@@ -147,6 +159,12 @@ namespace
         {
             padList.selectRow(row);
             processor.previewPad(row);
+        }
+
+        // Covers the arrow keys and a deselect as well as a click.
+        void selectedRowsChanged(int) override
+        {
+            refreshSelection();
         }
 
         void buttonClicked(juce::Button* button) override
@@ -220,10 +238,28 @@ namespace
                     if (file == juce::File())
                         return;
 
-                    processor.loadSampleIntoPad(padIndex, file);
+                    const auto error = processor.loadSampleIntoPad(padIndex, file);
+                    showNotice(error.isEmpty() ? TRANS("Loaded: ") + file.getFileName() : error,
+                               error.isNotEmpty());
                     padList.updateContent();
+                    padList.repaint();
                     refreshSelection();
                 });
+        }
+
+        void showNotice(const juce::String& text, bool isError)
+        {
+            noticeLabel.setColour(juce::Label::textColourId, isError ? Theme::pink() : Theme::textSoft());
+            noticeLabel.setText(text, juce::dontSendNotification);
+        }
+
+        int firstFreePad() const
+        {
+            for (int i = 0; i < processor.numPads; ++i)
+                if (! processor.getPad(i).hasSample())
+                    return i;
+
+            return 0;
         }
 
         void refreshSelection()
@@ -231,6 +267,7 @@ namespace
             const auto selected = padList.getSelectedRow();
             const auto hasSelection = juce::isPositiveAndBelow(selected, processor.numPads);
 
+            loadButton.setEnabled(hasSelection);
             clearButton.setEnabled(hasSelection);
             previewButton.setEnabled(hasSelection);
             gainSlider.setEnabled(hasSelection);
@@ -261,6 +298,8 @@ namespace
         PillButton previewButton { "Preview", Icon::play };
         juce::Slider gainSlider;
         juce::Label noteLabel;
+        /** How the last load went - a file that could not be read says why. */
+        juce::Label noticeLabel;
         juce::TextButton noteDownButton;
         juce::TextButton noteUpButton;
         juce::ToggleButton keyboardModeToggle { "Track pitch to key" };
@@ -370,8 +409,7 @@ juce::String MidiSamplerProcessor::loadSampleIntoPad(int padIndex, const juce::F
         return TRANS("Could not read ") + file.getFileName();
 
     auto& pad = pads[static_cast<size_t>(padIndex)];
-    pad.sample = std::move(loaded);
-    pad.sampleRate = reader->sampleRate;
+    swapSample(pad, loaded, reader->sampleRate);
     pad.sourceFile = file;
     pad.name = file.getFileNameWithoutExtension();
     return {};
@@ -384,8 +422,7 @@ void MidiSamplerProcessor::loadGeneratedSampleIntoPad(int padIndex, juce::AudioB
         return;
 
     auto& pad = pads[static_cast<size_t>(padIndex)];
-    pad.sample = std::move(audio);
-    pad.sampleRate = sourceSampleRate > 0.0 ? sourceSampleRate : 44100.0;
+    swapSample(pad, audio, sourceSampleRate > 0.0 ? sourceSampleRate : 44100.0);
     pad.sourceFile = juce::File();
     pad.name = name;
 }
@@ -396,9 +433,17 @@ void MidiSamplerProcessor::clearPad(int padIndex) noexcept
         return;
 
     auto& pad = pads[static_cast<size_t>(padIndex)];
-    pad.sample.setSize(0, 0);
+    juce::AudioBuffer<float> nothing;
+    swapSample(pad, nothing, pad.sampleRate);
     pad.sourceFile = juce::File();
     pad.name = "Empty";
+}
+
+void MidiSamplerProcessor::swapSample(Pad& pad, juce::AudioBuffer<float>& audio, double sampleRate) noexcept
+{
+    const juce::SpinLock::ScopedLockType scoped(sampleLock);
+    std::swap(pad.sample, audio);
+    pad.sampleRate = sampleRate;
 }
 
 void MidiSamplerProcessor::setPadGain(int padIndex, float gain) noexcept
@@ -537,6 +582,13 @@ void MidiSamplerProcessor::releaseResources()
 void MidiSamplerProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     buffer.clear();
+
+    // Held by the message thread only while it swaps one buffer for another
+    // (swapSample), so a block missed here is one block around a load.
+    const juce::SpinLock::ScopedTryLockType scoped(sampleLock);
+
+    if (! scoped.isLocked())
+        return;
 
     for (const auto metadata : midi)
     {
