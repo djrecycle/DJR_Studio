@@ -35,6 +35,7 @@
 #include "recording/SampleCapture.h"
 #include "plugins/Lv2TtlInspector.h"
 #include "plugins/Lv2UiLibraryPinning.h"
+#include "audio/BlockSizeGuard.h"
 #include "plugins/MidiSamplerProcessor.h"
 #include "plugins/PluginScanner.h"
 #include "plugins/StarterKitSamples.h"
@@ -6362,6 +6363,102 @@ int main()
                               [&] (const float* const*, int, float* const*, int numOuts, int) { widest = juce::jmax(widest, numOuts); });
         check(widest == 64 && many[65][999] == 0.0f && many[64][0] == 0.0f && many[63][0] == 1.0f,
               "blocks: output channels past 64 are cleared, the rest left to the renderer");
+    }
+
+    // --- A device that reports a block size of 0 does not freeze the app -----
+    // PipeWire's JACK layer does until its driver has run. JUCE then split every
+    // block into pieces of nothing, forever, holding the lock that closing the
+    // device waits for. Unguarded, this block would never return.
+    {
+        struct SizelessDevice final : juce::AudioIODevice
+        {
+            SizelessDevice() : AudioIODevice("sizeless", "JACK") {}
+            juce::StringArray getOutputChannelNames() override { return { "L", "R" }; }
+            juce::StringArray getInputChannelNames() override { return {}; }
+            juce::Array<double> getAvailableSampleRates() override { return { 48000.0 }; }
+            juce::Array<int> getAvailableBufferSizes() override { return { reportedSize }; }
+            int getDefaultBufferSize() override { return reportedSize; }
+            juce::String open(const juce::BigInteger&, const juce::BigInteger&, double, int) override { opened = true; return {}; }
+            void close() override { stop(); opened = false; }
+            bool isOpen() override { return opened; }
+            void start(juce::AudioIODeviceCallback* c) override { if (c != nullptr) c->audioDeviceAboutToStart(this); callback = c; }
+            void stop() override { if (auto* old = std::exchange(callback, nullptr)) old->audioDeviceStopped(); }
+            bool isPlaying() override { return callback != nullptr; }
+            juce::String getLastError() override { return {}; }
+            int getCurrentBufferSizeSamples() override { return reportedSize; }
+            double getCurrentSampleRate() override { return 48000.0; }
+            int getCurrentBitDepth() override { return 32; }
+            juce::BigInteger getActiveOutputChannels() const override { juce::BigInteger b; b.setRange(0, 2, true); return b; }
+            juce::BigInteger getActiveInputChannels() const override { return {}; }
+            int getOutputLatencyInSamples() override { return 0; }
+            int getInputLatencyInSamples() override { return 0; }
+
+            juce::AudioIODeviceCallback* callback = nullptr;
+            int reportedSize = 0;
+            bool opened = false;
+        };
+
+        struct SizelessType final : juce::AudioIODeviceType
+        {
+            explicit SizelessType(SizelessDevice*& madeToUse) : AudioIODeviceType("JACK"), made(madeToUse) {}
+            void scanForDevices() override {}
+            juce::StringArray getDeviceNames(bool) const override { return { "sizeless" }; }
+            int getDefaultDeviceIndex(bool) const override { return 0; }
+            int getIndexOfDevice(juce::AudioIODevice* d, bool) const override { return d == made && d != nullptr ? 0 : -1; }
+            bool hasSeparateInputsAndOutputs() const override { return false; }
+            juce::AudioIODevice* createDevice(const juce::String&, const juce::String&) override { return made = new SizelessDevice(); }
+            SizelessDevice*& made;
+        };
+
+        struct Counter final : juce::AudioIODeviceCallback
+        {
+            void audioDeviceIOCallbackWithContext(const float* const*, int, float* const*, int, int n,
+                                                  const juce::AudioIODeviceCallbackContext&) override
+            {
+                largest = juce::jmax(largest, n);
+                samples += n;
+            }
+            void audioDeviceAboutToStart(juce::AudioIODevice* d) override { size = d->getCurrentBufferSizeSamples(); }
+            void audioDeviceStopped() override { stopped = true; }
+            int samples = 0, largest = 0, size = -1;
+            bool stopped = false;
+        };
+
+        SizelessDevice* device = nullptr;
+        juce::AudioDeviceManager manager;
+        auto type = djr::BlockSizeGuard::wrap(std::make_unique<SizelessType>(device));
+        auto* guardedType = type.get();
+        manager.addAudioDeviceType(std::move(type));
+        manager.initialise(0, 2, nullptr, true);
+        Counter counter;
+        manager.addAudioCallback(&counter);
+
+        check(device != nullptr && device->callback != nullptr, "block size 0: the guarded device opens and starts");
+
+        if (device != nullptr && device->callback != nullptr)
+        {
+            check(counter.size == djr::BlockSizeGuard::fallbackBlockSize, "block size 0: callbacks are told a usable size");
+            check(guardedType->getIndexOfDevice(manager.getCurrentAudioDevice(), false) == 0,
+                  "block size 0: the type still recognises its guarded device");
+
+            std::vector<float> left(3000), right(3000);
+            float* outs[] = { left.data(), right.data() };
+            device->callback->audioDeviceIOCallbackWithContext(nullptr, 0, outs, 2, 256, {});
+            check(counter.samples == 256 && counter.largest == 256, "block size 0: a block is rendered once, whole");
+
+            device->callback->audioDeviceIOCallbackWithContext(nullptr, 0, outs, 2, 3000, {});
+            check(counter.samples == 3256 && counter.largest == djr::BlockSizeGuard::fallbackBlockSize,
+                  "block size 0: a larger block than prepared for is split and finished");
+
+            device->reportedSize = 128;
+            check(manager.getCurrentAudioDevice()->getCurrentBufferSizeSamples() == 128,
+                  "block size 0: a size the device does know is passed on unchanged");
+
+            manager.closeAudioDevice();
+            check(counter.stopped, "block size 0: closing the device comes back");
+        }
+
+        manager.removeAudioCallback(&counter);
     }
 
     // --- Send controls on the mixer strip ------------------------------------

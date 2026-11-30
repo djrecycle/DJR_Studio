@@ -362,7 +362,7 @@ void AudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device)
         return;
 
     sampleRate.store(device->getCurrentSampleRate(), std::memory_order_release);
-    bufferSize.store(device->getCurrentBufferSizeSamples(), std::memory_order_release);
+    bufferSize.store(BlockSizeGuard::usableBlockSize(device->getCurrentBufferSizeSamples()), std::memory_order_release);
 
     const auto numInputs = juce::jmax(0, device->getActiveInputChannels().countNumberOfSetBits());
     inputBuffer.setSize(juce::jmax(1, numInputs), juce::jmax(1, getCurrentBufferSize()), false, true, true);

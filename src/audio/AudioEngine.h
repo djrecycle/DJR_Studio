@@ -1,5 +1,6 @@
 #pragma once
 
+#include "BlockSizeGuard.h"
 #include "LiveMidiSource.h"
 #include "Metronome.h"
 #include "Mixer.h"
@@ -132,7 +133,7 @@ private:
                                           int numSamples,
                                           const juce::AudioIODeviceCallbackContext& context) override;
 
-    juce::AudioDeviceManager deviceManager;
+    BlockSizeGuard::DeviceManager deviceManager;
     Transport transport;
     Mixer mixer;
     Metronome metronome;
