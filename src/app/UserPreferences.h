@@ -40,6 +40,10 @@ struct UserPreferences
 
     static UserPreferences load();
     void save() const;
+    /** As a session keeps them, with anything it does not say taken from what
+        the user has saved for the app.
+    */
+    static UserPreferences forSession(const juce::StringPairArray& sessionSettings);
 };
 
 } // namespace djr

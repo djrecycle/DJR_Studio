@@ -56,7 +56,7 @@ namespace
     }
 }
 
-MainComponent::MainComponent()
+MainComponent::MainComponent(const UserPreferences& startWith)
     : midiEngine(audioEngine.getDeviceManager(), audioEngine.getTransport()),
       transportBar(audioEngine),
       arrangementView(audioEngine.getMixer(), audioEngine.getTransport()),
@@ -117,7 +117,7 @@ MainComponent::MainComponent()
     {
         if (file.hasFileExtension(".djrs"))
         {
-            openProjectFile(file);
+            switchToSession({ file, false });
             return;
         }
 
@@ -310,7 +310,7 @@ MainComponent::MainComponent()
 
     // Before the piano roll gets a say: what it suspends, and hands back
     // later, has to be the saved choice rather than the built-in default.
-    preferences = UserPreferences::load();
+    preferences = startWith;
     arrangementView.setFollowPlayhead(preferences.autoScroll);
     autoOpenPluginEditor = preferences.autoOpenEditor;
     typingKeyboard.setEnabled(preferences.typingKeyboard);
@@ -382,12 +382,12 @@ MainComponent::MainComponent()
     });
 
     projectManagerDialog.setCloseCallback([this] { closeDialogs(); });
-    projectManagerDialog.setNewProjectCallback([this] { closeDialogs(); newProject(); });
-    projectManagerDialog.setBrowseCallback([this] { closeDialogs(); openProject(); });
+    projectManagerDialog.setNewProjectCallback([this] { chooseSession(SessionChooser::Page::create); });
+    projectManagerDialog.setBrowseCallback([this] { chooseSession(SessionChooser::Page::recent); });
     projectManagerDialog.setOpenProjectCallback([this] (const juce::File& file)
     {
         closeDialogs();
-        openProjectFile(file);
+        switchToSession({ file, false });
     });
 
     preferencesDialog.setTypingKeyboardEnabledCallback([this] (bool enabled)
@@ -436,9 +436,11 @@ MainComponent::MainComponent()
     preferencesDialog.setSaveCallback([this]
     {
         preferences = getCurrentPreferences();
+        // For this session, and as what the next new one starts out with.
         preferences.save();
         preferencesWhenOpened = preferences;
         preferencesDialog.setUnsavedChanges(false);
+        saveSessionSettings();
         setStatusMessage(TRANS("Preferences saved."));
     });
     preferencesDialog.setRevertCallback([this]
@@ -711,8 +713,8 @@ void MainComponent::handleCommand(AppCommand command)
 {
     switch (command)
     {
-        case AppCommand::newProject:          newProject(); break;
-        case AppCommand::openProject:         openProject(); break;
+        case AppCommand::newProject:          chooseSession(SessionChooser::Page::create); break;
+        case AppCommand::openProject:         chooseSession(SessionChooser::Page::recent); break;
         case AppCommand::saveProject:         saveProject(false); break;
         case AppCommand::saveProjectAs:       saveProject(true); break;
         case AppCommand::toggleAutoSave:      toggleAutoSave(); break;
@@ -1175,7 +1177,7 @@ bool MainComponent::keyPressed(const juce::KeyPress& key)
 
         if (character == 'o')
         {
-            openProject();
+            chooseSession(SessionChooser::Page::recent);
             return true;
         }
 
@@ -1189,7 +1191,7 @@ bool MainComponent::keyPressed(const juce::KeyPress& key)
 
         if (character == 'n')
         {
-            newProject();
+            chooseSession(SessionChooser::Page::create);
             return true;
         }
 
@@ -1440,7 +1442,7 @@ void MainComponent::beginRecording()
     // Audio capture only makes sense when the device actually has inputs.
     if (audioEngine.getInputChannelCount() > 0)
     {
-        const auto folder = FileUtils::getDefaultProjectRoot().getChildFile("Recordings");
+        const auto folder = Sessions::getMediaFolder(projectManager.getProject().projectFile, "Recordings");
         const auto stamp = juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S");
         const auto file = folder.getChildFile("take-" + stamp + ".wav");
 
@@ -1536,10 +1538,71 @@ void MainComponent::collectRecordedNotes()
     setStatusMessage(juce::String(captured.size()) + TRANS(" MIDI notes recorded."));
 }
 
-void MainComponent::newProject()
+void MainComponent::startSession(const Sessions::Choice& session)
 {
+    if (session.isNew)
+        createSession(session.file);
+    else
+        openProjectFile(session.file);
+}
+
+void MainComponent::chooseSession(SessionChooser::Page page)
+{
+    closeDialogs();
+
+    sessionWindow = std::make_unique<SessionWindow>(page, this,
+        [safe = juce::Component::SafePointer<MainComponent>(this)] (const Sessions::Choice* choice)
+        {
+            if (safe == nullptr)
+                return;
+
+            safe->sessionWindow.reset();
+
+            if (choice != nullptr)
+                safe->switchToSession(*choice);
+        });
+}
+
+void MainComponent::switchToSession(const Sessions::Choice& session)
+{
+    // Going to another session is closing this one, and asks the same things.
+    requestClose([this, session] { startSession(session); });
+}
+
+void MainComponent::leaveCurrentSession()
+{
+    closeDialogs();
+    endPatternAuditionSolo();
+
+    auto& transport = audioEngine.getTransport();
+    transport.stop();
+    transport.setPositionBeats(0.0);
+
+    // Its steps hold the notes and clips of the session that is going. Undone
+    // later, they would put them in the one that comes next.
+    editHistory.clear();
+}
+
+void MainComponent::createSession(const juce::File& file)
+{
+    if (const auto result = Sessions::createFolders(file); result.failed())
+    {
+        showError(TRANS("The session could not be created"), result.getErrorMessage());
+        return;
+    }
+
+    const auto settings = captureSessionSettings();
+
+    leaveCurrentSession();
     beginProjectLoad();
-    projectManager.newProject(FileUtils::getDefaultProjectRoot().getChildFile("Untitled"));
+    projectManager.newProject(file.getParentDirectory());
+
+    auto& project = projectManager.getProject();
+    project.name = file.getFileNameWithoutExtension();
+    project.settings = Sessions::settingsToVar(settings);
+    sessionIsNew = true;
+
+    // Patterns the new tracks say nothing about would otherwise stay.
     for (int i = 0; i < audioEngine.getMixer().getNumTracks(); ++i)
     {
         if (auto* midiTrack = dynamic_cast<MidiTrack*>(getTrack(i)))
@@ -1551,10 +1614,106 @@ void MainComponent::newProject()
         }
     }
 
-    pianoRollModel.notifyClipChanged();
-    projectDirty = false;
+    // Straight away, so a place that cannot be written to is found out about
+    // now and not after an hour of work.
+    juce::String error;
+
+    if (! writeProjectTo(file, error))
+    {
+        project.projectFile = juce::File();
+        showError(TRANS("The session could not be created"), error);
+        return;
+    }
+
+    Sessions::noteOpened(file);
+    setStatusMessage(TRANS("Session created: ") + file.getFileNameWithoutExtension());
+}
+
+juce::StringPairArray MainComponent::captureSessionSettings()
+{
+    // While Preferences is still asking whether to keep what it shows, what
+    // counts is what was there before.
+    const auto previewing = preferencesDialog.isVisible() && preferencesDialog.hasUnsavedChanges();
+    auto values = (previewing ? preferencesWhenOpened : getCurrentPreferences()).toValues();
+
+    const auto setFlag = [&values] (const char* key, bool value) { values.set(key, value ? "1" : "0"); };
+
+    values.set("autoSave", autoSaveOn ? "on" : "off");
+    // The count-in borrows the metronome; whether it is on is what it was.
+    setFlag("metronome", waitingForCountIn ? metronomeWasEnabled : audioEngine.getMetronome().isEnabled());
+    values.set("countInBars", juce::String(countInBars));
+    values.set("snap", getSnapUnitLabel(transportBar.getSnapUnit()));
+    setFlag("velocityLane", editorPanel.isVelocityLaneVisible());
+    setFlag("browserVisible", browserVisible);
+    setFlag("browserCollapsed", browserCollapsed);
+    setFlag("browserMinimized", browserMinimized);
+    values.set("browserDock", browserDockPosition == BrowserDockPosition::right  ? "right"
+                            : browserDockPosition == BrowserDockPosition::bottom ? "bottom"
+                                                                                 : "left");
+    return values;
+}
+
+void MainComponent::applySessionSettings(const juce::StringPairArray& settings)
+{
+    applyPreferences(UserPreferences::forSession(settings));
+    preferencesWhenOpened = preferences;
+
+    // Whatever a file does not say stays as it is: one from before sessions
+    // kept their settings opens into the studio as it stands.
+    const auto flag = [&settings] (const char* key, bool current)
+    {
+        const auto text = settings.getValue(key, {});
+        return text == "1" ? true : text == "0" ? false : current;
+    };
+
+    autoSaveOn = settings.getValue("autoSave", autoSaveOn ? "on" : "off") != "off";
+
+    const auto metronomeOn = flag("metronome", audioEngine.getMetronome().isEnabled());
+    audioEngine.getMetronome().setEnabled(metronomeOn);
+    transportBar.setMetronomeActive(metronomeOn);
+    countInBars = juce::jlimit(0, 8, settings.getValue("countInBars", juce::String(countInBars)).getIntValue());
+
+    auto count = 0;
+    const auto* units = getSnapMenuOrder(count);
+
+    for (int i = 0; i < count; ++i)
+        if (getSnapUnitLabel(units[i]) == settings.getValue("snap", {}))
+            transportBar.setSnapUnit(units[i]);
+
+    editorPanel.setVelocityLaneVisible(flag("velocityLane", editorPanel.isVelocityLaneVisible()));
+
+    browserVisible = flag("browserVisible", browserVisible);
+    browserCollapsed = flag("browserCollapsed", browserCollapsed);
+    browserMinimized = flag("browserMinimized", browserMinimized);
+
+    const auto dock = settings.getValue("browserDock", {});
+
+    if (dock.isNotEmpty())
+        browserDockPosition = dock == "right"  ? BrowserDockPosition::right
+                            : dock == "bottom" ? BrowserDockPosition::bottom
+                                               : BrowserDockPosition::left;
+
+    refreshBrowserLayoutState();
     refreshMenuState();
-    setStatusMessage(TRANS("New project created."));
+    resized();
+}
+
+void MainComponent::saveSessionSettings()
+{
+    auto& project = projectManager.getProject();
+    const auto file = project.projectFile;
+
+    // Only into a file that is still the one this session read or wrote.
+    if (! sessionSettled || ! file.existsAsFile() || file.getLastModificationTime() != projectFileTime)
+        return;
+
+    project.settings = Sessions::settingsToVar(captureSessionSettings());
+    project.panelLayout = capturePanelLayout();
+
+    if (const auto result = Sessions::updateSettings(file, project.settings, project.panelLayout); result.failed())
+        Logger::write("Session settings not saved: " + result.getErrorMessage());
+
+    projectFileTime = file.getLastModificationTime();
 }
 
 bool MainComponent::writeProjectTo(const juce::File& file, juce::String& error)
@@ -1644,6 +1803,7 @@ void MainComponent::beginProjectLoad()
     arrangementView.cancelRename();
 
     ++projectGeneration;
+    sessionIsNew = false;
     sessionSettled = false;
     projectApplyPending = true;
     masterSelected = false;
@@ -1672,6 +1832,23 @@ void MainComponent::updateSettledState()
     sessionSettled = true;
     projectDirty = false;
     refreshProjectInfo();
+
+    // The window takes the keyboard when it opens, and keeps it to itself: the
+    // shortcuts are in here, and would be dead until something was clicked.
+    if (juce::Component::getCurrentlyFocusedComponent() == getTopLevelComponent())
+        grabKeyboardFocus();
+
+    // It was written as it was made, before its instruments had arrived.
+    if (std::exchange(sessionIsNew, false))
+    {
+        juce::String error;
+
+        if (! writeProjectTo(projectManager.getProject().projectFile, error))
+            setStatusMessage(TRANS("Save failed: ") + error);
+
+        // The instruments have put their samples in its folder meanwhile.
+        browserPanel.refreshContent();
+    }
 }
 
 bool MainComponent::hasUnsavedChanges()
@@ -1809,6 +1986,11 @@ void MainComponent::askToSaveBeforeClosing()
 
     if (! hasUnsavedChanges())
     {
+        // Where the panels are and how the workspace is set up is not work to
+        // ask about, but the session still comes back the way it was left.
+        if (autoSaveOn)
+            saveSessionSettings();
+
         close();
         return;
     }
@@ -1865,21 +2047,6 @@ void MainComponent::askToSaveBeforeClosing()
         false);
 }
 
-void MainComponent::openProject()
-{
-    fileChooser = std::make_unique<juce::FileChooser>("Open DJR_Studio project",
-                                                      FileUtils::getDefaultProjectRoot(),
-                                                      "*.djrs");
-
-    fileChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-        [this] (const juce::FileChooser& chooser)
-        {
-            const auto file = chooser.getResult();
-            if (file != juce::File())
-                openProjectFile(file);
-        });
-}
-
 void MainComponent::openProjectFile(const juce::File& file)
 {
     juce::String error;
@@ -1891,7 +2058,9 @@ void MainComponent::openProjectFile(const juce::File& file)
     }
 
     // Only now: a file that failed to load leaves the session as it was.
+    leaveCurrentSession();
     beginProjectLoad();
+    Sessions::noteOpened(file);
     projectFileTime = file.getLastModificationTime();
     projectDirty = false;
     setStatusMessage(TRANS("Project opened: ") + file.getFileName());
@@ -2145,7 +2314,7 @@ juce::File MainComponent::renderTrackToFile(int trackIndex, const juce::String& 
     if (track == nullptr)
         return {};
 
-    const auto folder = FileUtils::getDefaultProjectRoot().getChildFile("Renders");
+    const auto folder = Sessions::getMediaFolder(projectManager.getProject().projectFile, "Renders");
 
     // The track name is in the file name so a folder full of renders is still
     // readable, and the stamp keeps a re-freeze from overwriting a file another
@@ -2298,6 +2467,7 @@ void MainComponent::refreshProjectInfo()
 {
     const auto& project = projectManager.getProject();
     const auto file = project.projectFile;
+    browserPanel.setSessionFolder(Sessions::hasOwnFolder(file) ? file.getParentDirectory() : juce::File());
     menuBar.setProjectInfo(file.existsAsFile() ? file.getParentDirectory().getFullPathName() + "/"
                                                : FileUtils::getDefaultProjectRoot().getFullPathName() + "/",
                            file.existsAsFile() ? file.getFileName() : juce::String("Untitled.djrs"),
@@ -2328,6 +2498,24 @@ void MainComponent::changeListenerCallback(juce::ChangeBroadcaster* source)
     {
         applyProjectToSession();
         projectApplyPending = false;
+
+        if (sessionIsNew)
+        {
+            // It has no layout of its own yet; not the last session's, either.
+            for (const auto& id : { playlistPanelId, editorPanelId, mixerPanelId, pluginsPanelId })
+                panelHost.setPanelOpen(id, true);
+
+            panelHost.setPanelOpen(samplePanelId, false);
+            panelHost.resetLayout();
+            mixerView.setInsertChainVisible(true);
+            refreshMenuState();
+
+            for (int i = 0; i < audioEngine.getMixer().getNumTracks(); ++i)
+                autoAddMidiSamplerToTrack(i);
+
+            setStatusMessage(TRANS("Session created: ")
+                             + projectManager.getProject().projectFile.getFileNameWithoutExtension());
+        }
         refreshProjectInfo();
         return;
     }
@@ -3085,7 +3273,13 @@ void MainComponent::applySelectionToPanels()
 
 void MainComponent::synchroniseProjectState()
 {
+    // The project has been read and the studio does not hold it yet. What it
+    // does hold is the one before, which would go over the one just opened.
+    if (projectApplyPending)
+        return;
+
     auto& project = projectManager.getProject();
+    project.settings = Sessions::settingsToVar(captureSessionSettings());
     project.tempo = audioEngine.getTransport().getTempoBpm();
     project.timeSigNumerator = audioEngine.getTransport().getTimeSignatureNumerator();
     project.timeSigDenominator = audioEngine.getTransport().getTimeSignatureDenominator();
@@ -3106,7 +3300,7 @@ void MainComponent::synchroniseProjectState()
 
     // Plugins are saved with their own parameter state so a project reopens
     // sounding the way it was left, not just with the right names.
-    const auto capturePlugin = [this] (juce::AudioPluginInstance& plugin, bool isInstrument)
+    const auto capturePlugin = [this] (juce::AudioPluginInstance& plugin, bool isInstrument, bool bypassed = false)
     {
         // Save-as moves the project; the plugin is told again rather than
         // writing its audio next to where the project used to be.
@@ -3119,6 +3313,7 @@ void MainComponent::synchroniseProjectState()
         auto* object = new juce::DynamicObject();
         object->setProperty("name", plugin.getName());
         object->setProperty("isInstrument", isInstrument);
+        object->setProperty("bypassed", bypassed);
         object->setProperty("state", stateBlock.toBase64Encoding());
 
         if (auto xml = plugin.getPluginDescription().createXml())
@@ -3133,7 +3328,7 @@ void MainComponent::synchroniseProjectState()
 
     for (int slot = 0; slot < masterTrack.getPluginCount(); ++slot)
         if (auto* insert = masterTrack.getPlugin(slot))
-            project.masterPlugins.add(capturePlugin(*insert, false));
+            project.masterPlugins.add(capturePlugin(*insert, false, masterTrack.isPluginBypassed(slot)));
 
     for (int i = 0; i < audioEngine.getMixer().getNumTracks(); ++i)
     {
@@ -3192,7 +3387,7 @@ void MainComponent::synchroniseProjectState()
 
             for (int slot = 0; slot < editableTrack->getPluginCount(); ++slot)
                 if (auto* insert = editableTrack->getPlugin(slot))
-                    state.pluginStates.add(capturePlugin(*insert, false));
+                    state.pluginStates.add(capturePlugin(*insert, false, editableTrack->isPluginBypassed(slot)));
 
             for (int lane = 0; lane < editableTrack->getNumAutomationLanes(); ++lane)
                 if (const auto* automationLane = editableTrack->getAutomationLane(lane))
@@ -3358,9 +3553,14 @@ void MainComponent::autoAddBuiltInEditorToTrack(int trackIndex)
     pluginManager.createPluginAsync(AudioEditorProcessor::getDescription(),
                                     audioEngine.getCurrentSampleRate(),
                                     audioEngine.getCurrentBufferSize(),
-        [this, trackIndex] (std::unique_ptr<juce::AudioPluginInstance> instance, juce::String error)
+        [this, trackIndex, generation = projectGeneration]
+        (std::unique_ptr<juce::AudioPluginInstance> instance, juce::String error)
         {
             --autoLoadsPending;
+
+            // Meant for a track of a session that is not open any more.
+            if (generation != projectGeneration)
+                return;
 
             if (instance == nullptr)
             {
@@ -3400,9 +3600,14 @@ void MainComponent::autoAddMidiSamplerToTrack(int trackIndex)
     pluginManager.createPluginAsync(MidiSamplerProcessor::getDescription(),
                                     audioEngine.getCurrentSampleRate(),
                                     audioEngine.getCurrentBufferSize(),
-        [this, trackIndex] (std::unique_ptr<juce::AudioPluginInstance> instance, juce::String error)
+        [this, trackIndex, generation = projectGeneration]
+        (std::unique_ptr<juce::AudioPluginInstance> instance, juce::String error)
         {
             --autoLoadsPending;
+
+            // Meant for a track of a session that is not open any more.
+            if (generation != projectGeneration)
+                return;
 
             if (instance == nullptr)
             {
@@ -3521,6 +3726,7 @@ void MainComponent::restorePluginsForTrack(int trackIndex, const juce::Array<juc
         const auto xmlText = object->getProperty("description").toString();
         const auto stateBase64 = object->getProperty("state").toString();
         const auto isInstrument = static_cast<bool>(object->getProperty("isInstrument"));
+        const auto bypassed = static_cast<bool>(object->getProperty("bypassed"));
         const auto name = object->getProperty("name").toString();
 
         juce::PluginDescription description;
@@ -3537,7 +3743,7 @@ void MainComponent::restorePluginsForTrack(int trackIndex, const juce::Array<juc
         pluginManager.createPluginAsync(description,
                                         audioEngine.getCurrentSampleRate(),
                                         audioEngine.getCurrentBufferSize(),
-            [this, trackIndex, isInstrument, stateBase64, name, generation = projectGeneration]
+            [this, trackIndex, isInstrument, bypassed, stateBase64, name, generation = projectGeneration]
             (std::unique_ptr<juce::AudioPluginInstance> instance, juce::String error)
             {
                 // Another project was opened meanwhile: this one belongs to
@@ -3569,7 +3775,10 @@ void MainComponent::restorePluginsForTrack(int trackIndex, const juce::Array<juc
                     if (isInstrument)
                         target->setInstrument(std::move(instance));
                     else
+                    {
                         target->addPlugin(std::move(instance));
+                        target->setPluginBypassed(target->getPluginCount() - 1, bypassed);
+                    }
 
                     insertChainPanel.refresh();
                     mixerView.repaint();
@@ -3821,6 +4030,8 @@ void MainComponent::applyProjectToSession()
     audioEngine.getMixer().getMasterBus().setGain(project.masterGain);
     restorePluginsForTrack(Mixer::masterTrackIndex, project.masterPlugins);
 
+    // Before the panels, which are laid out in the room the browser leaves.
+    applySessionSettings(Sessions::settingsFromVar(project.settings));
     applyPanelLayout(project.panelLayout);
 
     for (int i = 0; i < SessionState::maxPatterns; ++i)

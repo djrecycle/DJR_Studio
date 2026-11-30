@@ -58,6 +58,8 @@ public:
     void setPatternMode(bool shouldUsePatternMode);
     bool isPatternMode() const noexcept;
     SnapUnit getSnapUnit() const noexcept;
+    /** As picking it from the menu does. */
+    void setSnapUnit(SnapUnit unit);
 
 private:
     //==============================================================================

@@ -4,6 +4,26 @@ Semua perubahan penting ke DJR_Studio dicatat di sini. Format mengikuti
 gaya [Keep a Changelog](https://keepachangelog.com/), versi mengikuti
 [Semantic Versioning](https://semver.org/).
 
+## [Belum dirilis]
+
+### Ditambahkan
+- **Session** — aplikasi dibuka dengan jendela pemilih session: **Recent**,
+  **Open**, atau **New**. Tiap session punya folder sendiri (`Samples`,
+  `Recordings`, `Renders`) dan menyimpan pekerjaan, setelan, tema, serta tata
+  letak panel. *File → New Session / Open Session* memakai jendela yang sama.
+  Project lama tetap bisa dibuka. `djr_studio lagu.djrs` langsung membukanya.
+
+### Diubah
+- Playlist terbuka lebih besar (144 px per bar dan 72 px per track, sebelumnya
+  56 dan 36) sehingga nada di dalam klip terlihat bentuknya, bukan hanya garis.
+
+### Diperbaiki
+- Pindah project kini menanyakan simpan dulu, dan langkah undo milik project
+  sebelumnya tidak lagi terbawa ke project berikutnya.
+- Project yang dibuka segera setelah aplikasi mulai tidak lagi bisa tertimpa
+  isi sesi kosong.
+- Status bypass insert ikut tersimpan di project.
+
 ## [v1.5.0] - 2026-11-29
 
 ### Ditambahkan

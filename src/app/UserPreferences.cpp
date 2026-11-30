@@ -99,6 +99,20 @@ UserPreferences UserPreferences::load()
     return fromValues(values);
 }
 
+UserPreferences UserPreferences::forSession(const juce::StringPairArray& sessionSettings)
+{
+    auto values = load().toValues();
+
+    // Copied, as adding to `values` would move its own list of keys along.
+    const auto keys = values.getAllKeys();
+
+    for (const auto& key : keys)
+        if (const auto value = sessionSettings.getValue(key, {}); value.isNotEmpty())
+            values.set(key, value);
+
+    return fromValues(values);
+}
+
 void UserPreferences::save() const
 {
     Settings::setAll(toValues());

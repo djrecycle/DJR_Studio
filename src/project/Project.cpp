@@ -17,6 +17,7 @@ void Project::reset()
     // Cleared with the rest: left over, the previous session's arrangement
     // would be applied to the next project opened, as if it were that one's.
     panelLayout = juce::var();
+    settings = juce::var();
     patternNames.clear();
     patternLengths.clear();
     scaleRoot = 0;
@@ -85,6 +86,7 @@ juce::var Project::toVar() const
 
     root->setProperty("tracks", trackArray);
     root->setProperty("panelLayout", panelLayout);
+    root->setProperty("settings", settings);
     root->setProperty("patternNames", patternNameArray);
     root->setProperty("patternLengths", patternLengthArray);
     root->setProperty("scaleRoot", scaleRoot);
@@ -101,6 +103,7 @@ juce::int64 Project::getContentHash() const
     if (auto* root = content.getDynamicObject())
     {
         root->removeProperty("panelLayout");
+        root->removeProperty("settings");
         root->removeProperty("sampleRate");
     }
 
@@ -142,6 +145,7 @@ void Project::fromVar(const juce::var& value)
     // Written since panels became floating, but never read back - so opening a
     // project applied whatever the current session last captured instead.
     panelLayout = root->getProperty("panelLayout");
+    settings = root->getProperty("settings");
 
     scaleRoot = static_cast<int>(getOr(*root, "scaleRoot", 0));
     scaleType = static_cast<int>(getOr(*root, "scaleType", 0));

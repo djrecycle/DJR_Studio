@@ -2,6 +2,8 @@
 // driven by hand so the assertions are deterministic.
 
 #include "app/AutoSave.h"
+#include "project/Sessions.h"
+#include "utils/FileUtils.h"
 #include "app/Settings.h"
 #include "app/UserPreferences.h"
 #include "audio/AlignmentDelay.h"
@@ -6724,6 +6726,121 @@ int main()
         const auto fromExisting = djr::UserPreferences::fromValues(existing);
         check(fromExisting.indonesian && fromExisting.scaleChoice == djr::UiScale::autoChoice,
               "preferences: a settings file from before reads the same");
+    }
+
+    // --- Sessions on disk --------------------------------------------------------
+    {
+        namespace Sessions = djr::Sessions;
+
+        const auto root = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                              .getChildFile("djr_engine_test_sessions");
+        root.deleteRecursively();
+        root.createDirectory();
+
+        check(Sessions::cleanName("  My Song  ") == "My Song", "sessions: a name loses the space around it");
+        check(Sessions::cleanName("Song.djrs") == "Song", "sessions: and an extension typed along with it");
+        check(Sessions::cleanName("../../etc").containsNonWhitespaceChars()
+                  && ! Sessions::cleanName("../../etc").containsAnyOf("/\\")
+                  && ! Sessions::cleanName("../../etc").startsWith("."),
+              "sessions: a name never leads out of the folder it was meant for");
+        check(Sessions::cleanName("..").isEmpty() && Sessions::cleanName("/").isEmpty() && Sessions::cleanName(" ").isEmpty(),
+              "sessions: what leaves nothing to call a folder is no name");
+        check(Sessions::cleanName(juce::String::repeatedString("x", 5000)).length() <= 200,
+              "sessions: a name fits in a file name");
+
+        const auto file = Sessions::fileFor(root, "Song");
+        check(file == root.getChildFile("Song").getChildFile("Song.djrs"), "sessions: each has a folder of its own");
+        check(Sessions::findProblem(root, "Song").isEmpty(), "sessions: a free name is fine");
+        check(Sessions::findProblem(root, "").isNotEmpty(), "sessions: no name is not");
+        check(Sessions::findProblem(root.getChildFile("not/made/yet"), "Song").isEmpty(),
+              "sessions: nor does the location have to exist yet");
+        check(! root.getChildFile("not").exists(), "sessions: and asking does not make it");
+
+        check(Sessions::createFolders(file).wasOk() && file.getSiblingFile("Recordings").isDirectory()
+                  && file.getSiblingFile("Samples").isDirectory() && file.getSiblingFile("Renders").isDirectory(),
+              "sessions: the folder comes with a place for each kind of file");
+        check(Sessions::findProblem(root, "Song").isNotEmpty(), "sessions: a folder that is there is never moved into");
+
+        check(Sessions::suggestName(root) == "New Session", "sessions: the first name to offer");
+        root.getChildFile("New Session").createDirectory();
+        check(Sessions::suggestName(root) == "New Session 2", "sessions: and the next once that is taken");
+
+        check(Sessions::getMediaFolder(file, "Recordings") == file.getSiblingFile("Recordings"),
+              "sessions: takes go into the session");
+        check(Sessions::getMediaFolder(root.getChildFile("loose.djrs"), "Recordings")
+                  == djr::FileUtils::getDefaultProjectRoot().getChildFile("Recordings"),
+              "sessions: a project from before keeps the shared folder");
+        check(! Sessions::hasOwnFolder({}), "sessions: nothing open has no folder");
+
+        // The file, with settings of its own, through the disk and back.
+        djr::UserPreferences look;
+        look.theme = djr::ThemeVariant::amberStudio;
+        look.typingOctave = 6;
+        auto values = look.toValues();
+        values.set("countInBars", "2");
+
+        djr::Project project;
+        djr::ProjectTrackState track;
+        track.name = "Lead";
+        project.tracks.add(track);
+        project.tempo = 97.5;
+        const auto hash = project.getContentHash();
+        project.settings = Sessions::settingsToVar(values);
+        check(project.getContentHash() == hash, "sessions: a setting is not an unsaved edit");
+        file.replaceWithText(juce::JSON::toString(project.toVar(), true));
+
+        check(Sessions::readSettings(file) == values, "sessions: the settings come back from the file");
+        check(djr::UserPreferences::fromValues(Sessions::readSettings(file)) == look, "sessions: theme and all");
+
+        djr::Project reopened;
+        reopened.fromVar(juce::JSON::parse(file));
+        check(Sessions::settingsFromVar(reopened.settings) == values, "sessions: and with the project they belong to");
+        reopened.reset();
+        check(reopened.settings.isVoid(), "sessions: one session's settings never reach the next");
+
+        const auto summary = Sessions::readSummary(file);
+        check(summary.readable && summary.name == "Song" && summary.numTracks == 1 && std::abs(summary.tempo - 97.5) < 1e-9,
+              "sessions: the list can say what is in one");
+        root.getChildFile("broken.djrs").replaceWithText("{ not json");
+        check(! Sessions::readSummary(root.getChildFile("broken.djrs")).readable, "sessions: a damaged file is known for one");
+        root.getChildFile("other.djrs").replaceWithText("{}");
+        check(! Sessions::readSummary(root.getChildFile("other.djrs")).readable, "sessions: so is a file of something else");
+
+        // Keeping the settings keeps nothing but the settings.
+        look.theme = djr::ThemeVariant::iceGrey;
+        const auto before = juce::JSON::parse(file);
+        check(Sessions::updateSettings(file, Sessions::settingsToVar(look.toValues()), "layout").wasOk(),
+              "sessions: settings can be kept by themselves");
+        check(djr::UserPreferences::fromValues(Sessions::readSettings(file)) == look, "sessions: the new ones are in the file");
+        djr::Project patched;
+        patched.fromVar(juce::JSON::parse(file));
+        check(patched.getContentHash() == hash && patched.panelLayout == juce::var("layout"),
+              "sessions: and the music in it is as it was");
+
+        file.setLastModificationTime(juce::Time(2020, 0, 1, 0, 0));
+        const auto stamp = file.getLastModificationTime();
+        Sessions::updateSettings(file, Sessions::settingsToVar(look.toValues()), "layout");
+        check(file.getLastModificationTime() == stamp, "sessions: a file that says the same already is left alone");
+
+        const auto broken = root.getChildFile("broken.djrs");
+        check(Sessions::updateSettings(broken, Sessions::settingsToVar(values), {}).failed()
+                  && broken.loadFileAsString() == "{ not json",
+              "sessions: a file that cannot be read is not written over");
+
+        // The list.
+        juce::StringArray recent { "/a", "/b", "/c" };
+        check(Sessions::withRecent(recent, "/c") == juce::StringArray({ "/c", "/a", "/b" }),
+              "sessions: opening one again moves it up instead of listing it twice");
+        for (int i = 0; i < 100; ++i)
+            recent = Sessions::withRecent(recent, "/s" + juce::String(i));
+        check(recent.size() <= 20 && recent[0] == "/s99", "sessions: the list does not grow for ever");
+
+        const auto found = Sessions::findSessions({ file.getFullPathName(), root.getChildFile("gone.djrs").getFullPathName(),
+                                                    "not/absolute.djrs" }, root);
+        check(found.size() == 3 && found.front().file == file,
+              "sessions: the recent ones first, then the rest of the folder, none twice and none that is gone");
+
+        root.deleteRecursively();
     }
 
     // --- Renaming a track in place ----------------------------------------------

@@ -157,8 +157,8 @@ void MenuBarView::showMenuFor(int menuIndex, juce::Button& source)
     switch (menuIndex)
     {
         case 0: // File
-            menu.addItem(1, "New Project", true, false);
-            menu.addItem(2, "Open Project...", true, false);
+            menu.addItem(1, "New Session...", true, false);
+            menu.addItem(2, "Open Session...", true, false);
             menu.addSeparator();
             menu.addItem(3, "Save", true, false);
             menu.addItem(4, "Save As...", true, false);

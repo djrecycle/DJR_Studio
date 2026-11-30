@@ -45,6 +45,9 @@ target_sources(djr_studio_engine_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/src/app/UiScale.cpp
     # How preferences are written down and read back.
     ${CMAKE_SOURCE_DIR}/src/app/UserPreferences.cpp
+    # Naming, finding and reading sessions: files and text, no window.
+    ${CMAKE_SOURCE_DIR}/src/project/Sessions.cpp
+    ${CMAKE_SOURCE_DIR}/src/utils/FileUtils.cpp
     # PanelHost's layout save/restore and window-resize fitting (see its test
     # block in engine_tests.cpp) is plain Component geometry with no peer, so
     # it is headless-testable the same way.

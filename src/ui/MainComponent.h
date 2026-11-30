@@ -7,6 +7,7 @@
 #include "EditorPanel.h"
 #include "InsertChainPanel.h"
 #include "app/AutoSave.h"
+#include "app/SessionWindow.h"
 #include "app/UserPreferences.h"
 #include "SampleEditorView.h"
 
@@ -57,7 +58,8 @@ public:
         bottom
     };
 
-    MainComponent();
+    /** `startWith` is what the windows were just opened under. */
+    explicit MainComponent(const UserPreferences& startWith);
     ~MainComponent() override;
 
     void paint(juce::Graphics& g) override;
@@ -68,6 +70,11 @@ public:
         there is nothing to lose, otherwise after offering to save it.
     */
     void requestClose(std::function<void()> onClose);
+
+    /** Opens or makes the session the app was started for. Nothing is asked:
+        there is nothing in the studio yet to lose.
+    */
+    void startSession(const Sessions::Choice& session);
 
 private:
     /** Plain container that forwards its resize to an owner supplied layout pass,
@@ -159,7 +166,27 @@ private:
     void populateStarterKit(MidiSamplerProcessor& sampler, const juce::String& trackName);
     /** First audio track at or after the selection, so takes land somewhere sensible. */
     int findAudioTrackForRecording();
-    void newProject();
+    /** Empties the studio into a new session and gives it its folder. */
+    void createSession(const juce::File& file);
+    /** Offers the sessions there are, or a new one, and goes there once the
+        one that is open has been taken care of.
+    */
+    void chooseSession(SessionChooser::Page page);
+    /** As opening it does, after the question about unsaved changes. */
+    void switchToSession(const Sessions::Choice& session);
+    /** Everything of the session that is open and not in its tracks: undo
+        steps, playback, dialogs.
+    */
+    void leaveCurrentSession();
+    /** What a session keeps besides the music: Preferences, and how the
+        workspace is set up.
+    */
+    juce::StringPairArray captureSessionSettings();
+    void applySessionSettings(const juce::StringPairArray& settings);
+    /** Puts the settings and panel layout as they are now into the session's
+        file, without saving the music along with them.
+    */
+    void saveSessionSettings();
     /** `onDone` hears whether the project ended up saved - false when the
         write failed or the file chooser was cancelled.
     */
@@ -180,7 +207,6 @@ private:
     void askToSaveBeforeClosing();
     /** Plugins the project has that the session does not, for whatever reason. */
     juce::StringArray getMissingPlugins() const;
-    void openProject();
     void openProjectFile(const juce::File& file);
     /** Asks for format and bit depth, then for where to put the result: one
         mixdown file, or with `stems` a folder of one file per track.
@@ -349,6 +375,7 @@ private:
 
     std::unique_ptr<juce::TooltipWindow> tooltipWindow;
     std::unique_ptr<juce::FileChooser> fileChooser;
+    std::unique_ptr<SessionWindow> sessionWindow;
     std::vector<std::unique_ptr<PluginWindow>> pluginWindows;
 
     ExportManager exportManager;
@@ -389,6 +416,10 @@ private:
     bool sessionSettled = false;
     /** The project file has been read, but the session still holds the old one. */
     bool projectApplyPending = false;
+    /** The session was made just now: its MIDI tracks get the instrument new
+        ones do, and the file is written again once they have it.
+    */
+    bool sessionIsNew = false;
     int ticksSinceLoad = 0;
     /** Built-ins a new track is given by itself that are still on their way. */
     int autoLoadsPending = 0;

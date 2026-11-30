@@ -9,7 +9,7 @@
 namespace djr
 {
 
-MainWindow::MainWindow(juce::String name)
+MainWindow::MainWindow(juce::String name, const UserPreferences& preferences, const Sessions::Choice& session)
     : DocumentWindow(std::move(name),
                      Theme::windowBackground(),
                      DocumentWindow::allButtons,
@@ -21,7 +21,8 @@ MainWindow::MainWindow(juce::String name)
 {
     setUsingNativeTitleBar(true);
     setResizable(true, true);
-    setContentOwned(new MainComponent(), true);
+    auto* content = new MainComponent(preferences);
+    setContentOwned(content, true);
     setResizeLimits(UiScale::minimumWindowWidth, UiScale::minimumWindowHeight, 10000, 10000);
 
     auto userArea = juce::Rectangle<int>(1600, 1000);
@@ -52,6 +53,8 @@ MainWindow::MainWindow(juce::String name)
     // visible, hence this coming after setVisible() rather than before it.
     if (auto* peer = getPeer())
         peer->setIcon(juce::ImageCache::getFromMemory(BinaryData::djr_studio_png, BinaryData::djr_studio_pngSize));
+
+    content->startSession(session);
 }
 
 MainWindow::~MainWindow() = default;

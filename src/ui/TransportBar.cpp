@@ -625,12 +625,7 @@ void TransportBar::showSnapMenu()
             if (! juce::isPositiveAndBelow(result - 1, resultCount))
                 return;
 
-            snapUnit = entries[result - 1];
-
-            if (snapChangeCallback)
-                snapChangeCallback(snapUnit);
-
-            repaint();
+            setSnapUnit(entries[result - 1]);
         });
 }
 
@@ -714,6 +709,16 @@ void TransportBar::setPatternMode(bool shouldUsePatternMode)
 bool TransportBar::isPatternMode() const noexcept
 {
     return patternMode;
+}
+
+void TransportBar::setSnapUnit(SnapUnit unit)
+{
+    snapUnit = unit;
+
+    if (snapChangeCallback)
+        snapChangeCallback(snapUnit);
+
+    repaint();
 }
 
 SnapUnit TransportBar::getSnapUnit() const noexcept

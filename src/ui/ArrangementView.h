@@ -524,14 +524,18 @@ private:
     SnapUnit snapUnit = SnapUnit::step;
     int activePattern = 0;
     double patternLengthBeats = 4.0;
-    double pixelsPerBar = 56.0;
+    /** Opens close enough in that the notes inside a clip are shapes rather
+        than a smear: about five bars across a laptop screen. Divides evenly
+        into 4/4 steps, so the grid lines fall on whole pixels.
+    */
+    double pixelsPerBar = 144.0;
     double scrollBeats = 0.0;
     int scrollY = 0;
     /** Per track lane heights. Tracks past the end use defaultRowHeight, so the
         list only has to grow when a lane is actually resized.
     */
     std::vector<int> rowHeights;
-    int defaultRowHeight = 36;
+    int defaultRowHeight = 72;
     /** Automation lanes start taller than a clip lane: a curve needs vertical
         room to be worth drawing at all.
     */

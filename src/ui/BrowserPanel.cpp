@@ -513,8 +513,8 @@ void BrowserPanel::rebuildRows()
     switch (selectedSectionIndex)
     {
         case 0: appendFolder(root, "*.djrs"); break;
-        case 1: appendFolder(root.getChildFile("Samples"), "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg"); break;
-        case 2: appendFolder(root.getChildFile("Recordings"), "*.wav;*.flac"); break;
+        case 1: appendMedia("Samples", "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg"); break;
+        case 2: appendMedia("Recordings", "*.wav;*.flac"); break;
         case 3: appendFolder(root.getChildFile("Presets"), "*.djrp;*.xml"); break;
 
         case 5:
@@ -588,6 +588,31 @@ void BrowserPanel::rebuildRows()
 
     rowsList.updateContent();
     rowsList.repaint();
+}
+
+void BrowserPanel::setSessionFolder(const juce::File& folder)
+{
+    if (sessionFolder == folder)
+        return;
+
+    sessionFolder = folder;
+    refreshContent();
+}
+
+void BrowserPanel::appendMedia(const juce::String& kind, const juce::String& wildcard)
+{
+    const auto own = sessionFolder.getChildFile(kind);
+
+    if (sessionFolder != juce::File() && own.isDirectory())
+    {
+        rows.push_back({ sessionFolder.getFileName(), "", true, own, Theme::accent() });
+        appendFolder(own, wildcard);
+    }
+
+    const auto shared = FileUtils::getDefaultProjectRoot().getChildFile(kind);
+
+    if (shared.isDirectory() || rows.empty())
+        appendFolder(shared, wildcard);
 }
 
 void BrowserPanel::appendFolder(const juce::File& folder, const juce::String& wildcard)
