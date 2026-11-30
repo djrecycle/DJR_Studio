@@ -9,6 +9,8 @@ namespace djr
 class MasterBus
 {
 public:
+    /** Where the master fader starts, and where a reset puts it: 0 dB. */
+    static constexpr float defaultGain = 1.0f;
     void setGain(float newGain) noexcept;
     float getGain() const noexcept;
     float getPeakLevel() const noexcept;
@@ -24,7 +26,7 @@ public:
     void resetGainRamp() noexcept;
 
 private:
-    std::atomic<float> gain { 0.85f };
+    std::atomic<float> gain { defaultGain };
     std::atomic<float> peakLevel { 0.0f };
     std::atomic<float> peakLevelLeft { 0.0f };
     std::atomic<float> peakLevelRight { 0.0f };
@@ -32,7 +34,7 @@ private:
     /** Where the last block's gain actually ended up. Only process() (audio
         thread only) touches this, so it needs no atomic.
     */
-    float lastGain = 0.85f;
+    float lastGain = defaultGain;
 };
 
 } // namespace djr

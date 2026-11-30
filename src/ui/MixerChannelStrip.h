@@ -97,6 +97,25 @@ public:
     */
     static std::vector<int> insertRowsFor(int pluginCount);
 
+    /** The fader's dB taper: 0 dB at three quarters of the travel, the top
+        at the same +3.5 dB as before. Position 0..1 from the bottom.
+    */
+    static float faderPositionToGain(float position) noexcept;
+    static float gainToFaderPosition(float gain) noexcept;
+    /** The dB values the fader's lines mark. */
+    static std::vector<float> faderScaleMarks();
+
+    /** The dB values the meter grid lines mark: every meterScaleStepDb from 0
+        down to the meter's own floor (Theme::meterPositionToDecibels(0)), so
+        the scale follows the meter if its range ever changes.
+    */
+    static constexpr float meterScaleStepDb = 6.0f;
+    static std::vector<float> meterScaleMarks();
+    /** Where `db` sits on a meter `height` pixels tall, from its top - the
+        same mapping that fills the bar (Theme::meterPosition).
+    */
+    static float meterScaleY(float db, float height) noexcept;
+
     /** Send level limits: 1.5 is +3.5 dB, the same headroom as the fader. */
     static constexpr float maxSendLevel = 1.5f;
     /** Where a send row of `width` pixels fills up to for `level`, 0..1. */
@@ -164,7 +183,12 @@ private:
     int getFixedRowsHeight() const;
     juce::Rectangle<int> getFaderColumn() const;
     juce::Rectangle<int> getFaderHandle() const;
+    /** Where the handle's centre sits for a taper position, and back. */
+    float getFaderTravelY(float position) const;
+    float getFaderPositionAt(int y) const;
     juce::Rectangle<int> getMeterArea() const;
+    /** Accent lines across the meters at every meterScaleMarks() level. */
+    void paintMeterGrid(juce::Graphics& g) const;
     juce::Rectangle<int> getPanKnobArea() const;
     /** The name plate at the top of the strip. */
     juce::Rectangle<int> getNameRowBounds() const;

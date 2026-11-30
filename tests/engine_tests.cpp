@@ -6324,6 +6324,82 @@ int main()
               "sends: the row fills in proportion to the level, 0 dB at two thirds");
     }
 
+    // --- The grid lines across the mixer meters ----------------------------
+    // Worked out from the meter's own mapping rather than copied numbers, so
+    // the -12 line is where the bar stands when the signal peaks at -12 dBFS.
+    {
+        using Strip = djr::MixerChannelStrip;
+        const auto marks = Strip::meterScaleMarks();
+        const auto floorDb = djr::Theme::meterPositionToDecibels(0.0f);
+
+        check(! marks.empty() && marks.front() == 0.0f && std::abs(marks.back() - floorDb) < 1.0e-4f,
+              "meter scale: runs from 0 dB down to the meter's own floor");
+
+        auto evenSteps = true;
+        for (size_t i = 1; i < marks.size(); ++i)
+            evenSteps = evenSteps && std::abs(marks[i - 1] - marks[i] - Strip::meterScaleStepDb) < 1.0e-4f;
+        check(evenSteps, "meter scale: one mark every step, nothing skipped");
+
+        const auto height = 200.0f;
+        auto onTheBar = true;
+        for (const auto db : marks)
+        {
+            const auto barTop = (1.0f - djr::Theme::meterPosition(juce::Decibels::decibelsToGain(db))) * height;
+            onTheBar = onTheBar && std::abs(Strip::meterScaleY(db, height) - barTop) < 0.01f;
+        }
+        check(onTheBar, "meter scale: each mark sits where the bar stands at that level");
+        check(std::abs(Strip::meterScaleY(0.0f, height)) < 0.01f
+                  && std::abs(Strip::meterScaleY(floorDb, height) - height) < 0.01f,
+              "meter scale: 0 dB at the top, the floor at the bottom");
+    }
+
+    // --- The fader's dB taper ---------------------------------------------
+    // The fader used to move straight in gain, so 0 dB sat at two thirds and
+    // everything below -20 was squeezed into the bottom few pixels. Now it
+    // moves in dB, with 0 dB at three quarters and the same +3.5 dB top.
+    {
+        using Strip = djr::MixerChannelStrip;
+        const auto near = [] (float a, float b, float tolerance) { return std::abs(a - b) < tolerance; };
+
+        check(near(Strip::gainToFaderPosition(1.0f), 0.75f, 1.0e-4f), "fader taper: 0 dB sits at three quarters");
+        check(near(Strip::gainToFaderPosition(juce::Decibels::decibelsToGain(-12.0f)), 0.5f, 1.0e-4f),
+              "fader taper: -12 dB sits half way");
+        check(near(Strip::faderPositionToGain(1.0f), 1.5f, 1.0e-4f) && Strip::gainToFaderPosition(1.5f) > 0.999f,
+              "fader taper: the top is still +3.5 dB (gain 1.5)");
+        check(Strip::faderPositionToGain(0.0f) <= 0.0f && Strip::gainToFaderPosition(0.0f) <= 0.0f,
+              "fader taper: the bottom is silence");
+        check(Strip::gainToFaderPosition(2.0f) <= 1.0f, "fader taper: a gain above the top pins the fader at the top");
+
+        auto roundTrips = true, rising = true;
+        auto previous = -1.0f;
+        for (int i = 0; i <= 200; ++i)
+        {
+            const auto position = static_cast<float>(i) / 200.0f;
+            const auto gain = Strip::faderPositionToGain(position);
+            roundTrips = roundTrips && near(Strip::gainToFaderPosition(gain), position, 1.0e-4f);
+            rising = rising && gain > previous;
+            previous = gain;
+        }
+        check(roundTrips, "fader taper: position to gain and back lands where it started");
+        check(rising, "fader taper: higher on the fader is always louder");
+
+        auto marksInOrder = true;
+        const auto marks = Strip::faderScaleMarks();
+        for (size_t i = 1; i < marks.size(); ++i)
+            marksInOrder = marksInOrder
+                        && Strip::gainToFaderPosition(juce::Decibels::decibelsToGain(marks[i]))
+                               < Strip::gainToFaderPosition(juce::Decibels::decibelsToGain(marks[i - 1]));
+        check(! marks.empty() && marksInOrder, "fader taper: every line mark has its own place, top to bottom");
+
+        // New channels start at unity, and a reset brings them back there.
+        djr::MasterBus freshMaster;
+        check(near(djr::Track::defaultVolume, 1.0f, 1.0e-6f) && near(djr::MasterBus::defaultGain, 1.0f, 1.0e-6f),
+              "fader default: tracks and master start at 0 dB");
+        check(near(freshMaster.getGain(), 1.0f, 1.0e-6f), "fader default: a new master bus sits at 0 dB");
+        check(near(Strip::gainToFaderPosition(djr::Track::defaultVolume), 0.75f, 1.0e-4f),
+              "fader default: a new channel's fader sits on the 0 dB line");
+    }
+
     // --- Insert slots on the mixer strip -------------------------------------
     // Each insert gets a row, "+ FX" always comes last, and a chain longer
     // than the strip can show folds into "... N more" instead of squeezing

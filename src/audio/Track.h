@@ -74,6 +74,8 @@ public:
     void setName(juce::String newName);
     TrackKind getKind() const noexcept;
 
+    /** Where a new channel's fader starts, and where a reset puts it: 0 dB. */
+    static constexpr float defaultVolume = 1.0f;
     void setVolume(float newVolume) noexcept;
     float getVolume() const noexcept;
     void setPan(float newPan) noexcept;
@@ -309,7 +311,7 @@ private:
     */
     std::atomic<int> inputChannel { 0 };
     std::atomic<bool> inputStereo { true };
-    std::atomic<float> volume { 0.8f };
+    std::atomic<float> volume { defaultVolume };
     std::atomic<float> pan { 0.0f };
     std::atomic<bool> muted { false };
     std::atomic<bool> soloed { false };
@@ -344,11 +346,11 @@ private:
         applyLevels() is const: it changes what the buffer is scaled by, not
         the track's settings.
     */
-    mutable float lastManualVolume = 0.8f;
+    mutable float lastManualVolume = defaultVolume;
     mutable float lastManualPan = 0.0f;
 
     // Published for the mixer faders.
-    std::atomic<float> automatedVolume { 0.8f };
+    std::atomic<float> automatedVolume { defaultVolume };
     std::atomic<float> automatedPan { 0.0f };
     std::atomic<bool> volumeAutomated { false };
     std::atomic<bool> panAutomated { false };

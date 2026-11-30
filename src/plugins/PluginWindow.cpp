@@ -573,8 +573,8 @@ void PluginShell::buildTopStrip()
                      juce::dontSendNotification);
 
     volKnob.setRange(0.0, 1.0, 0.01);
-    volKnob.setDoubleClickReturnValue(true, 0.8);
-    volKnob.setValue(channelTrack != nullptr ? channelTrack->getVolume() : 0.8,
+    volKnob.setDoubleClickReturnValue(true, static_cast<double>(Track::defaultVolume));
+    volKnob.setValue(channelTrack != nullptr ? channelTrack->getVolume() : static_cast<double>(Track::defaultVolume),
                      juce::dontSendNotification);
 
     // Live on a channel driven by notes, where transposing means rewriting the

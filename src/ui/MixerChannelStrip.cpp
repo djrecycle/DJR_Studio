@@ -4,6 +4,7 @@
 
 #include "Theme.h"
 
+#include <array>
 #include <cmath>
 
 namespace djr
@@ -31,11 +32,106 @@ namespace
     constexpr int sendDragRange = 150;
     constexpr float minWheelDb = -60.0f;
 
+    /** The fader's dB taper: position (0 bottom, 1 top) against dB, straight
+        lines in dB between the points. 0 dB at three quarters, most of the
+        travel spent near it where a mix is set, the last stretch below -60
+        running straight down to silence. The top is maxLevel, unchanged.
+    */
+    struct TaperPoint
+    {
+        float position;
+        float db;
+    };
+
+    const std::array<TaperPoint, 5>& faderTaper()
+    {
+        static const std::array<TaperPoint, 5> points {{
+            { 0.05f, -60.0f },
+            { 0.25f, -36.0f },
+            { 0.50f, -12.0f },
+            { 0.75f, 0.0f },
+            { 1.00f, juce::Decibels::gainToDecibels(maxLevel) },
+        }};
+        return points;
+    }
+
     juce::String describeSendLevel(float level)
     {
         return level <= 0.0001f ? juce::String("-inf")
                                 : juce::String(juce::Decibels::gainToDecibels(level), 1);
     }
+}
+
+std::vector<float> MixerChannelStrip::meterScaleMarks()
+{
+    const auto floorDb = Theme::meterPositionToDecibels(0.0f);
+    std::vector<float> marks;
+
+    for (auto db = 0.0f; db >= floorDb - 0.001f; db -= meterScaleStepDb)
+        marks.push_back(db);
+
+    return marks;
+}
+
+float MixerChannelStrip::faderPositionToGain(float position) noexcept
+{
+    const auto& taper = faderTaper();
+    const auto p = juce::jlimit(0.0f, 1.0f, position);
+    const auto& bottom = taper.front();
+
+    if (p <= bottom.position)
+        return juce::Decibels::decibelsToGain(bottom.db) * p / bottom.position;
+
+    for (size_t i = 1; i < taper.size(); ++i)
+    {
+        const auto& low = taper[i - 1];
+        const auto& high = taper[i];
+
+        if (p <= high.position)
+        {
+            const auto db = juce::jmap(p, low.position, high.position, low.db, high.db);
+            return juce::jmin(maxLevel, juce::Decibels::decibelsToGain(db));
+        }
+    }
+
+    return maxLevel;
+}
+
+float MixerChannelStrip::gainToFaderPosition(float gain) noexcept
+{
+    const auto& taper = faderTaper();
+
+    if (gain <= 0.0f)
+        return 0.0f;
+
+    const auto& bottom = taper.front();
+    const auto bottomGain = juce::Decibels::decibelsToGain(bottom.db);
+
+    if (gain <= bottomGain)
+        return bottom.position * gain / bottomGain;
+
+    const auto db = juce::Decibels::gainToDecibels(gain);
+
+    for (size_t i = 1; i < taper.size(); ++i)
+    {
+        const auto& low = taper[i - 1];
+        const auto& high = taper[i];
+
+        if (db <= high.db)
+            return juce::jmap(db, low.db, high.db, low.position, high.position);
+    }
+
+    return 1.0f;
+}
+
+std::vector<float> MixerChannelStrip::faderScaleMarks()
+{
+    return { 0.0f, -6.0f, -12.0f, -24.0f, -36.0f, -48.0f, -60.0f };
+}
+
+float MixerChannelStrip::meterScaleY(float db, float height) noexcept
+{
+    return (1.0f - Theme::meterPosition(juce::Decibels::decibelsToGain(db, -1000.0f))) * height;
 }
 
 float MixerChannelStrip::sendFillRatio(float level) noexcept
@@ -109,11 +205,30 @@ void MixerChannelStrip::paint(juce::Graphics& g)
     const auto border = selected ? colour
                                  : (isMaster() ? Theme::outlineStrong() : Theme::outline());
 
-    Theme::drawCard(g, bounds,
-                    isMaster() ? Theme::accent().withAlpha(0.08f)
-                               : (selected ? colour.withAlpha(0.10f) : Theme::panelHeader()),
-                    border,
-                    5.0f);
+    // The channel's colour carries the strip: a wash that is strongest at the
+    // top and fades towards the buttons, and a cap along the top edge, so a
+    // channel is found by colour across a wide mixer before its name is read.
+    const auto tint = isMaster() ? Theme::accent() : colour;
+    const auto card = bounds.toFloat().reduced(0.5f);
+    constexpr auto cornerRadius = 5.0f;
+
+    g.setColour(Theme::panelHeader());
+    g.fillRoundedRectangle(card, cornerRadius);
+    g.setGradientFill(juce::ColourGradient(tint.withAlpha(selected ? 0.34f : 0.20f), 0.0f, card.getY(),
+                                           tint.withAlpha(selected ? 0.12f : 0.05f), 0.0f, card.getBottom(), false));
+    g.fillRoundedRectangle(card, cornerRadius);
+
+    {
+        const juce::Graphics::ScopedSaveState saved(g);
+        juce::Path outline;
+        outline.addRoundedRectangle(card, cornerRadius);
+        g.reduceClipRegion(outline);
+        g.setColour(tint.withAlpha(selected ? 1.0f : 0.85f));
+        g.fillRect(card.withHeight(3.0f));
+    }
+
+    g.setColour(border);
+    g.drawRoundedRectangle(card, cornerRadius, 1.0f);
 
     auto area = bounds.reduced(stripPadding);
 
@@ -154,16 +269,38 @@ void MixerChannelStrip::paint(juce::Graphics& g)
 
     // Fader + meters ---------------------------------------------------------
     const auto faderColumn = getFaderColumn();
+    const auto groove = juce::Rectangle<int>(faderColumn.getX() + 14, faderColumn.getY(), 3, faderColumn.getHeight()).toFloat();
     g.setColour(Theme::meterTrack());
-    g.fillRoundedRectangle(juce::Rectangle<int>(faderColumn.getX() + 14, faderColumn.getY(), 3, faderColumn.getHeight()).toFloat(), 1.5f);
+    g.fillRoundedRectangle(groove, 1.5f);
 
     const auto handle = getFaderHandle();
-    g.setGradientFill(juce::ColourGradient(juce::Colour::fromString("ff3c4759"), 0.0f, static_cast<float>(handle.getY()),
-                                           juce::Colour::fromString("ff242c3d"), 0.0f, static_cast<float>(handle.getBottom()), false));
+
+    // The groove fills in the channel's colour up to the handle, so where each
+    // fader stands reads at a glance across the row.
+    if (getLevel() > 0.0f)
+    {
+        g.setColour(tint.withAlpha(0.75f));
+        g.fillRoundedRectangle(groove.withTop(static_cast<float>(handle.getCentreY())), 1.5f);
+    }
+
+    // Short ticks either side of the groove at the taper marks; 0 dB longer
+    // and brighter, it is the one a mix is set against.
+    for (const auto db : faderScaleMarks())
+    {
+        const auto unity = std::abs(db) < 0.01f;
+        const auto y = std::round(getFaderTravelY(gainToFaderPosition(juce::Decibels::decibelsToGain(db))));
+        const auto length = unity ? 7.0f : 4.0f;
+        g.setColour(Theme::text().withAlpha(unity ? 0.55f : 0.28f));
+        g.fillRect(groove.getX() - 2.0f - length, y, length, 1.0f);
+        g.fillRect(groove.getRight() + 2.0f, y, length, 1.0f);
+    }
+
+    g.setGradientFill(juce::ColourGradient(juce::Colour::fromString("ffd5dce6"), 0.0f, static_cast<float>(handle.getY()),
+                                           juce::Colour::fromString("ff7d8798"), 0.0f, static_cast<float>(handle.getBottom()), false));
     g.fillRoundedRectangle(handle.toFloat(), 2.0f);
-    g.setColour(juce::Colour::fromString("ff4a566d"));
+    g.setColour(juce::Colour::fromString("ff1b2230").withAlpha(0.8f));
     g.drawRoundedRectangle(handle.toFloat().reduced(0.5f), 2.0f, 1.0f);
-    g.setColour(colour);
+    g.setColour(isMaster() ? juce::Colour::fromString("ff1b2230") : colour.darker(0.2f));
     g.fillRect(handle.getX() + 2, handle.getCentreY() - 1, handle.getWidth() - 4, 2);
 
     // A fader the automation is holding says so, otherwise it just looks like a
@@ -181,6 +318,7 @@ void MixerChannelStrip::paint(juce::Graphics& g)
     Theme::drawLevelMeter(g, meters.removeFromLeft(meterWidth).toFloat(), smoothedLeft, true);
     meters.removeFromLeft(2);
     Theme::drawLevelMeter(g, meters.removeFromLeft(meterWidth).toFloat(), smoothedRight, true);
+    paintMeterGrid(g);
 
     // Buttons ----------------------------------------------------------------
     const auto drawButton = [&g] (juce::Rectangle<int> area2, const juce::String& label, bool on, juce::Colour onColour, bool dot)
@@ -1204,9 +1342,7 @@ void MixerChannelStrip::mouseDown(const juce::MouseEvent& event)
     if (getFaderColumn().expanded(4, 6).contains(position))
     {
         draggingFader = true;
-        const auto ratio = 1.0f - static_cast<float>(position.y - getFaderColumn().getY())
-                                      / static_cast<float>(juce::jmax(1, getFaderColumn().getHeight()));
-        setLevel(juce::jlimit(0.0f, 1.0f, ratio) * maxLevel);
+        setLevel(faderPositionToGain(getFaderPositionAt(position.y)));
         repaint();
     }
 }
@@ -1234,10 +1370,7 @@ void MixerChannelStrip::mouseDrag(const juce::MouseEvent& event)
     if (! draggingFader)
         return;
 
-    const auto column = getFaderColumn();
-    const auto ratio = 1.0f - static_cast<float>(event.getPosition().y - column.getY())
-                                  / static_cast<float>(juce::jmax(1, column.getHeight()));
-    setLevel(juce::jlimit(0.0f, 1.0f, ratio) * maxLevel);
+    setLevel(faderPositionToGain(getFaderPositionAt(event.getPosition().y)));
     repaint();
 }
 
@@ -1276,7 +1409,8 @@ void MixerChannelStrip::mouseDoubleClick(const juce::MouseEvent& event)
 
     if (getFaderColumn().expanded(4, 6).contains(event.getPosition()))
     {
-        setLevel(isMaster() ? 0.85f : 0.8f);
+        // Back to unity, where a new channel starts.
+        setLevel(isMaster() ? MasterBus::defaultGain : Track::defaultVolume);
         repaint();
     }
 }
@@ -1395,9 +1529,27 @@ juce::Rectangle<int> MixerChannelStrip::getFaderColumn() const
 juce::Rectangle<int> MixerChannelStrip::getFaderHandle() const
 {
     const auto column = getFaderColumn();
-    const auto ratio = juce::jlimit(0.0f, 1.0f, getLevel() / maxLevel);
-    const auto top = column.getY() + juce::roundToInt((1.0f - ratio) * static_cast<float>(column.getHeight() - faderHandleHeight));
+    const auto centre = getFaderTravelY(gainToFaderPosition(getLevel()));
+    const auto top = juce::roundToInt(centre - static_cast<float>(faderHandleHeight) * 0.5f);
     return { column.getX() + 6, top, 19, faderHandleHeight };
+}
+
+float MixerChannelStrip::getFaderTravelY(float position) const
+{
+    // The handle's centre: it travels the column less its own height, so it
+    // never hangs off either end and the marks line up with its middle line.
+    const auto column = getFaderColumn().toFloat();
+    const auto halfHandle = static_cast<float>(faderHandleHeight) * 0.5f;
+    const auto travel = juce::jmax(1.0f, column.getHeight() - static_cast<float>(faderHandleHeight));
+    return column.getY() + halfHandle + (1.0f - juce::jlimit(0.0f, 1.0f, position)) * travel;
+}
+
+float MixerChannelStrip::getFaderPositionAt(int y) const
+{
+    const auto column = getFaderColumn().toFloat();
+    const auto halfHandle = static_cast<float>(faderHandleHeight) * 0.5f;
+    const auto travel = juce::jmax(1.0f, column.getHeight() - static_cast<float>(faderHandleHeight));
+    return juce::jlimit(0.0f, 1.0f, 1.0f - (static_cast<float>(y) - column.getY() - halfHandle) / travel);
 }
 
 juce::Rectangle<int> MixerChannelStrip::getMeterArea() const
@@ -1407,6 +1559,26 @@ juce::Rectangle<int> MixerChannelStrip::getMeterArea() const
     auto row = area.removeFromTop(getFaderRowHeight());
     row.removeFromLeft(faderColumnWidth + 4);
     return row;
+}
+
+void MixerChannelStrip::paintMeterGrid(juce::Graphics& g) const
+{
+    const auto meters = getMeterArea().toFloat();
+
+    if (meters.isEmpty())
+        return;
+
+    const auto floorDb = Theme::meterPositionToDecibels(0.0f);
+
+    // A line across both bars at every mark, so a level can be read off the
+    // bar without numbers crowding a 70 px strip. Not at the two ends: those
+    // are the edges of the bars already.
+    g.setColour(Theme::accent().withAlpha(0.13f));
+
+    for (const auto db : meterScaleMarks())
+        if (db < 0.0f && db > floorDb + 0.001f)
+            g.fillRect(meters.getX(), std::round(meters.getY() + meterScaleY(db, meters.getHeight())),
+                       meters.getWidth(), 1.0f);
 }
 
 juce::Rectangle<int> MixerChannelStrip::getNameRowBounds() const
