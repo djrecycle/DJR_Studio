@@ -21,7 +21,7 @@ namespace Metrics
     inline constexpr int transportHeight   = 34;
     inline constexpr int statusBarHeight   = 19;
     inline constexpr int panelTitleHeight  = 19;
-    inline constexpr int panelToolbarHeight = 22;
+    inline constexpr int panelToolbarHeight = 26;
     inline constexpr int browserWidth      = 204;
     inline constexpr int gap               = 3;
     inline constexpr float panelRadius     = 5.0f;

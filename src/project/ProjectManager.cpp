@@ -1,5 +1,6 @@
 #include "ProjectManager.h"
 
+#include "audio/Track.h"
 #include "utils/Logger.h"
 
 namespace djr
@@ -33,6 +34,8 @@ void ProjectManager::newProject(const juce::File& folder)
         ProjectTrackState state;
         state.name = name;
         state.type = type;
+        // Where the mixer's own new tracks stand.
+        state.volume = Track::defaultVolume;
         project.tracks.add(state);
     };
 

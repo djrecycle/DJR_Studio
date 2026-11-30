@@ -72,6 +72,10 @@ public:
     juce::Array<ProjectTrackState> tracks;
     /** Where the floating panels were, so a project reopens as you left it. */
     juce::var panelLayout;
+    /** The settings and theme the session was made under, as names and values.
+        Void in files saved before sessions kept their own.
+    */
+    juce::var settings;
     /** Pattern names, index 0..15. Empty entries keep the "PAT n" default. */
     juce::StringArray patternNames;
     /** Manually pinned pattern lengths in beats. Zero means follow the notes. */
@@ -82,10 +86,22 @@ public:
     */
     int scaleRoot = 0;
     int scaleType = 0;
+    /** The master fader. Files saved before it was kept open at 0 dB, where a
+        new session's master starts.
+    */
+    float masterGain = 1.0f;
+    /** The master's insert effects with their state, like a track's pluginStates. */
+    juce::Array<juce::var> masterPlugins;
 
     void reset();
     juce::var toVar() const;
     void fromVar(const juce::var& value);
+
+    /** Identifies what would be saved, so two moments can be compared for
+        unsaved changes. Leaves out what changes without the project being
+        edited: where the panels are, the settings, and the device's sample rate.
+    */
+    juce::int64 getContentHash() const;
 };
 
 } // namespace djr

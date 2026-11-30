@@ -260,6 +260,12 @@ public:
                               const TrackPlaybackContext& context,
                               juce::AudioBuffer<float>* preFaderOut = nullptr);
 
+    /** Runs the insert chain, and nothing else, over `buffer`: what
+        processAudio does between the instrument and the EQ, and all the
+        master needs from the track that holds its inserts. Audio thread.
+    */
+    void processInserts(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi);
+
 protected:
     virtual void renderAudio(juce::AudioBuffer<float>& buffer,
                              juce::MidiBuffer& midi,

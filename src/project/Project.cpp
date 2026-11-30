@@ -17,10 +17,13 @@ void Project::reset()
     // Cleared with the rest: left over, the previous session's arrangement
     // would be applied to the next project opened, as if it were that one's.
     panelLayout = juce::var();
+    settings = juce::var();
     patternNames.clear();
     patternLengths.clear();
     scaleRoot = 0;
     scaleType = 0;
+    masterGain = 1.0f;
+    masterPlugins.clear();
 }
 
 juce::var Project::toVar() const
@@ -83,11 +86,28 @@ juce::var Project::toVar() const
 
     root->setProperty("tracks", trackArray);
     root->setProperty("panelLayout", panelLayout);
+    root->setProperty("settings", settings);
     root->setProperty("patternNames", patternNameArray);
     root->setProperty("patternLengths", patternLengthArray);
     root->setProperty("scaleRoot", scaleRoot);
     root->setProperty("scaleType", scaleType);
+    root->setProperty("masterGain", masterGain);
+    root->setProperty("masterPlugins", masterPlugins);
     return root;
+}
+
+juce::int64 Project::getContentHash() const
+{
+    const auto content = toVar();
+
+    if (auto* root = content.getDynamicObject())
+    {
+        root->removeProperty("panelLayout");
+        root->removeProperty("settings");
+        root->removeProperty("sampleRate");
+    }
+
+    return juce::JSON::toString(content, true).hashCode64();
 }
 
 void Project::fromVar(const juce::var& value)
@@ -125,9 +145,15 @@ void Project::fromVar(const juce::var& value)
     // Written since panels became floating, but never read back - so opening a
     // project applied whatever the current session last captured instead.
     panelLayout = root->getProperty("panelLayout");
+    settings = root->getProperty("settings");
 
     scaleRoot = static_cast<int>(getOr(*root, "scaleRoot", 0));
     scaleType = static_cast<int>(getOr(*root, "scaleType", 0));
+    masterGain = static_cast<float>(static_cast<double>(getOr(*root, "masterGain", 1.0)));
+
+    if (auto* masterPluginArray = root->getProperty("masterPlugins").getArray())
+        for (const auto& plugin : *masterPluginArray)
+            masterPlugins.add(plugin);
 
     if (auto* trackArray = root->getProperty("tracks").getArray())
     {

@@ -19,6 +19,7 @@ public:
     void paint(juce::Graphics& g) override;
     void mouseDown(const juce::MouseEvent& event) override;
 
+    /** A track index, or Mixer::masterTrackIndex for the master's chain. */
     void setSelectedTrack(int trackIndex);
     int getSelectedTrack() const noexcept;
     void setLoadSelectedPluginCallback(std::function<void(int)> callback);
@@ -26,8 +27,12 @@ public:
     /** Opens a specific insert (index >= 0) or the instrument (index < 0). */
     void setOpenSlotCallback(std::function<void(int, int)> callback);
     void refresh();
+    /** How tall it has to be for the whole chain to show. */
+    int getPreferredHeight() const;
 
 private:
+    /** The master has no instrument slot: nothing feeds it notes. */
+    bool isShowingMaster() const noexcept;
     juce::Rectangle<int> getInstrumentRowBounds() const;
     juce::Rectangle<int> getRowBounds(int index) const;
     int getNumRows() const;

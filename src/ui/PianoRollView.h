@@ -262,8 +262,8 @@ private:
     ZoomScrollBar horizontalBar { ZoomScrollBar::Orientation::horizontal };
     ZoomScrollBar verticalBar { ZoomScrollBar::Orientation::vertical };
 
-    int keyHeight = 12;
-    int keyboardWidth = 44;
+    int keyHeight = 14;
+    int keyboardWidth = 52;
     const juce::MidiKeyboardState* heldKeysState = nullptr;
     /** The held keys as of the last key-column repaint that was asked for.
         Not updated in paint(): a paint clipped to some other part of the roll

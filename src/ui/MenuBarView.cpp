@@ -157,11 +157,12 @@ void MenuBarView::showMenuFor(int menuIndex, juce::Button& source)
     switch (menuIndex)
     {
         case 0: // File
-            menu.addItem(1, "New Project", true, false);
-            menu.addItem(2, "Open Project...", true, false);
+            menu.addItem(1, "New Session...", true, false);
+            menu.addItem(2, "Open Session...", true, false);
             menu.addSeparator();
             menu.addItem(3, "Save", true, false);
             menu.addItem(4, "Save As...", true, false);
+            menu.addItem(9, "Auto-Save", true, viewState.autoSaveOn);
             menu.addSeparator();
             menu.addItem(5, "Project Manager...", true, false);
             menu.addSeparator();
@@ -233,6 +234,7 @@ void MenuBarView::showMenuFor(int menuIndex, juce::Button& source)
                 case 2:  invoke(AppCommand::openProject); break;
                 case 3:  invoke(AppCommand::saveProject); break;
                 case 4:  invoke(AppCommand::saveProjectAs); break;
+                case 9:  invoke(AppCommand::toggleAutoSave); break;
                 case 5:  invoke(AppCommand::showProjectManager); break;
                 case 6:  invoke(AppCommand::quit); break;
                 case 7:  invoke(AppCommand::exportAudio); break;

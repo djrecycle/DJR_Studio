@@ -1,6 +1,11 @@
 // Offline checks for the audio graph. No audio device is involved: the mixer is
 // driven by hand so the assertions are deterministic.
 
+#include "app/AutoSave.h"
+#include "project/Sessions.h"
+#include "utils/FileUtils.h"
+#include "app/Settings.h"
+#include "app/UserPreferences.h"
 #include "audio/AlignmentDelay.h"
 #include "audio/ExternalAppBridge.h"
 #include "audio/TimeStretch.h"
@@ -36,12 +41,16 @@
 #include "plugins/PluginWindow.h"
 #include "app/UiScale.h"
 #include "ui/PanelHost.h"
+#include "ui/TrackNameEditor.h"
+#include "ui/PanelLayoutMigration.h"
 #include "ui/DJRLookAndFeel.h"
 #include "audio/BlockSplitter.h"
 #include "ui/MixerChannelStrip.h"
 #include "audio/ChannelEq.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <string>
 #include <iostream>
 
 namespace
@@ -6163,6 +6172,36 @@ int main()
               "layout: an older project's layout is fitted too, from its panels' extent");
     }
 
+    // The insert chain used to be a panel of its own under the plugins; it is
+    // a column of the mixer now, and must not leave a hole behind.
+    {
+        const auto heightOf = [] (const juce::var& layout)
+        {
+            return static_cast<int>(djr::PanelLayoutMigration::findEntry(layout, "plugins")->getProperty("height"));
+        };
+        const auto migrate = [] (const juce::String& inserts, const juce::String& plugins)
+        {
+            const auto layout = juce::JSON::parse("[{\"id\":\"plugins\"," + plugins + "},{\"id\":\"inserts\"," + inserts + "}]");
+            auto migrated = djr::PanelLayoutMigration::giveRoomTo(layout, "inserts", "plugins");
+            return std::make_pair(layout, migrated);
+        };
+
+        const juce::String plugins(R"("x":865,"y":0,"width":288,"height":205,"open":true)");
+        const auto stacked = migrate(R"("x":865,"y":208,"width":288,"height":134,"open":true)", plugins);
+        check(heightOf(stacked.second) == 342, "layout: the plugins take the room the insert chain had under them");
+        check(heightOf(stacked.first) == 205, "layout: the project's own layout is left as it was read");
+
+        check(heightOf(migrate(R"("x":500,"y":400,"width":288,"height":134,"open":true)", plugins).second) == 205,
+              "layout: an insert chain floating elsewhere leaves no hole to fill");
+        check(heightOf(migrate(R"("x":865,"y":208,"width":288,"height":134,"open":false)", plugins).second) == 205,
+              "layout: nor does one that was closed");
+        check(heightOf(migrate(R"("x":865,"y":208,"width":288,"height":134,"open":true,"inMixer":true)", plugins).second) == 205,
+              "layout: nor one saved as the mixer's column");
+
+        const auto empty = djr::PanelLayoutMigration::giveRoomTo(juce::var(), "inserts", "plugins");
+        check(empty.isVoid(), "layout: a project with no layout stays without one");
+    }
+
     // --- A panel buried under another skips its animation repaints ----------
     // The mixer's meters, the playlist's playhead and the master readout ask
     // "is anything above me covering me completely?" before repainting. Under
@@ -6398,6 +6437,467 @@ int main()
         check(near(freshMaster.getGain(), 1.0f, 1.0e-6f), "fader default: a new master bus sits at 0 dB");
         check(near(Strip::gainToFaderPosition(djr::Track::defaultVolume), 0.75f, 1.0e-4f),
               "fader default: a new channel's fader sits on the 0 dB line");
+    }
+
+    // --- Master channel in the project file ------------------------------------
+    // The master fader was never written, so it came back at 0 dB after a
+    // reopen and leaked from one project into the next within a session.
+    {
+        const auto near = [] (float x, float y, float tolerance) { return std::abs(x - y) < tolerance; };
+
+        djr::Project saved;
+        saved.masterGain = 0.42f;
+
+        djr::Project reopened;
+        reopened.fromVar(juce::JSON::parse(juce::JSON::toString(saved.toVar())));
+        check(near(reopened.masterGain, 0.42f, 1.0e-5f), "master: the fader survives save and reopen");
+
+        // An older file says nothing about the master: unity, and not whatever
+        // the project open before it had.
+        auto legacy = saved.toVar();
+        legacy.getDynamicObject()->removeProperty("masterGain");
+        reopened.fromVar(legacy);
+        check(near(reopened.masterGain, 1.0f, 1.0e-6f), "master: a file without the fader opens at 0 dB");
+
+        saved.reset();
+        check(near(saved.masterGain, 1.0f, 1.0e-6f), "master: a new project starts at 0 dB");
+    }
+
+    // --- Master insert effects --------------------------------------------------
+    {
+        djr::Project saved;
+        auto* plugin = new juce::DynamicObject();
+        plugin->setProperty("name", "Limiter");
+        saved.masterPlugins.add(juce::var(plugin));
+
+        djr::Project reopened;
+        reopened.fromVar(juce::JSON::parse(juce::JSON::toString(saved.toVar())));
+        check(reopened.masterPlugins.size() == 1
+                  && reopened.masterPlugins[0].getProperty("name", {}).toString() == "Limiter",
+              "master fx: the inserts survive save and reopen");
+
+        reopened.fromVar(djr::Project().toVar());
+        check(reopened.masterPlugins.isEmpty(), "master fx: the next project does not inherit them");
+
+        djr::Mixer mixer;
+        mixer.prepare(sampleRate, blockSize);
+        auto& master = mixer.getMasterTrack();
+
+        check(mixer.indexOf(&master) == -1 && mixer.getNumTracks() == 6,
+              "master fx: the master's insert track is in no track list");
+        check(mixer.getTrackOrMaster(djr::Mixer::masterTrackIndex) == &master
+                  && mixer.getTrackOrMaster(1) == mixer.getTrack(1)
+                  && mixer.getTrackOrMaster(-1) == nullptr
+                  && mixer.getTrack(djr::Mixer::masterTrackIndex) == nullptr,
+              "master fx: only the master index reaches it");
+
+        // A fresh mixer for every render: the preview voices keep ringing from
+        // one to the next otherwise, and two renders of the same mix differ.
+        const auto render = [&] (int channels, const std::function<void(djr::Mixer&)>& setUp)
+        {
+            djr::Mixer session;
+
+            if (auto* bass = dynamic_cast<djr::MidiTrack*>(session.getTrack(1)))
+                bass->setClipNotes(makeFourBarChord());
+
+            session.prepare(sampleRate, blockSize, channels);
+            setUp(session);
+            session.getMasterBus().resetGainRamp();
+
+            juce::AudioBuffer<float> all(channels, blockSize * 8), block(channels, blockSize);
+
+            for (int i = 0; i < 8; ++i)
+            {
+                djr::TrackPlaybackContext context;
+                context.sampleRate = sampleRate;
+                context.tempoBpm = tempoBpm;
+                context.startBeat = i * (blockSize / sampleRate) * (tempoBpm / 60.0);
+                context.endBeat = (i + 1) * (blockSize / sampleRate) * (tempoBpm / 60.0);
+                context.isPlaying = true;
+                session.process(block, context);
+
+                for (int channel = 0; channel < channels; ++channel)
+                    all.copyFrom(channel, i * blockSize, block, channel, 0, blockSize);
+            }
+
+            return std::make_pair(std::move(all), session.getMasterBus().getPeakLevel());
+        };
+
+        const auto isScaled = [] (const juce::AudioBuffer<float>& a, const juce::AudioBuffer<float>& b, float scale)
+        {
+            for (int channel = 0; channel < 2; ++channel)
+                for (int i = 0; i < a.getNumSamples(); ++i)
+                    if (std::abs(a.getSample(channel, i) * scale - b.getSample(channel, i)) > 1.0e-5f)
+                        return false;
+
+            return true;
+        };
+
+        const auto addDoubler = [] (djr::Mixer& m) { m.getMasterTrack().addPlugin(std::make_unique<FakeDoublingPluginInstance>()); };
+
+        const auto dry = render(2, [] (djr::Mixer&) {}).first;
+        check(! isSilent(dry.getMagnitude(0, dry.getNumSamples())), "master fx: the dry mix is not silent");
+        check(isScaled(dry, render(2, [] (djr::Mixer&) {}).first, 1.0f), "master fx: two dry renders are the same");
+        check(isScaled(dry, render(2, addDoubler).first, 2.0f), "master fx: an insert is heard on the whole mix");
+
+        // Half the gain after twice the level: back to the dry mix, and the
+        // meter is on the far side of both.
+        const auto faded = render(2, [&] (djr::Mixer& m) { addDoubler(m); m.getMasterBus().setGain(0.5f); });
+        check(isScaled(dry, faded.first, 1.0f), "master fx: the fader still applies with an insert loaded");
+        check(std::abs(faded.second - faded.first.getMagnitude(7 * blockSize, blockSize)) < 1.0e-5f,
+              "master fx: the meter reads what leaves, inserts included");
+
+        // A stereo insert on a device with more outputs works on the main pair;
+        // folding four outputs into two would change the level.
+        const auto dryWide = render(4, [] (djr::Mixer&) {}).first;
+        check(isScaled(dryWide, render(4, addDoubler).first, 2.0f),
+              "master fx: the main pair is processed the same on a wider device");
+
+        check(isScaled(dry, render(2, [&] (djr::Mixer& m)
+                                   {
+                                       addDoubler(m);
+                                       m.getMasterTrack().setPluginBypassed(0, true);
+                                   }).first, 1.0f),
+              "master fx: a bypassed insert leaves the mix alone");
+        check(isScaled(dry, render(2, [&] (djr::Mixer& m) { addDoubler(m); m.getMasterTrack().clearPlugins(); }).first, 1.0f),
+              "master fx: removing the insert gives the dry mix back");
+        check(isScaled(dry, render(2, [&] (djr::Mixer& m) { addDoubler(m); m.setIsolatedTrack(1); }).first, 1.0f),
+              "master fx: a stem is rendered without the master's inserts");
+
+        addDoubler(mixer);
+        mixer.refreshLatencyCompensation();
+        const auto before = mixer.getReportedLatencySamples();
+        master.getPlugin(0)->setLatencySamples(256);
+        mixer.refreshLatencyCompensation();
+        check(mixer.getReportedLatencySamples() == before + 256,
+              "master fx: an insert's latency is part of what the mix reports");
+        check(mixer.getLatencyCompensationSamples(1) == 0,
+              "master fx: and holds back no track, as it delays them all alike");
+    }
+
+    // --- Auto-save and unsaved changes ------------------------------------------
+    {
+        using namespace djr::AutoSave;
+
+        Situation ready;
+        ready.hasFile = true;
+        ready.settled = true;
+        check(decide(ready) == Verdict::save, "auto-save: a saved project that is fully loaded is saved");
+
+        const auto with = [&ready] (const std::function<void(Situation&)>& change)
+        {
+            auto situation = ready;
+            change(situation);
+            return decide(situation);
+        };
+
+        check(decide(Situation {}) == Verdict::wait, "auto-save: a project never saved has nowhere to go yet");
+        check(with([] (Situation& s) { s.hasFile = false; s.fileExists = false; }) == Verdict::wait,
+              "auto-save: and that is not reported as a missing file");
+        check(with([] (Situation& s) { s.enabled = false; }) == Verdict::wait, "auto-save: off means off");
+        check(with([] (Situation& s) { s.settled = false; }) == Verdict::wait,
+              "auto-save: a project still loading never overwrites its own file");
+        check(with([] (Situation& s) { s.busy = true; }) == Verdict::wait, "auto-save: not while recording or in a dialog");
+        check(with([] (Situation& s) { s.fileExists = false; }) == Verdict::fileMissing,
+              "auto-save: a deleted file is not quietly made again");
+        check(with([] (Situation& s) { s.fileChangedOnDisk = true; }) == Verdict::fileChangedOnDisk,
+              "auto-save: a file somebody else wrote is not overwritten");
+        check(with([] (Situation& s) { s.pluginsMissing = true; }) == Verdict::pluginsMissing,
+              "auto-save: plugins that failed to load are not saved out of the project");
+
+        djr::Project project;
+        djr::ProjectTrackState track;
+        track.volume = 1.0f;
+        project.tracks.add(track);
+        const auto hash = project.getContentHash();
+
+        check(djr::Project(project).getContentHash() == hash, "unsaved changes: the same project compares equal");
+
+        const auto changes = [&project, hash] (const std::function<void(djr::Project&)>& edit)
+        {
+            auto edited = project;
+            edit(edited);
+            return edited.getContentHash() != hash;
+        };
+
+        check(changes([] (djr::Project& p) { p.tracks.getReference(0).volume = 0.9f; }),
+              "unsaved changes: a moved fader counts");
+        check(changes([] (djr::Project& p) { p.masterGain = 0.9f; }), "unsaved changes: so does the master's");
+        check(changes([] (djr::Project& p) { p.masterPlugins.add("x"); }), "unsaved changes: and an insert on it");
+        check(changes([] (djr::Project& p) { p.tempo = 121.0; }), "unsaved changes: and the tempo");
+        check(! changes([] (djr::Project& p) { p.panelLayout = "moved"; }),
+              "unsaved changes: moving a panel is not an edit");
+        check(! changes([] (djr::Project& p) { p.sampleRate = 48000.0; }),
+              "unsaved changes: nor is another audio device");
+
+        project.panelLayout = "layout";
+        project.getContentHash();
+        check(project.toVar().hasProperty("panelLayout") && project.toVar().hasProperty("sampleRate"),
+              "unsaved changes: comparing leaves the project itself alone");
+    }
+
+    // --- Preferences that are kept ----------------------------------------------
+    {
+        djr::UserPreferences chosen;
+        chosen.theme = djr::ThemeVariant::iceGrey;
+        chosen.tooltips = false;
+        chosen.autoScroll = false;
+        chosen.autoOpenEditor = false;
+        chosen.scaleChoice = 75;
+        chosen.indonesian = true;
+        chosen.typingKeyboard = false;
+        chosen.simpleKeymap = true;
+        chosen.typingOctave = 6;
+
+        check(djr::UserPreferences::fromValues(chosen.toValues()) == chosen, "preferences: every choice survives a restart");
+        check(djr::UserPreferences::fromValues({}) == djr::UserPreferences(), "preferences: a first run gets the defaults");
+
+        for (const auto theme : { djr::ThemeVariant::neonDark, djr::ThemeVariant::amberStudio, djr::ThemeVariant::iceGrey })
+        {
+            djr::UserPreferences themed;
+            themed.theme = theme;
+            check(djr::UserPreferences::fromValues(themed.toValues()).theme == theme,
+                  "preferences: theme " + djr::Theme::getVariantName(theme) + " is kept");
+        }
+
+        // Each field on its own has to count as a change, or Save would stay
+        // dark for it.
+        const auto differs = [] (const std::function<void(djr::UserPreferences&)>& edit)
+        {
+            djr::UserPreferences edited;
+            edit(edited);
+            return edited != djr::UserPreferences();
+        };
+        check(differs([] (djr::UserPreferences& p) { p.theme = djr::ThemeVariant::amberStudio; })
+                  && differs([] (djr::UserPreferences& p) { p.tooltips = false; })
+                  && differs([] (djr::UserPreferences& p) { p.autoScroll = false; })
+                  && differs([] (djr::UserPreferences& p) { p.autoOpenEditor = false; })
+                  && differs([] (djr::UserPreferences& p) { p.scaleChoice = 75; })
+                  && differs([] (djr::UserPreferences& p) { p.indonesian = true; })
+                  && differs([] (djr::UserPreferences& p) { p.typingKeyboard = false; })
+                  && differs([] (djr::UserPreferences& p) { p.simpleKeymap = true; })
+                  && differs([] (djr::UserPreferences& p) { p.typingOctave = 5; }),
+              "preferences: every one of them counts as a change to save");
+
+        juce::StringPairArray damaged;
+        damaged.set("theme", "plaid");
+        damaged.set("tooltips", "maybe");
+        damaged.set("uiScale", "9000");
+        damaged.set("typingOctave", "high");
+        check(djr::UserPreferences::fromValues(damaged) == djr::UserPreferences(),
+              "preferences: values that make no sense read as the defaults");
+        damaged.set("typingOctave", "40");
+        check(djr::UserPreferences::fromValues(damaged).typingOctave == 8, "preferences: an octave out of range is brought into it");
+
+        // Through a real file and back, the way a restart does it - in a home of
+        // its own, and only once it is certain that is where it would go: these
+        // are somebody's actual settings otherwise.
+        {
+            const auto home = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                  .getChildFile("djr_engine_test_preferences");
+            home.deleteRecursively();
+            home.createDirectory();
+
+            const char* realHome = std::getenv("HOME");
+            const std::string homeBefore = realHome != nullptr ? realHome : "";
+            setenv("HOME", home.getFullPathName().toRawUTF8(), 1);
+
+            if (juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).isAChildOf(home))
+            {
+                check(djr::UserPreferences::load() == djr::UserPreferences(), "preferences: no file yet reads as the defaults");
+                djr::Settings::set("exportFormat", "flac");
+                chosen.save();
+                check(djr::UserPreferences::load() == chosen, "preferences: what was saved to the file is what is read back");
+                check(djr::Settings::get("exportFormat") == "flac", "preferences: saving them leaves the other settings alone");
+            }
+            else
+            {
+                check(false, "preferences: the test could not get a home of its own");
+            }
+
+            setenv("HOME", homeBefore.c_str(), 1);
+            home.deleteRecursively();
+        }
+
+        // The two that were kept already have to go on meaning the same thing.
+        juce::StringPairArray existing;
+        existing.set("uiScale", "auto");
+        existing.set("language", "id");
+        const auto fromExisting = djr::UserPreferences::fromValues(existing);
+        check(fromExisting.indonesian && fromExisting.scaleChoice == djr::UiScale::autoChoice,
+              "preferences: a settings file from before reads the same");
+    }
+
+    // --- Sessions on disk --------------------------------------------------------
+    {
+        namespace Sessions = djr::Sessions;
+
+        const auto root = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                              .getChildFile("djr_engine_test_sessions");
+        root.deleteRecursively();
+        root.createDirectory();
+
+        check(Sessions::cleanName("  My Song  ") == "My Song", "sessions: a name loses the space around it");
+        check(Sessions::cleanName("Song.djrs") == "Song", "sessions: and an extension typed along with it");
+        check(Sessions::cleanName("../../etc").containsNonWhitespaceChars()
+                  && ! Sessions::cleanName("../../etc").containsAnyOf("/\\")
+                  && ! Sessions::cleanName("../../etc").startsWith("."),
+              "sessions: a name never leads out of the folder it was meant for");
+        check(Sessions::cleanName("..").isEmpty() && Sessions::cleanName("/").isEmpty() && Sessions::cleanName(" ").isEmpty(),
+              "sessions: what leaves nothing to call a folder is no name");
+        check(Sessions::cleanName(juce::String::repeatedString("x", 5000)).length() <= 200,
+              "sessions: a name fits in a file name");
+
+        const auto file = Sessions::fileFor(root, "Song");
+        check(file == root.getChildFile("Song").getChildFile("Song.djrs"), "sessions: each has a folder of its own");
+        check(Sessions::findProblem(root, "Song").isEmpty(), "sessions: a free name is fine");
+        check(Sessions::findProblem(root, "").isNotEmpty(), "sessions: no name is not");
+        check(Sessions::findProblem(root.getChildFile("not/made/yet"), "Song").isEmpty(),
+              "sessions: nor does the location have to exist yet");
+        check(! root.getChildFile("not").exists(), "sessions: and asking does not make it");
+
+        check(Sessions::createFolders(file).wasOk() && file.getSiblingFile("Recordings").isDirectory()
+                  && file.getSiblingFile("Samples").isDirectory() && file.getSiblingFile("Renders").isDirectory(),
+              "sessions: the folder comes with a place for each kind of file");
+        check(Sessions::findProblem(root, "Song").isNotEmpty(), "sessions: a folder that is there is never moved into");
+
+        check(Sessions::suggestName(root) == "New Session", "sessions: the first name to offer");
+        root.getChildFile("New Session").createDirectory();
+        check(Sessions::suggestName(root) == "New Session 2", "sessions: and the next once that is taken");
+
+        check(Sessions::getMediaFolder(file, "Recordings") == file.getSiblingFile("Recordings"),
+              "sessions: takes go into the session");
+        check(Sessions::getMediaFolder(root.getChildFile("loose.djrs"), "Recordings")
+                  == djr::FileUtils::getDefaultProjectRoot().getChildFile("Recordings"),
+              "sessions: a project from before keeps the shared folder");
+        check(! Sessions::hasOwnFolder({}), "sessions: nothing open has no folder");
+
+        // The file, with settings of its own, through the disk and back.
+        djr::UserPreferences look;
+        look.theme = djr::ThemeVariant::amberStudio;
+        look.typingOctave = 6;
+        auto values = look.toValues();
+        values.set("countInBars", "2");
+
+        djr::Project project;
+        djr::ProjectTrackState track;
+        track.name = "Lead";
+        project.tracks.add(track);
+        project.tempo = 97.5;
+        const auto hash = project.getContentHash();
+        project.settings = Sessions::settingsToVar(values);
+        check(project.getContentHash() == hash, "sessions: a setting is not an unsaved edit");
+        file.replaceWithText(juce::JSON::toString(project.toVar(), true));
+
+        check(Sessions::readSettings(file) == values, "sessions: the settings come back from the file");
+        check(djr::UserPreferences::fromValues(Sessions::readSettings(file)) == look, "sessions: theme and all");
+
+        djr::Project reopened;
+        reopened.fromVar(juce::JSON::parse(file));
+        check(Sessions::settingsFromVar(reopened.settings) == values, "sessions: and with the project they belong to");
+        reopened.reset();
+        check(reopened.settings.isVoid(), "sessions: one session's settings never reach the next");
+
+        const auto summary = Sessions::readSummary(file);
+        check(summary.readable && summary.name == "Song" && summary.numTracks == 1 && std::abs(summary.tempo - 97.5) < 1e-9,
+              "sessions: the list can say what is in one");
+        root.getChildFile("broken.djrs").replaceWithText("{ not json");
+        check(! Sessions::readSummary(root.getChildFile("broken.djrs")).readable, "sessions: a damaged file is known for one");
+        root.getChildFile("other.djrs").replaceWithText("{}");
+        check(! Sessions::readSummary(root.getChildFile("other.djrs")).readable, "sessions: so is a file of something else");
+
+        // Keeping the settings keeps nothing but the settings.
+        look.theme = djr::ThemeVariant::iceGrey;
+        const auto before = juce::JSON::parse(file);
+        check(Sessions::updateSettings(file, Sessions::settingsToVar(look.toValues()), "layout").wasOk(),
+              "sessions: settings can be kept by themselves");
+        check(djr::UserPreferences::fromValues(Sessions::readSettings(file)) == look, "sessions: the new ones are in the file");
+        djr::Project patched;
+        patched.fromVar(juce::JSON::parse(file));
+        check(patched.getContentHash() == hash && patched.panelLayout == juce::var("layout"),
+              "sessions: and the music in it is as it was");
+
+        file.setLastModificationTime(juce::Time(2020, 0, 1, 0, 0));
+        const auto stamp = file.getLastModificationTime();
+        Sessions::updateSettings(file, Sessions::settingsToVar(look.toValues()), "layout");
+        check(file.getLastModificationTime() == stamp, "sessions: a file that says the same already is left alone");
+
+        const auto broken = root.getChildFile("broken.djrs");
+        check(Sessions::updateSettings(broken, Sessions::settingsToVar(values), {}).failed()
+                  && broken.loadFileAsString() == "{ not json",
+              "sessions: a file that cannot be read is not written over");
+
+        // The list.
+        juce::StringArray recent { "/a", "/b", "/c" };
+        check(Sessions::withRecent(recent, "/c") == juce::StringArray({ "/c", "/a", "/b" }),
+              "sessions: opening one again moves it up instead of listing it twice");
+        for (int i = 0; i < 100; ++i)
+            recent = Sessions::withRecent(recent, "/s" + juce::String(i));
+        check(recent.size() <= 20 && recent[0] == "/s99", "sessions: the list does not grow for ever");
+
+        const auto found = Sessions::findSessions({ file.getFullPathName(), root.getChildFile("gone.djrs").getFullPathName(),
+                                                    "not/absolute.djrs" }, root);
+        check(found.size() == 3 && found.front().file == file,
+              "sessions: the recent ones first, then the rest of the folder, none twice and none that is gone");
+
+        root.deleteRecursively();
+    }
+
+    // --- Renaming a track in place ----------------------------------------------
+    {
+        djr::TrackNameEditor editor;
+        juce::StringArray names;
+        const auto begin = [&] (const juce::String& name)
+        {
+            names.clear();
+            editor.begin(name, [&names] (const juce::String& newName) { names.add(newName); });
+        };
+        const auto type = [&editor] (const juce::String& text)
+        {
+            editor.getTextEditor().setText(text, juce::dontSendNotification);
+        };
+
+        check(! editor.isEditing() && ! editor.isVisible(), "rename: idle until asked");
+
+        begin("Drums");
+        check(editor.isEditing() && editor.isVisible() && editor.getTextEditor().getText() == "Drums",
+              "rename: starts from the track's name");
+        type("Kick");
+        editor.finish(true);
+        check(names == juce::StringArray { "Kick" } && ! editor.isVisible(), "rename: the tick keeps the new name");
+
+        editor.finish(true);
+        check(names.size() == 1, "rename: an edit that is over reports nothing more");
+
+        begin("Drums");
+        type("Kick");
+        editor.finish(false);
+        check(names.isEmpty() && ! editor.isVisible(), "rename: the cross throws it away");
+
+        begin("Drums");
+        type("   ");
+        editor.finish(true);
+        check(names.isEmpty(), "rename: a track is never left without a name");
+
+        begin("Drums");
+        type("  Drums ");
+        editor.finish(true);
+        check(names.isEmpty(), "rename: the same name is no change, so no undo step");
+
+        begin("Drums");
+        type("  Kick ");
+        editor.finish(true);
+        check(names == juce::StringArray { "Kick" }, "rename: stray spaces are trimmed");
+
+        begin("Drums");
+        type("Kick");
+        juce::StringArray second;
+        editor.begin("Bass", [&second] (const juce::String& newName) { second.add(newName); });
+        check(names == juce::StringArray { "Kick" } && editor.getTextEditor().getText() == "Bass",
+              "rename: starting on another track keeps the first one's name");
+        type("Sub");
+        editor.finish(true);
+        check(second == juce::StringArray { "Sub" } && names.size() == 1, "rename: and the second goes to its own track");
     }
 
     // --- Insert slots on the mixer strip -------------------------------------

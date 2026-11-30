@@ -9,14 +9,20 @@
 namespace djr
 {
 
-MainWindow::MainWindow(juce::String name)
+MainWindow::MainWindow(juce::String name, const UserPreferences& preferences, const Sessions::Choice& session)
     : DocumentWindow(std::move(name),
                      Theme::windowBackground(),
-                     DocumentWindow::allButtons)
+                     DocumentWindow::allButtons,
+                     // Not on the desktop yet. Put there now, switching to the
+                     // native title bar would raise it, and a black 128 px box
+                     // would sit in the screen's corner until the content below
+                     // is built and the window gets its real size.
+                     false)
 {
     setUsingNativeTitleBar(true);
     setResizable(true, true);
-    setContentOwned(new MainComponent(), true);
+    auto* content = new MainComponent(preferences);
+    setContentOwned(content, true);
     setResizeLimits(UiScale::minimumWindowWidth, UiScale::minimumWindowHeight, 10000, 10000);
 
     auto userArea = juce::Rectangle<int>(1600, 1000);
@@ -31,6 +37,7 @@ MainWindow::MainWindow(juce::String name)
     const auto width = juce::jmin(1600, juce::roundToInt(userArea.getWidth() * 0.9));
     const auto height = juce::jmin(1000, juce::roundToInt(userArea.getHeight() * 0.9));
     centreWithSize(width, height);
+    addToDesktop();
     setVisible(true);
 
     // On a screen no bigger than that default, start maximised instead -
@@ -46,6 +53,8 @@ MainWindow::MainWindow(juce::String name)
     // visible, hence this coming after setVisible() rather than before it.
     if (auto* peer = getPeer())
         peer->setIcon(juce::ImageCache::getFromMemory(BinaryData::djr_studio_png, BinaryData::djr_studio_pngSize));
+
+    content->startSession(session);
 }
 
 MainWindow::~MainWindow() = default;
@@ -53,6 +62,14 @@ MainWindow::~MainWindow() = default;
 void MainWindow::closeButtonPressed()
 {
     juce::JUCEApplication::getInstance()->systemRequestedQuit();
+}
+
+void MainWindow::requestClose(std::function<void()> onClose)
+{
+    if (auto* content = dynamic_cast<MainComponent*>(getContentComponent()))
+        content->requestClose(std::move(onClose));
+    else if (onClose)
+        onClose();
 }
 
 } // namespace djr

@@ -60,6 +60,10 @@ public:
     void setPluginList(const juce::Array<juce::PluginDescription>& plugins);
     void setScanProgress(bool scanning, int scanned, int total, const juce::String& currentItem);
     void refreshContent();
+    /** The open session's own folder, whose samples and recordings are listed
+        ahead of the shared ones; none for a project that has no folder.
+    */
+    void setSessionFolder(const juce::File& folder);
     juce::String getSelectedSection() const;
 
 private:
@@ -107,6 +111,8 @@ private:
     void selectSection(int index);
     void rebuildRows();
     void appendFolder(const juce::File& folder, const juce::String& wildcard);
+    /** The session's folder of that kind, then the shared one. */
+    void appendMedia(const juce::String& kind, const juce::String& wildcard);
     void refreshControls();
     static juce::String describeFile(const juce::File& file);
 
@@ -119,6 +125,7 @@ private:
     juce::ListBox rowsList;
     RowsModel rowsModel { *this };
 
+    juce::File sessionFolder;
     std::vector<Row> rows;
     juce::StringArray pluginNames;
     juce::StringArray pluginMetas;

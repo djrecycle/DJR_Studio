@@ -17,6 +17,11 @@ class Mixer
 {
 public:
     static constexpr int maxTracks = 64;
+    /** Stands for the master wherever an index says which track's inserts are
+        meant: one past every slot a real track can have, and not -1, which
+        already means "no track" everywhere else.
+    */
+    static constexpr int masterTrackIndex = maxTracks;
 
     Mixer();
 
@@ -115,6 +120,17 @@ public:
     */
     std::vector<int> getProcessOrder() const;
 
+    /** The track that holds the master's insert effects. It is in no track
+        list, plays no clips and has no fader of its own - MasterBus keeps that -
+        it is a Track so the inserts get the same locking, windows and saving
+        every other track's have. The inserts run on the finished sum, before
+        the master fader.
+    */
+    Track& getMasterTrack() noexcept;
+    /** getTrack, but masterTrackIndex answers with the master's. */
+    Track* getTrackOrMaster(int index) noexcept;
+    const Track* getTrackOrMaster(int index) const noexcept;
+
     MasterBus& getMasterBus() noexcept;
     const MasterBus& getMasterBus() const noexcept;
 
@@ -125,6 +141,11 @@ public:
         This is what stem export renders each stem with: the mixer itself does
         the routing, so a stem carries its fader, pan, inserts and bus effects
         exactly as the mix does, and the stems add back up to the mixdown.
+
+        The master's inserts are skipped meanwhile: a compressor fed one track
+        at a time does something else than it does to the mix, so running it
+        would be what stops the stems adding up. They sum to the mix as it
+        reaches those inserts; the master fader still applies.
     */
     void setIsolatedTrack(int index) noexcept;
     int getIsolatedTrack() const noexcept;
@@ -152,6 +173,7 @@ private:
 
     std::vector<std::unique_ptr<Track>> tracks;
     MasterBus masterBus;
+    std::unique_ptr<Track> masterTrack;
     juce::AudioBuffer<float> scratchBuffer;
     /** The pre-fader copy, filled only for tracks that have a pre-fader send. */
     juce::AudioBuffer<float> preFaderBuffer;

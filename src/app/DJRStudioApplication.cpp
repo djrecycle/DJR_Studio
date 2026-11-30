@@ -3,13 +3,26 @@
 #include "BinaryData.h"
 #include "Localisation.h"
 #include "MainWindow.h"
+#include "SessionWindow.h"
 #include "UiScale.h"
+#include "UserPreferences.h"
 #include "utils/Logger.h"
 
 #include <cstdlib>
 
 namespace djr
 {
+
+namespace
+{
+    void applyLook(const UserPreferences& preferences)
+    {
+        UiScale::apply(preferences.scaleChoice);
+        Theme::setVariant(preferences.theme);
+        Localisation::setLanguage(preferences.indonesian ? Localisation::Language::indonesian
+                                                         : Localisation::Language::english);
+    }
+}
 
 DJRStudioApplication::DJRStudioApplication() = default;
 DJRStudioApplication::~DJRStudioApplication() = default;
@@ -32,7 +45,6 @@ bool DJRStudioApplication::moreThanOneInstanceAllowed()
 
 void DJRStudioApplication::initialise(const juce::String& commandLine)
 {
-    juce::ignoreUnused(commandLine);
     Logger::write("Starting DJR_Studio " + getApplicationVersion());
 
     // JUCE assumes there is always at least one screen: SplashScreen,
@@ -59,12 +71,58 @@ void DJRStudioApplication::initialise(const juce::String& commandLine)
         return;
     }
 
-    // Before the splash and the window, so both open at their final size
-    // instead of appearing small and then jumping.
-    const auto scaleChoice = UiScale::loadSavedChoice();
-    const auto scaleFactor = UiScale::apply(scaleChoice);
-    Logger::write("Interface scale: " + juce::String(juce::roundToInt(scaleFactor * 100.0)) + "%"
-                  + (scaleChoice == UiScale::autoChoice ? " (auto)" : ""));
+    // Before any window, so each opens at its final size and in its own
+    // colours instead of appearing and then changing under the user.
+    const auto preferences = UserPreferences::load();
+    applyLook(preferences);
+    Logger::write("Interface scale: "
+                  + juce::String(juce::roundToInt(juce::Desktop::getInstance().getGlobalScaleFactor() * 100.0f)) + "%"
+                  + (preferences.scaleChoice == UiScale::autoChoice ? " (auto)" : ""));
+
+    // A session given on the command line has been chosen already.
+    const auto argument = commandLine.trim().unquoted();
+
+    if (argument.isNotEmpty())
+    {
+        const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(argument);
+
+        if (file.hasFileExtension(".djrs") && Sessions::readSummary(file).readable)
+        {
+            openStudio({ file, false });
+            return;
+        }
+
+        Logger::write("Not a session: " + argument);
+    }
+
+    showSessionWindow();
+}
+
+void DJRStudioApplication::showSessionWindow()
+{
+    sessionWindow = std::make_unique<SessionWindow>(SessionChooser::Page::recent, nullptr,
+        [this] (const Sessions::Choice* choice)
+        {
+            if (choice == nullptr)
+            {
+                quit();
+                return;
+            }
+
+            const auto picked = *choice;
+            sessionWindow.reset();
+            openStudio(picked);
+        });
+}
+
+void DJRStudioApplication::openStudio(const Sessions::Choice& session)
+{
+    // Before the window exists. The panels are members of MainComponent, so
+    // their constructors - which is where chip labels and placeholders are set
+    // - run before MainComponent's own constructor body ever would.
+    const auto preferences = session.isNew ? UserPreferences::load()
+                                           : UserPreferences::forSession(Sessions::readSettings(session.file));
+    applyLook(preferences);
 
     // Up first, before anything that takes real time to build - plugin
     // scanning and MainComponent's own panel tree included - the way a DAW's
@@ -74,12 +132,7 @@ void DJRStudioApplication::initialise(const juce::String& commandLine)
         juce::ImageCache::getFromMemory(BinaryData::splash_png, BinaryData::splash_pngSize),
         false);
 
-    // Before the window exists. The panels are members of MainComponent, so
-    // their constructors - which is where chip labels and placeholders are set
-    // - run before MainComponent's own constructor body ever would.
-    Localisation::setLanguage(Localisation::loadSavedChoice());
-
-    mainWindow = std::make_unique<MainWindow>(getApplicationName());
+    mainWindow = std::make_unique<MainWindow>(getApplicationName(), preferences, session);
 
     // Measured from the splash's own construction, not from here - so a slow
     // first-run plugin scan doesn't linger any longer than it already did,
@@ -89,13 +142,21 @@ void DJRStudioApplication::initialise(const juce::String& commandLine)
 
 void DJRStudioApplication::shutdown()
 {
+    sessionWindow.reset();
     mainWindow.reset();
     Logger::write("DJR_Studio shutdown complete");
 }
 
 void DJRStudioApplication::systemRequestedQuit()
 {
-    quit();
+    if (mainWindow == nullptr)
+    {
+        quit();
+        return;
+    }
+
+    // Unsaved work gets a say first; nothing happens if the answer is Cancel.
+    mainWindow->requestClose([] { quit(); });
 }
 
 void DJRStudioApplication::anotherInstanceStarted(const juce::String& commandLine)

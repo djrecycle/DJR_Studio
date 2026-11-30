@@ -36,6 +36,24 @@ public:
     void setToggleStates(bool tooltips, bool autoScroll, bool autoOpenEditor);
 
     void setCloseCallback(std::function<void()> callback);
+
+    /** Whether what is shown differs from what was there when the dialog
+        opened: lights Save and Revert, and makes closing ask first.
+    */
+    void setUnsavedChanges(bool hasUnsavedChanges);
+    bool hasUnsavedChanges() const noexcept { return unsavedChanges; }
+    /** Closes, or - with unsaved changes - asks what to do with them first,
+        in the dialog itself.
+    */
+    void requestClose();
+    /** Keep what is shown / put back what was there. Closing is not theirs. */
+    void setSaveCallback(std::function<void()> callback);
+    void setRevertCallback(std::function<void()> callback);
+    /** The question a close raised was answered with Cancel. */
+    void setCloseCancelledCallback(std::function<void()> callback);
+
+    /** Keeps the input meter moving while the Audio Device page is up. */
+    void refreshInputMeter();
     void setThemeChangedCallback(std::function<void(ThemeVariant)> callback);
     /** Called with UiScale::autoChoice or a percentage. */
     void setScaleChangedCallback(std::function<void(int)> callback);
@@ -90,6 +108,10 @@ private:
     void layOutPluginPaths();
     void chooseFolderForFormat(const juce::String& formatName);
 
+    void refreshFooter();
+    juce::Rectangle<int> getFooterBounds() const;
+    juce::Rectangle<int> getInputMeterBounds() const;
+    void paintAudioPage(juce::Graphics& g);
     juce::Rectangle<int> getCardBounds() const;
     juce::Rectangle<int> getSidebarBounds() const;
     juce::Rectangle<int> getContentBounds() const;
@@ -105,6 +127,12 @@ private:
     int currentPage = 0;  // Audio Device halaman default
 
     IconChipButton closeButton { "Tutup", Icon::close };
+    PillButton saveButton { TRANS("Save"), std::nullopt, PillButton::Style::filled };
+    PillButton revertButton { TRANS("Revert"), std::nullopt, PillButton::Style::outline };
+    PillButton keepOpenButton { TRANS("Cancel"), std::nullopt, PillButton::Style::outline };
+    bool unsavedChanges = false;
+    /** Closing was asked for with changes unsaved; the footer is asking. */
+    bool askingToClose = false;
     PillButton scanButton { TRANS("Scan plugins now"), Icon::plus, PillButton::Style::filled };
     SwitchButton typingKeyboardSwitch { "typing keyboard" };
     TabChip englishChip { "English" };
@@ -137,6 +165,9 @@ private:
     std::unique_ptr<juce::AudioDeviceSelectorComponent> midiSelector;
 
     std::function<void()> closeCallback;
+    std::function<void()> saveCallback;
+    std::function<void()> revertCallback;
+    std::function<void()> closeCancelledCallback;
     std::function<void(ThemeVariant)> themeChangedCallback;
     std::function<void(int)> scaleChangedCallback;
     std::function<void(bool)> tooltipsChangedCallback;

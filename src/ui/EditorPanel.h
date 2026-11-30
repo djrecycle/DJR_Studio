@@ -169,6 +169,13 @@ private:
         tab rather than crammed into one of the roll's own corners.
     */
     juce::Rectangle<int> getHelperBadgeBounds() const;
+    /** Too narrow for one row: the roll's tools and the buttons on the right
+        move to a second one under the tabs and the pattern controls.
+    */
+    bool usesTwoRows() const;
+    int getStripHeight() const;
+    juce::Rectangle<int> getToolRow() const;
+    int getToolsLeft() const;
     /** Where the left-aligned part of the tab strip ends. */
     int getLeftClusterRight() const;
     void showPatternLengthMenu();

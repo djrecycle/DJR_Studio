@@ -8,8 +8,8 @@ namespace djr
 namespace
 {
     constexpr int headerHeight = Metrics::panelToolbarHeight;
-    constexpr int captionHeight = 15;
-    constexpr int rowHeight = 22;
+    constexpr int captionHeight = 17;
+    constexpr int rowHeight = 25;
     constexpr int rowGap = 3;
     constexpr int contentPadding = 7;
 }
@@ -24,8 +24,8 @@ void InsertChainPanel::paint(juce::Graphics& g)
     const auto bounds = getLocalBounds();
     g.fillAll(Theme::panel());
 
-    const auto* track = mixer.getTrack(selectedTrack);
-    const auto colour = Theme::trackColour(selectedTrack);
+    const auto* track = mixer.getTrackOrMaster(selectedTrack);
+    const auto colour = isShowingMaster() ? Theme::accent() : Theme::trackColour(selectedTrack);
 
     auto header = bounds.withHeight(headerHeight);
     g.setColour(Theme::panelHeader());
@@ -40,7 +40,7 @@ void InsertChainPanel::paint(juce::Graphics& g)
     headerContent.removeFromLeft(6);
 
     const auto trackName = track != nullptr ? track->getName() : juce::String(TRANS("No track"));
-    const auto nameFont = Theme::ui(12.0f, true);
+    const auto nameFont = Theme::ui(13.0f, true);
     const auto nameWidth = Theme::textWidth(nameFont, trackName);
 
     g.setColour(Theme::text());
@@ -50,14 +50,16 @@ void InsertChainPanel::paint(juce::Graphics& g)
 
     if (track != nullptr)
     {
-        const auto kind = track->getKind() == TrackKind::midi
+        const auto kind = isShowingMaster()
+                              ? juce::String("WHOLE MIX")
+                        : track->getKind() == TrackKind::midi
                               ? "MIDI - CH " + juce::String(selectedTrack + 1)
                         : track->getKind() == TrackKind::bus
                               ? juce::String("BUS")
                               : juce::String("AUDIO");
 
         g.setColour(Theme::faintText());
-        g.setFont(Theme::mono(9.5f));
+        g.setFont(Theme::mono(10.5f));
         g.drawText(kind, headerContent, juce::Justification::centredLeft, true);
     }
 
@@ -65,11 +67,12 @@ void InsertChainPanel::paint(juce::Graphics& g)
         return;
 
     // Instrument slot -------------------------------------------------------
-    Theme::drawCaption(g,
-                       bounds.withTrimmedTop(headerHeight).withHeight(captionHeight).reduced(contentPadding, 0),
-                       "Instrument");
-
+    if (! isShowingMaster())
     {
+        Theme::drawCaption(g,
+                           bounds.withTrimmedTop(headerHeight).withHeight(captionHeight).reduced(contentPadding, 0),
+                           "Instrument");
+
         const auto row = getInstrumentRowBounds();
         const auto instrumentName = track->getInstrumentName();
         const auto empty = instrumentName.isEmpty();
@@ -97,18 +100,18 @@ void InsertChainPanel::paint(juce::Graphics& g)
         if (! empty)
         {
             g.setColour(Theme::faintText());
-            g.setFont(Theme::mono(9.5f));
+            g.setFont(Theme::mono(10.5f));
             g.drawText("SYNTH", content.removeFromRight(38), juce::Justification::centredRight, false);
         }
 
         g.setColour(empty ? Theme::faintText() : Theme::text());
-        g.setFont(Theme::ui(11.5f));
+        g.setFont(Theme::ui(12.5f));
         g.drawText(empty ? TRANS("No instrument yet") : instrumentName,
                    content, juce::Justification::centredLeft, true);
     }
 
     Theme::drawCaption(g,
-                       bounds.withTrimmedTop(headerHeight + captionHeight + rowHeight + rowGap * 2)
+                       bounds.withTrimmedTop(getRowBounds(0).getY() - captionHeight)
                              .withHeight(captionHeight)
                              .reduced(contentPadding, 0),
                        "Insert chain");
@@ -156,14 +159,14 @@ void InsertChainPanel::paint(juce::Graphics& g)
             // The real format, not a fixed label: with LV2 and VST3 side by side
             // it is the difference between a plugin's own editor and a generic one.
             g.setColour(Theme::faintText().withMultipliedAlpha(dim));
-            g.setFont(Theme::mono(9.5f));
+            g.setFont(Theme::mono(10.5f));
             g.drawText(i < pluginFormats.size() ? pluginFormats[i] : juce::String(),
-                       content.removeFromRight(34), juce::Justification::centredRight, false);
+                       content.removeFromRight(40), juce::Justification::centredRight, false);
         }
 
         g.setColour((isDropSlot ? Theme::faintText() : Theme::text()).withMultipliedAlpha(dim));
-        g.setFont(Theme::ui(11.5f));
-        g.drawText(isDropSlot ? TRANS("Click to load the selected plugin")
+        g.setFont(Theme::ui(12.5f));
+        g.drawText(isDropSlot ? TRANS("+ Load selected plugin")
                               : bypassed ? pluginNames[i] + " (" + TRANS("bypassed") + ")"
                                          : pluginNames[i],
                    content,
@@ -174,11 +177,11 @@ void InsertChainPanel::paint(juce::Graphics& g)
 
 void InsertChainPanel::mouseDown(const juce::MouseEvent& event)
 {
-    auto* track = mixer.getTrack(selectedTrack);
+    auto* track = mixer.getTrackOrMaster(selectedTrack);
     if (track == nullptr)
         return;
 
-    if (getInstrumentRowBounds().contains(event.getPosition()))
+    if (! isShowingMaster() && getInstrumentRowBounds().contains(event.getPosition()))
     {
         if (! track->hasInstrument())
         {
@@ -196,7 +199,7 @@ void InsertChainPanel::mouseDown(const juce::MouseEvent& event)
             menu.showMenuAsync(juce::PopupMenu::Options().withMousePosition().withStandardItemHeight(21),
                 [this] (int result)
                 {
-                    auto* selected = mixer.getTrack(selectedTrack);
+                    auto* selected = mixer.getTrackOrMaster(selectedTrack);
                     if (selected == nullptr)
                         return;
 
@@ -246,7 +249,7 @@ void InsertChainPanel::mouseDown(const juce::MouseEvent& event)
             menu.showMenuAsync(juce::PopupMenu::Options().withMousePosition().withStandardItemHeight(21),
                 [this, i] (int result)
                 {
-                    auto* selected = mixer.getTrack(selectedTrack);
+                    auto* selected = mixer.getTrackOrMaster(selectedTrack);
                     if (selected == nullptr)
                         return;
 
@@ -289,7 +292,9 @@ void InsertChainPanel::setOpenSlotCallback(std::function<void(int, int)> callbac
 
 void InsertChainPanel::setSelectedTrack(int trackIndex)
 {
-    selectedTrack = juce::jlimit(0, juce::jmax(0, mixer.getNumTracks() - 1), trackIndex);
+    selectedTrack = trackIndex == Mixer::masterTrackIndex
+                        ? trackIndex
+                        : juce::jlimit(0, juce::jmax(0, mixer.getNumTracks() - 1), trackIndex);
     repaint();
 }
 
@@ -313,6 +318,16 @@ void InsertChainPanel::refresh()
     repaint();
 }
 
+int InsertChainPanel::getPreferredHeight() const
+{
+    return getRowBounds(getNumRows() - 1).getBottom() + 7;
+}
+
+bool InsertChainPanel::isShowingMaster() const noexcept
+{
+    return selectedTrack == Mixer::masterTrackIndex;
+}
+
 juce::Rectangle<int> InsertChainPanel::getInstrumentRowBounds() const
 {
     return { contentPadding, headerHeight + captionHeight, getWidth() - contentPadding * 2, rowHeight };
@@ -320,8 +335,9 @@ juce::Rectangle<int> InsertChainPanel::getInstrumentRowBounds() const
 
 juce::Rectangle<int> InsertChainPanel::getRowBounds(int index) const
 {
-    // Sits below the instrument slot and its own caption.
-    const auto top = headerHeight + captionHeight + rowHeight + rowGap * 2 + captionHeight
+    // Sits below the instrument slot and its own caption, where there is one.
+    const auto instrumentHeight = isShowingMaster() ? 0 : captionHeight + rowHeight + rowGap * 2;
+    const auto top = headerHeight + instrumentHeight + captionHeight
                    + index * (rowHeight + rowGap);
 
     return juce::Rectangle<int>(contentPadding, top, getWidth() - contentPadding * 2, rowHeight);
@@ -329,7 +345,7 @@ juce::Rectangle<int> InsertChainPanel::getRowBounds(int index) const
 
 int InsertChainPanel::getNumRows() const
 {
-    const auto* track = mixer.getTrack(selectedTrack);
+    const auto* track = mixer.getTrackOrMaster(selectedTrack);
     return (track != nullptr ? track->getPluginNames().size() : 0) + 1;
 }
 

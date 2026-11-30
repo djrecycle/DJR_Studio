@@ -36,11 +36,11 @@ void VelocityLane::paint(juce::Graphics& g)
 
     // Header column ----------------------------------------------------------
     auto header = bounds.withWidth(keyboardWidth).reduced(5, 4);
-    Theme::drawCaption(g, header.removeFromTop(10), "Vel");
+    Theme::drawCaption(g, header.removeFromTop(12), "Vel");
     g.setColour(Theme::faintText());
-    g.setFont(Theme::mono(9.5f));
-    g.drawText("127", header.removeFromTop(11), juce::Justification::topLeft, false);
-    g.drawText("0", header.removeFromBottom(11), juce::Justification::bottomLeft, false);
+    g.setFont(Theme::mono(11.5f));
+    g.drawText("127", header.removeFromTop(13), juce::Justification::topLeft, false);
+    g.drawText("0", header.removeFromBottom(13), juce::Justification::bottomLeft, false);
 
     // Grid -------------------------------------------------------------------
     {
@@ -83,7 +83,7 @@ void VelocityLane::paint(juce::Graphics& g)
         if (notes.isEmpty())
         {
             g.setColour(Theme::faintText());
-            g.setFont(Theme::ui(11.5f));
+            g.setFont(Theme::ui(13.0f));
             g.drawText(TRANS("No notes yet"), bounds.withTrimmedLeft(keyboardWidth), juce::Justification::centred, false);
         }
     }

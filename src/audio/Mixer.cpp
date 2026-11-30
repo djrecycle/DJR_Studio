@@ -8,6 +8,7 @@ namespace djr
 {
 
 Mixer::Mixer()
+    : masterTrack(std::make_unique<BusTrack>("Master"))
 {
     tracks.reserve(static_cast<size_t>(maxTracks));
 
@@ -101,6 +102,7 @@ void Mixer::prepare(double sampleRate, int blockSize, int numChannels)
     for (auto& track : tracks)
         track->prepare(sampleRate, blockSize);
 
+    masterTrack->prepare(sampleRate, blockSize);
     masterBus.resetGainRamp();
 
     rebuildProcessOrder();
@@ -173,6 +175,10 @@ void Mixer::refreshLatencyCompensation()
 {
     auto trackCount = 0;
 
+    // After the sum, so it delays everything alike: no track has to wait for
+    // it, but it is part of what the whole mix carries.
+    const auto masterLatency = masterTrack->getPluginLatencySamples();
+
     {
         // A snapshot, and nothing else. This runs on the message thread at UI
         // rate, and the lock it takes is the one the audio thread only ever
@@ -200,7 +206,7 @@ void Mixer::refreshLatencyCompensation()
 
     if (trackCount <= 0)
     {
-        reportedLatency.store(0, std::memory_order_release);
+        reportedLatency.store(masterLatency, std::memory_order_release);
         return;
     }
 
@@ -208,7 +214,7 @@ void Mixer::refreshLatencyCompensation()
     auto longest = 0;
     computeLatencyHolds(latencyOwn, latencyIsBus, latencyDestinations, latencyHolds, longest);
 
-    reportedLatency.store(longest, std::memory_order_release);
+    reportedLatency.store(longest + masterLatency, std::memory_order_release);
 
     // Nearly every tick finds the graph exactly as it left it - the timer is
     // only here to catch a plugin that changes its own latency while it runs -
@@ -392,6 +398,16 @@ void Mixer::process(juce::AudioBuffer<float>& output, const TrackPlaybackContext
             addInto(busBuffers[static_cast<size_t>(destination)], scratchBuffer, 1.0f);
         else
             addInto(output, scratchBuffer, 1.0f);
+    }
+
+    // The master's inserts, on the finished sum and before the master fader.
+    // The main pair only: effects run in stereo, and a wider device's extra
+    // outputs folded into them would come back at a different level.
+    if (! isolating)
+    {
+        juce::AudioBuffer<float> mainPair(output.getArrayOfWritePointers(), juce::jmin(2, numChannels), numSamples);
+        scratchMidi.clear();
+        masterTrack->processInserts(mainPair, scratchMidi);
     }
 
     masterBus.process(output);
@@ -697,6 +713,21 @@ int Mixer::indexOf(const Track* track) const noexcept
             return i;
 
     return -1;
+}
+
+Track& Mixer::getMasterTrack() noexcept
+{
+    return *masterTrack;
+}
+
+Track* Mixer::getTrackOrMaster(int index) noexcept
+{
+    return index == masterTrackIndex ? masterTrack.get() : getTrack(index);
+}
+
+const Track* Mixer::getTrackOrMaster(int index) const noexcept
+{
+    return index == masterTrackIndex ? masterTrack.get() : getTrack(index);
 }
 
 Track* Mixer::getTrack(int index) noexcept

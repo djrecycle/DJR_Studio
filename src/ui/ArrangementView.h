@@ -1,5 +1,6 @@
 #pragma once
 
+#include "TrackNameEditor.h"
 #include "UiControls.h"
 #include "ZoomScrollBar.h"
 
@@ -95,7 +96,11 @@ public:
     /** Fired when the user asks to rename a pattern from a clip's menu. */
     void setPatternRenameCallback(std::function<void(int)> callback);
     /** Fired when a track's name is double clicked, or asked for from its menu. */
-    void setTrackRenameCallback(std::function<void(int)> callback);
+    void setTrackRenameCallback(std::function<void(int trackIndex, const juce::String& newName)> callback);
+    /** Edits a track's name in place, in its own row. */
+    void beginRename(int trackIndex);
+    /** Drops an edit in progress: the tracks are about to be other ones. */
+    void cancelRename();
     /** Freeze or unfreeze a track; the host decides which, since it knows. */
     void setTrackFreezeCallback(std::function<void(int)> callback);
     /** Fired by the track menu's channel entry: open this track's channel. */
@@ -141,6 +146,8 @@ public:
     void itemDropped(const SourceDetails& details) override;
 
     int getRowHeight(int trackIndex) const;
+    /** Whether the lane was dragged to a height other than the default. */
+    bool hasCustomRowHeight(int trackIndex) const { return getRowHeight(trackIndex) != defaultRowHeight; }
     void setRowHeight(int trackIndex, int height);
 
     void setSelectedTrack(int trackIndex);
@@ -483,7 +490,11 @@ private:
     std::function<juce::String(int)> patternNameProvider;
     std::function<double(int)> patternLengthProvider;
     std::function<void(int)> patternRenameCallback;
-    std::function<void(int)> trackRenameCallback;
+    std::function<void(int, const juce::String&)> trackRenameCallback;
+    TrackNameEditor nameEditor;
+    int renamingTrack = -1;
+    /** Over the row being renamed; ends the edit once that row is scrolled off. */
+    void placeNameEditor();
     std::function<void(int)> trackFreezeCallback;
     std::function<void(int)> trackChannelCallback;
     std::function<void(int)> trackBounceCallback;
@@ -513,18 +524,22 @@ private:
     SnapUnit snapUnit = SnapUnit::step;
     int activePattern = 0;
     double patternLengthBeats = 4.0;
-    double pixelsPerBar = 56.0;
+    /** Opens close enough in that the notes inside a clip are shapes rather
+        than a smear: about five bars across a laptop screen. Divides evenly
+        into 4/4 steps, so the grid lines fall on whole pixels.
+    */
+    double pixelsPerBar = 144.0;
     double scrollBeats = 0.0;
     int scrollY = 0;
     /** Per track lane heights. Tracks past the end use defaultRowHeight, so the
         list only has to grow when a lane is actually resized.
     */
     std::vector<int> rowHeights;
-    int defaultRowHeight = 30;
+    int defaultRowHeight = 72;
     /** Automation lanes start taller than a clip lane: a curve needs vertical
         room to be worth drawing at all.
     */
-    int defaultAutomationRowHeight = 52;
+    int defaultAutomationRowHeight = 60;
     /** Track rows and automation rows in the order they are drawn. */
     std::vector<Row> rows;
     AutomationDrag automationDrag;
@@ -532,8 +547,8 @@ private:
     int resizingRow = -1;
     int resizeStartHeight = 0;
     int resizeGrabY = 0;
-    int headerWidth = 122;
-    int rulerHeight = 17;
+    int headerWidth = 146;
+    int rulerHeight = 21;
     int selectedTrack = 0;
     bool followPlayhead = true;
 

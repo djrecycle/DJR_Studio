@@ -82,6 +82,7 @@ ArrangementView::ArrangementView(Mixer& mixerToUse, Transport& transportToUse)
     verticalBar.onRangeChanged = [this] (double start, double size) { applyVerticalRange(start, size); };
     addAndMakeVisible(horizontalBar);
     addAndMakeVisible(verticalBar);
+    addChildComponent(nameEditor);
 
     // Delete acts on the selection, so the grid needs keys. Anything this view
     // does not claim still bubbles up to the window shortcuts.
@@ -117,9 +118,9 @@ void ArrangementView::paint(juce::Graphics& g)
     g.fillRect(header.removeFromBottom(1));
 
     g.setColour(Theme::mutedText());
-    g.setFont(Theme::ui(11.0f));
+    g.setFont(Theme::ui(12.5f));
     g.drawText("Zoom",
-               juce::Rectangle<int>(zoomSlider.getX() - 36, header.getY(), 32, header.getHeight()),
+               juce::Rectangle<int>(zoomSlider.getX() - 42, header.getY(), 38, header.getHeight()),
                juce::Justification::centredRight,
                false);
 
@@ -190,7 +191,7 @@ void ArrangementView::paint(juce::Graphics& g)
                 g.setColour(Theme::gridBar());
                 g.fillRect(x, lanes.getY(), 1, rulerHeight);
                 g.setColour(Theme::mutedText());
-                g.setFont(Theme::mono(10.0f));
+                g.setFont(Theme::mono(12.0f));
                 g.drawText(juce::String(static_cast<int>(beat / transport.getBeatsPerBar()) + 1),
                            x + 4, lanes.getY(), 34, rulerHeight,
                            juce::Justification::centredLeft, false);
@@ -266,20 +267,20 @@ void ArrangementView::paint(juce::Graphics& g)
             g.setColour(on ? onColour : Theme::control());
             g.fillRoundedRectangle(area.toFloat(), 2.5f);
             g.setColour(on ? Theme::windowBackground() : Theme::mutedText());
-            g.setFont(Theme::ui(10.5f, true));
+            g.setFont(Theme::ui(12.5f, true));
             g.drawText(label, area, juce::Justification::centred, false);
         };
 
         drawToggle(getMuteBounds(i), "M", track->isMuted(), Theme::pink());
         drawToggle(getSoloBounds(i), "S", track->isSoloed(), Theme::amber());
 
-        auto textArea = cell.withTrimmedRight(34);
+        auto textArea = cell.withTrimmedRight(44);
         g.setColour(Theme::text());
-        g.setFont(Theme::ui(12.0f, true));
+        g.setFont(Theme::ui(14.5f, true));
         g.drawText(track->getName(), textArea.removeFromTop(row.getHeight() / 2).withTrimmedTop(3),
                    juce::Justification::bottomLeft, true);
         g.setColour(Theme::faintText());
-        g.setFont(Theme::mono(9.0f));
+        g.setFont(Theme::mono(11.0f));
         g.drawText(describeKind(*track, i), textArea, juce::Justification::topLeft, true);
 
         // Clips
@@ -313,7 +314,7 @@ void ArrangementView::paint(juce::Graphics& g)
                 g.drawRoundedRectangle(clipBounds.toFloat().reduced(0.5f), 3.0f, 1.8f);
             }
 
-            auto labelBar = clipBounds.removeFromTop(10);
+            auto labelBar = clipBounds.removeFromTop(13);
             juce::Path labelShape;
             labelShape.addRoundedRectangle(labelBar.getX(), labelBar.getY(),
                                            labelBar.getWidth(), labelBar.getHeight(),
@@ -321,7 +322,7 @@ void ArrangementView::paint(juce::Graphics& g)
             g.setColour(clipColour);
             g.fillPath(labelShape);
             g.setColour(Theme::windowBackground());
-            g.setFont(Theme::ui(9.5f, true));
+            g.setFont(Theme::ui(11.5f, true));
             g.drawText(clip.label, labelBar.reduced(4, 0), juce::Justification::centredLeft, true);
 
             // Content: dashes for MIDI, the real waveform envelope for audio.
@@ -449,7 +450,7 @@ void ArrangementView::paint(juce::Graphics& g)
                 if (clip.warped)
                 {
                     g.setColour(Theme::windowBackground().withAlpha(0.7f));
-                    g.setFont(Theme::mono(8.5f));
+                    g.setFont(Theme::mono(10.0f));
                     g.drawText("W", clipBounds.removeFromRight(11), juce::Justification::centredRight, false);
                 }
 
@@ -479,7 +480,7 @@ void ArrangementView::paint(juce::Graphics& g)
                         const auto dbVal = clip.gain <= 0.0f ? "-inf"
                                          : juce::String(20.0f * std::log10(clip.gain), 1) + " dB";
                         g.setColour(Theme::text().withAlpha(isGainDragging ? 0.95f : 0.72f));
-                        g.setFont(Theme::mono(8.0f));
+                        g.setFont(Theme::mono(9.5f));
                         g.drawText(dbVal, cb.withHeight(12).withTrimmedLeft(4), juce::Justification::centredLeft, false);
                     }
                 }
@@ -495,7 +496,7 @@ void ArrangementView::paint(juce::Graphics& g)
     if (numTracks == 0)
     {
         g.setColour(Theme::faintText());
-        g.setFont(Theme::ui(13.0f));
+        g.setFont(Theme::ui(14.0f));
         g.drawText(TRANS("No tracks yet"), grid, juce::Justification::centred, false);
     }
 
@@ -593,7 +594,7 @@ void ArrangementView::paint(juce::Graphics& g)
             if (text.isNotEmpty())
             {
                 const auto mousePos = getMouseXYRelative();
-                const auto font = Theme::ui(11.0f, true);
+                const auto font = Theme::ui(12.5f, true);
                 juce::GlyphArrangement glyphs;
                 glyphs.addFittedText(font, text, 0.0f, 0.0f, 1000.0f, 20.0f, juce::Justification::left, 1);
                 const auto textWidth = juce::roundToInt(glyphs.getBoundingBox(0, -1, true).getWidth()) + 16;
@@ -624,7 +625,7 @@ void ArrangementView::paint(juce::Graphics& g)
             const auto text = juce::String("Gain: ") + dbVal;
 
             const auto mousePos = getMouseXYRelative();
-            const auto font = Theme::ui(11.0f, true);
+            const auto font = Theme::ui(12.5f, true);
             juce::GlyphArrangement glyphs;
             glyphs.addFittedText(font, text, 0.0f, 0.0f, 1000.0f, 20.0f, juce::Justification::left, 1);
             const auto textWidth = juce::roundToInt(glyphs.getBoundingBox(0, -1, true).getWidth()) + 16;
@@ -646,22 +647,22 @@ void ArrangementView::resized()
 {
     auto header = getLocalBounds().withHeight(panelHeaderHeight).reduced(6, 0);
 
-    addTrackButton.setBounds(header.removeFromLeft(19).withSizeKeepingCentre(19, 19));
+    addTrackButton.setBounds(header.removeFromLeft(22).withSizeKeepingCentre(22, 22));
     header.removeFromLeft(7);
 
-    snapButton.setBounds(header.removeFromLeft(19).withSizeKeepingCentre(19, 19));
+    snapButton.setBounds(header.removeFromLeft(22).withSizeKeepingCentre(22, 22));
     header.removeFromLeft(7);
 
     for (auto* button : toolButtons)
     {
-        button->setBounds(header.removeFromLeft(19).withSizeKeepingCentre(19, 19));
+        button->setBounds(header.removeFromLeft(22).withSizeKeepingCentre(22, 22));
         header.removeFromLeft(2);
     }
 
     header.removeFromLeft(4);
-    followButton.setBounds(header.removeFromLeft(18).withSizeKeepingCentre(18, 18));
+    followButton.setBounds(header.removeFromLeft(21).withSizeKeepingCentre(21, 21));
     header.removeFromLeft(3);
-    zoomFitButton.setBounds(header.removeFromLeft(18).withSizeKeepingCentre(18, 18));
+    zoomFitButton.setBounds(header.removeFromLeft(21).withSizeKeepingCentre(21, 21));
 
     zoomSlider.setBounds(header.removeFromRight(80).withSizeKeepingCentre(80, 16));
 
@@ -680,6 +681,7 @@ void ArrangementView::resized()
 
 void ArrangementView::mouseDown(const juce::MouseEvent& event)
 {
+    nameEditor.finish(true);
     rebuildRows();
 
     const auto position = event.getPosition();
@@ -1218,8 +1220,15 @@ void ArrangementView::mouseDoubleClick(const juce::MouseEvent& event)
     {
         const auto rowIndex = rowAt(position);
 
-        if (rowIndex >= 0 && rows[static_cast<size_t>(rowIndex)].automationLane < 0 && trackRenameCallback)
-            trackRenameCallback(rows[static_cast<size_t>(rowIndex)].trackIndex);
+        if (rowIndex >= 0 && rows[static_cast<size_t>(rowIndex)].automationLane < 0)
+        {
+            const auto trackIndex = rows[static_cast<size_t>(rowIndex)].trackIndex;
+
+            // Not on M and S: switching one on and off again quickly is two
+            // clicks on a button, not a wish to rename the track.
+            if (! getMuteBounds(trackIndex).contains(position) && ! getSoloBounds(trackIndex).contains(position))
+                beginRename(trackIndex);
+        }
 
         return;
     }
@@ -1474,7 +1483,7 @@ void ArrangementView::showTrackContextMenu(int trackIndex)
 
     juce::PopupMenu menu;
     menu.addSectionHeader(track->getName());
-    menu.addItem(4, TRANS("Rename track..."));
+    menu.addItem(4, TRANS("Rename track"));
     menu.addItem(1, TRANS("Delete track"), mixer.getNumTracks() > 1);
     menu.addSeparator();
     // Opens whatever the channel holds - a plugin, or nothing but the preview
@@ -1532,8 +1541,13 @@ void ArrangementView::showTrackContextMenu(int trackIndex)
                     break;
 
                 case 4:
-                    if (trackRenameCallback)
-                        trackRenameCallback(trackIndex);
+                    // Once the menu is gone and has handed the keyboard back;
+                    // begun any sooner, the name would lose it again.
+                    juce::MessageManager::callAsync([safeThis = juce::Component::SafePointer<ArrangementView>(this), trackIndex]
+                    {
+                        if (safeThis != nullptr)
+                            safeThis->beginRename(trackIndex);
+                    });
                     break;
 
                 case 5:
@@ -1746,6 +1760,8 @@ void ArrangementView::showAutomationMenu(int trackIndex, int laneIndex, int poin
 
 void ArrangementView::notifyTrackListChanged()
 {
+    cancelRename();
+
     // Track indices move when the list changes, so the selection cannot be
     // trusted to still point at the same clips.
     clearClipSelection();
@@ -2001,13 +2017,13 @@ int ArrangementView::hitTestRowResize(juce::Point<int> position) const
 juce::Rectangle<int> ArrangementView::getMuteBounds(int trackIndex) const
 {
     const auto row = getRowBounds(trackIndex);
-    return { headerWidth - 5 - 30, row.getCentreY() - 6, 14, 12 };
+    return { headerWidth - 5 - 40, row.getCentreY() - 8, 18, 16 };
 }
 
 juce::Rectangle<int> ArrangementView::getSoloBounds(int trackIndex) const
 {
     const auto row = getRowBounds(trackIndex);
-    return { headerWidth - 5 - 14, row.getCentreY() - 6, 14, 12 };
+    return { headerWidth - 5 - 18, row.getCentreY() - 8, 18, 16 };
 }
 
 double ArrangementView::xToBeat(int x) const
@@ -2040,6 +2056,7 @@ void ArrangementView::clampScroll()
     // The cached row positions are relative to scrollY, so they move with it.
     refreshRowTops();
     refreshScrollBars();
+    placeNameEditor();
 }
 
 double ArrangementView::getTimelineBeats() const
@@ -2362,14 +2379,14 @@ void ArrangementView::drawAutomationRow(juce::Graphics& g, int rowIndex, const R
     cell.removeFromLeft(6);
 
     g.setColour(row.laneEnabled ? Theme::text() : Theme::faintText());
-    g.setFont(Theme::ui(10.5f, true));
+    g.setFont(Theme::ui(12.5f, true));
     g.drawText(row.target.describe(),
                cell.removeFromTop(juce::jmax(11, bounds.getHeight() / 2)).withTrimmedTop(2),
                juce::Justification::bottomLeft, true);
 
     // The value under the playhead, so the lane says what it is doing right now.
     g.setColour(laneColour.withAlpha(0.85f));
-    g.setFont(Theme::mono(9.0f));
+    g.setFont(Theme::mono(11.0f));
     g.drawText(row.laneEnabled
                    ? row.target.describeValue(AutomationLane::valueAt(row.points, transport.getPositionBeats()))
                    : juce::String("bypass"),
@@ -2397,7 +2414,7 @@ void ArrangementView::drawAutomationRow(juce::Graphics& g, int rowIndex, const R
     if (points.empty())
     {
         g.setColour(Theme::faintText());
-        g.setFont(Theme::ui(10.0f));
+        g.setFont(Theme::ui(12.0f));
         g.drawText(TRANS("Click to place a point"),
                    juce::Rectangle<int>(grid.getX() + 8, bounds.getY(), 200, bounds.getHeight()),
                    juce::Justification::centredLeft, false);
@@ -2806,7 +2823,64 @@ void ArrangementView::setPatternLengthProvider(std::function<double(int)> provid
     repaint();
 }
 
-void ArrangementView::setTrackRenameCallback(std::function<void(int)> callback)
+void ArrangementView::beginRename(int trackIndex)
+{
+    const auto* track = mixer.getTrack(trackIndex);
+
+    if (track == nullptr)
+        return;
+
+    nameEditor.finish(true);
+    rebuildRows();
+
+    // All of the row in view first: the name is typed into the row itself.
+    const auto row = getRowBounds(trackIndex);
+    const auto top = panelHeaderHeight + rulerHeight;
+    const auto bottom = getHeight() - ZoomScrollBar::thickness;
+
+    if (row.getY() < top)
+        scrollY -= top - row.getY();
+    else if (row.getBottom() > bottom)
+        scrollY += juce::jmin(row.getBottom() - bottom, row.getY() - top);
+
+    clampScroll();
+    repaint();
+
+    renamingTrack = trackIndex;
+    nameEditor.begin(track->getName(), [this, trackIndex] (const juce::String& newName)
+    {
+        if (trackRenameCallback)
+            trackRenameCallback(trackIndex, newName);
+    });
+    placeNameEditor();
+}
+
+void ArrangementView::cancelRename()
+{
+    nameEditor.finish(false);
+}
+
+void ArrangementView::placeNameEditor()
+{
+    if (! nameEditor.isEditing())
+        return;
+
+    const auto row = getRowBounds(renamingTrack);
+
+    if (row.isEmpty() || row.getBottom() <= panelHeaderHeight + rulerHeight + 4 || row.getY() >= getHeight() - 4)
+    {
+        nameEditor.finish(true);
+        return;
+    }
+
+    // From just past the colour chip to the edge of the header, over M and S:
+    // the tick and the cross take their place meanwhile.
+    const auto left = 11;
+    const auto height = juce::jmin(28, row.getHeight() - 2);
+    nameEditor.setBounds(left, row.getCentreY() - height / 2, headerWidth - left - 3, height);
+}
+
+void ArrangementView::setTrackRenameCallback(std::function<void(int, const juce::String&)> callback)
 {
     trackRenameCallback = std::move(callback);
 }

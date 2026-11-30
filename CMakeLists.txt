@@ -123,10 +123,12 @@ set(DJR_STUDIO_SOURCES
     src/main.cpp
     src/app/DJRStudioApplication.cpp
     src/app/MainWindow.cpp
+    src/app/SessionWindow.cpp
     src/app/Localisation.cpp
     src/app/Settings.cpp
     src/app/TypingKeyboard.cpp
     src/app/UiScale.cpp
+    src/app/UserPreferences.cpp
     src/audio/AudioEngine.cpp
     src/audio/JackServer.cpp
     src/audio/ExternalAppBridge.cpp
@@ -137,6 +139,7 @@ set(DJR_STUDIO_SOURCES
     src/plugins/PluginWindow.cpp
     src/project/ProjectManager.cpp
     src/project/ProjectSerializer.cpp
+    src/project/Sessions.cpp
     src/ui/Knob.cpp
     src/ui/PreviewSynthPanel.cpp
     src/ui/ZoomScrollBar.cpp
@@ -160,9 +163,11 @@ set(DJR_STUDIO_SOURCES
     src/ui/InsertChainPanel.cpp
     src/ui/StatusBar.cpp
     src/ui/ProjectManagerDialog.cpp
+    src/ui/SessionChooser.cpp
     src/ui/PreferencesDialog.cpp
     src/ui/Icons.cpp
     src/ui/UiControls.cpp
+    src/ui/TrackNameEditor.cpp
     src/ui/DJRLookAndFeel.cpp
     src/ui/Theme.cpp
     src/utils/FileUtils.cpp)

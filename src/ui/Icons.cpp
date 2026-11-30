@@ -304,6 +304,12 @@ juce::Path Icons::path(Icon icon, juce::Rectangle<float> bounds)
             p.lineTo(px(0.24f), py(0.76f));
             break;
 
+        case Icon::check:
+            p.startNewSubPath(px(0.16f), py(0.54f));
+            p.lineTo(px(0.40f), py(0.78f));
+            p.lineTo(px(0.86f), py(0.24f));
+            break;
+
         case Icon::plug:
             p.addRoundedRectangle(px(0.29f), py(0.21f), w * 0.42f, h * 0.58f, w * 0.09f);
             p.startNewSubPath(px(0.41f), py(0.21f));
