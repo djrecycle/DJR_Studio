@@ -1644,6 +1644,7 @@ juce::StringPairArray MainComponent::captureSessionSettings()
     values.set("countInBars", juce::String(countInBars));
     values.set("snap", getSnapUnitLabel(transportBar.getSnapUnit()));
     setFlag("velocityLane", editorPanel.isVelocityLaneVisible());
+    values.set("velocityLaneHeight", juce::String(editorPanel.getVelocityLaneHeight()));
     setFlag("browserVisible", browserVisible);
     setFlag("browserCollapsed", browserCollapsed);
     setFlag("browserMinimized", browserMinimized);
@@ -1681,6 +1682,9 @@ void MainComponent::applySessionSettings(const juce::StringPairArray& settings)
             transportBar.setSnapUnit(units[i]);
 
     editorPanel.setVelocityLaneVisible(flag("velocityLane", editorPanel.isVelocityLaneVisible()));
+
+    if (const auto height = settings.getValue("velocityLaneHeight", {}).getIntValue(); height > 0)
+        editorPanel.setVelocityLaneHeight(height);
 
     browserVisible = flag("browserVisible", browserVisible);
     browserCollapsed = flag("browserCollapsed", browserCollapsed);

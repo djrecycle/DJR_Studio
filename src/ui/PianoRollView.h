@@ -112,6 +112,10 @@ public:
         the host badge can repaint to match.
     */
     std::function<void()> onChordStampChanged;
+    /** Fired when the beats on screen change - a zoom, a scroll, or following
+        the playhead - so whatever is lined up under the roll can repaint.
+    */
+    std::function<void()> onHorizontalViewChanged;
 
     /** Pulls the selected notes - or every note, with nothing selected - onto
         the quantize grid: the last one picked from the Quantize menu, or the
@@ -275,6 +279,9 @@ private:
     SnapUnit snapUnit = SnapUnit::step;
     double pixelsPerBeat = 14.0;
     double scrollBeats = 0.0;
+    /** What onHorizontalViewChanged was last fired for. */
+    double reportedPixelsPerBeat = 0.0;
+    double reportedScrollBeats = 0.0;
     bool followPlayhead = true;
     Scale scale;
     int topPitch = 84;

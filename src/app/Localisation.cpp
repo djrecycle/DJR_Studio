@@ -198,6 +198,7 @@ juce::String Localisation::getIndonesianTranslations()
         + "\"Snap off - click to turn on\" = \"Snap mati - klik untuk menyalakan\"\n"
         + "\"Follow playhead during playback\" = \"Ikuti playhead saat playback\"\n"
         + "\"Pick a grid to quantize notes to (Ctrl+Q repeats it)\" = \"Pilih grid untuk merapikan note (Ctrl+Q mengulanginya)\"\n"
+        + "\"Drag to resize the velocity lane, double-click for the default height\" = \"Tarik untuk mengubah tinggi lane velocity, klik ganda untuk tinggi bawaan\"\n"
         + "\"Snap setting\" = \"Ikuti snap\"\n"
         + "\"1 beat\" = \"1 ketukan\"\n"
         + "\"1/2 bar\" = \"1/2 bar\"\n"
