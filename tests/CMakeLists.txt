@@ -32,6 +32,9 @@ target_sources(djr_studio_engine_tests PRIVATE
     # itself references, neither is instantiated by the test.
     ${CMAKE_SOURCE_DIR}/src/ui/Knob.cpp
     ${CMAKE_SOURCE_DIR}/src/ui/PreviewSynthPanel.cpp
+    # The plugin parameter panel: which control a parameter gets, and that the
+    # control and the parameter follow each other, need no window.
+    ${CMAKE_SOURCE_DIR}/src/ui/ParameterPanel.cpp
     ${CMAKE_SOURCE_DIR}/src/plugins/PluginWindow.cpp
     # PluginScanner::getExtraPathsFor() (see its test block in
     # engine_tests.cpp) is plain path logic with no scanning thread ever

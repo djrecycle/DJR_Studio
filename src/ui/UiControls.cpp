@@ -325,6 +325,64 @@ void HitAreaButton::paintButton(juce::Graphics& g, bool highlighted, bool down)
 }
 
 //==============================================================================
+HorizontalFader::HorizontalFader()
+{
+    setSliderStyle(juce::Slider::LinearHorizontal);
+    setRepaintsOnMouseActivity(true);
+}
+
+void HorizontalFader::setReferenceValue(double value)
+{
+    reference = value;
+    repaint();
+}
+
+void HorizontalFader::paint(juce::Graphics& g)
+{
+    const auto left = static_cast<float>(getPositionOfValue(getMinimum()));
+    const auto right = static_cast<float>(getPositionOfValue(getMaximum()));
+    const auto position = static_cast<float>(getPositionOfValue(getValue()));
+    const auto centreY = static_cast<float>(getHeight()) * 0.5f;
+    const auto alpha = isEnabled() ? 1.0f : 0.4f;
+    const auto groove = juce::Rectangle<float>(left, centreY - 1.5f, right - left, 3.0f);
+
+    g.setColour(Theme::meterTrack());
+    g.fillRoundedRectangle(groove, 1.5f);
+    g.setColour(Theme::accent().withAlpha(0.8f * alpha));
+    g.fillRoundedRectangle(groove.withRight(position), 1.5f);
+
+    const auto mark = [&] (float x, float length, float opacity)
+    {
+        g.setColour(Theme::text().withAlpha(opacity * alpha));
+        g.fillRect(std::round(x), centreY - 4.0f - length, 1.0f, length);
+        g.fillRect(std::round(x), centreY + 4.0f, 1.0f, length);
+    };
+
+    for (int i = 0; i <= 15; ++i)
+        mark(left + (right - left) * static_cast<float>(i) / 15.0f, 3.0f, 0.22f);
+
+    if (reference.has_value())
+        mark(static_cast<float>(getPositionOfValue(*reference)), 6.0f, 0.6f);
+
+    const auto handle = juce::Rectangle<float>(12.0f, juce::jmin(20.0f, static_cast<float>(getHeight())))
+                            .withCentre({ position, centreY });
+    auto top = juce::Colour::fromString("ffd5dce6");
+    auto bottom = juce::Colour::fromString("ff7d8798");
+
+    if (isMouseOverOrDragging() && isEnabled())
+    {
+        top = top.brighter(0.4f);
+        bottom = bottom.brighter(0.2f);
+    }
+
+    g.setGradientFill(juce::ColourGradient(top.withMultipliedAlpha(alpha), 0.0f, handle.getY(),
+                                           bottom.withMultipliedAlpha(alpha), 0.0f, handle.getBottom(), false));
+    g.fillRoundedRectangle(handle, 2.0f);
+    g.setColour(juce::Colour::fromString("ff1b2230").withAlpha(0.8f * alpha));
+    g.drawRoundedRectangle(handle.reduced(0.5f), 2.0f, 1.0f);
+    g.fillRect(juce::Rectangle<float>(2.0f, handle.getHeight() - 4.0f).withCentre(handle.getCentre()));
+}
+
 SwitchButton::SwitchButton(const juce::String& switchName)
     : juce::Button(switchName)
 {

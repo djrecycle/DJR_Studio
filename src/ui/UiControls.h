@@ -110,6 +110,23 @@ private:
     float cornerSize = 9.0f;
 };
 
+/** A horizontal slider drawn as the mixer draws its faders: a groove filled up
+    to a metal handle, with marks either side of it.
+*/
+class HorizontalFader final : public juce::Slider
+{
+public:
+    HorizontalFader();
+
+    /** The value whose mark is drawn longer - unity, usually. */
+    void setReferenceValue(double value);
+
+    void paint(juce::Graphics& g) override;
+
+private:
+    std::optional<double> reference;
+};
+
 /** iOS style toggle used in the preferences dialog. */
 class SwitchButton final : public juce::Button
 {

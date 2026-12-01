@@ -3,6 +3,7 @@
 #include "app/Settings.h"
 #include "audio/MidiTrack.h"
 #include "audio/Track.h"
+#include "ui/ParameterPanel.h"
 #include "ui/PreviewSynthPanel.h"
 #include "ui/Theme.h"
 
@@ -256,6 +257,19 @@ juce::Component* PluginShell::embeddedGeneratorContent() const noexcept
     return detachedWindowActive ? detachedNotice.get() : generatorEditor.get();
 }
 
+juce::Point<int> PluginShell::embeddedContentSize() const
+{
+    const auto* content = embeddedGeneratorContent();
+
+    if (content == nullptr)
+        return {};
+
+    if (const auto* panel = dynamic_cast<const ParameterPanel*>(content))
+        return panel->getPreferredSize();
+
+    return { content->getWidth(), content->getHeight() };
+}
+
 juce::String PluginShell::getFallbackNoticeText() const
 {
     if (auto* notice = dynamic_cast<NoControlsNotice*>(generatorEditor.get()))
@@ -428,7 +442,11 @@ std::unique_ptr<juce::Component> PluginShell::buildFallbackEditor() const
     // explanation, indistinguishable from something broken. The notice says
     // outright what "no editor to show" actually means here: there is
     // genuinely nothing to show, not that something failed silently.
-    if (audioProcessor->getParameters().isEmpty())
+    // The panel only lists what can be automated, so it is asked rather than
+    // the parameter list.
+    auto panel = std::make_unique<ParameterPanel>(*audioProcessor);
+
+    if (panel->getNumControls() == 0)
     {
         const auto message = isCarlaPlugin(audioProcessor)
             ? TRANS("Carla has no window this app can embed, and hosting its own audio "
@@ -443,10 +461,7 @@ std::unique_ptr<juce::Component> PluginShell::buildFallbackEditor() const
         return notice;
     }
 
-    auto generic = std::make_unique<juce::GenericAudioProcessorEditor>(*audioProcessor);
-    const auto height = juce::jlimit(200, 560, generic->getHeight());
-    generic->setSize(juce::jmax(460, generic->getWidth()), height);
-    return generic;
+    return panel;
 }
 
 void PluginShell::timerCallback()
@@ -1040,12 +1055,13 @@ juce::Rectangle<int> PluginShell::getPreferredBounds() const
 
     if (currentPage == Page::generator)
     {
-        if (auto* content = embeddedGeneratorContent())
+        if (embeddedGeneratorContent() != nullptr)
         {
+            const auto size = embeddedContentSize();
             // A plugin editor that has not sized itself yet reports nothing, and a
             // window the height of its own title bar is worse than a rough guess.
-            const auto width = content->getWidth() > 0 ? content->getWidth() : 640;
-            const auto height = content->getHeight() > 0 ? content->getHeight() : 420;
+            const auto width = size.x > 0 ? size.x : 640;
+            const auto height = size.y > 0 ? size.y : 420;
 
             wanted = { juce::jmax(460, width), stripHeight + height };
         }
@@ -1071,6 +1087,11 @@ juce::Rectangle<int> PluginShell::getMinimumBounds() const
     if (content == nullptr)
         return { 360, stripHeight + 160 };
 
+    // The parameter panel reflows and scrolls, so its floor is only what the
+    // strip above it needs to keep its controls apart.
+    if (dynamic_cast<ParameterPanel*>(content) != nullptr)
+        return { 460, stripHeight + 160 };
+
     // The plugin's own size is the floor. Its GUI usually lives in a native
     // child window, which the viewport cannot clip: made any smaller, the GUI
     // spills over the window instead of scrolling inside it.
@@ -1081,6 +1102,11 @@ juce::Rectangle<int> PluginShell::getMinimumBounds() const
 void PluginShell::componentMovedOrResized(juce::Component& component, bool, bool wasResized)
 {
     if (generatorEditor == nullptr || &component != generatorEditor.get())
+        return;
+
+    // The parameter panel is sized by the window, never the other way round:
+    // answering its resize would push back against whoever is dragging the frame.
+    if (dynamic_cast<ParameterPanel*>(generatorEditor.get()) != nullptr)
         return;
 
     // A real size arriving is exactly what the grace period in the
@@ -1378,11 +1404,19 @@ void PluginShell::resized()
     {
         // The holder is whichever is bigger, so a small GUI sits centred in the
         // window and a large one gets somewhere to scroll to.
-        const auto editorSize = content->getLocalBounds();
         const auto visible = generatorViewport.getMaximumVisibleWidth() > 0
             ? juce::Rectangle<int>(generatorViewport.getMaximumVisibleWidth(),
                                    generatorViewport.getMaximumVisibleHeight())
             : generatorPage.getLocalBounds();
+
+        // Except the parameter panel, which is a layout: it takes the window.
+        if (dynamic_cast<ParameterPanel*>(content) != nullptr)
+        {
+            const auto fill = generatorPage.getLocalBounds();
+            content->setSize(fill.getWidth(), fill.getHeight());
+        }
+
+        const auto editorSize = content->getLocalBounds();
 
         generatorHolder.setSize(juce::jmax(editorSize.getWidth(), visible.getWidth()),
                                 juce::jmax(editorSize.getHeight(), visible.getHeight()));
