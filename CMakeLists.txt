@@ -143,6 +143,7 @@ set(DJR_STUDIO_SOURCES
     src/project/Sessions.cpp
     src/ui/Knob.cpp
     src/ui/PreviewSynthPanel.cpp
+    src/ui/ParameterPanel.cpp
     src/ui/ZoomScrollBar.cpp
     src/ui/MainComponent.cpp
     src/ui/MenuBarView.cpp

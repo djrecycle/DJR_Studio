@@ -40,7 +40,8 @@ namespace
             addAndMakeVisible(previewButton);
 
             gainSlider.setRange(0.0, 1.5, 0.01);
-            gainSlider.setSliderStyle(juce::Slider::LinearHorizontal);
+            gainSlider.setReferenceValue(1.0);
+            gainSlider.setDoubleClickReturnValue(true, 1.0);
             gainSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 56, 20);
             gainSlider.addListener(this);
             addAndMakeVisible(gainSlider);
@@ -296,7 +297,7 @@ namespace
         PillButton loadButton { "Load Sample...", Icon::folder };
         PillButton clearButton { "Clear", Icon::close };
         PillButton previewButton { "Preview", Icon::play };
-        juce::Slider gainSlider;
+        HorizontalFader gainSlider;
         juce::Label noteLabel;
         /** How the last load went - a file that could not be read says why. */
         juce::Label noticeLabel;

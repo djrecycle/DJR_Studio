@@ -40,6 +40,7 @@
 #include "plugins/PluginScanner.h"
 #include "plugins/StarterKitSamples.h"
 #include "plugins/PluginWindow.h"
+#include "ui/ParameterPanel.h"
 #include "app/UiScale.h"
 #include "ui/PanelHost.h"
 #include "ui/TrackNameEditor.h"
@@ -5901,6 +5902,145 @@ int main()
         check(otherText.isNotEmpty(), "the generic notice is not itself empty");
     }
 
+
+    // --- ParameterPanel: what a plugin without a GUI gets -------------------
+    {
+        class StubParamProcessor final : public juce::AudioProcessor
+        {
+        public:
+            StubParamProcessor() : juce::AudioProcessor(BusesProperties())
+            {
+                addParameter(level = new juce::AudioParameterFloat({ "level", 1 }, "Level", 0.0f, 1.0f, 0.25f));
+                addParameter(detune = new juce::AudioParameterFloat({ "detune", 1 }, "Detune", -12.0f, 12.0f, 0.0f));
+                addParameter(voices = new juce::AudioParameterInt({ "voices", 1 }, "Voices", 1, 5, 2));
+                addParameter(mono = new juce::AudioParameterBool({ "mono", 1 }, "Mono", false));
+                addParameter(hidden = new juce::AudioParameterFloat({ "hidden", 1 }, "Hidden",
+                    juce::NormalisableRange<float>(0.0f, 1.0f), 0.5f,
+                    juce::AudioParameterFloatAttributes().withAutomatable(false)));
+
+                auto group = std::make_unique<juce::AudioProcessorParameterGroup>("osc", "Oscillator", "|");
+                group->addChild(std::unique_ptr<juce::AudioParameterChoice>(
+                    shape = new juce::AudioParameterChoice({ "shape", 1 }, "Shape", { "Sine", "Saw", "Square" }, 1)));
+                addParameterGroup(std::move(group));
+            }
+
+            const juce::String getName() const override { return "StubParams"; }
+            void prepareToPlay(double, int) override {}
+            void releaseResources() override {}
+            using juce::AudioProcessor::processBlock;
+            void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override {}
+            double getTailLengthSeconds() const override { return 0.0; }
+            bool acceptsMidi() const override { return false; }
+            bool producesMidi() const override { return false; }
+            bool hasEditor() const override { return false; }
+            juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+            int getNumPrograms() override { return 1; }
+            int getCurrentProgram() override { return 0; }
+            void setCurrentProgram(int) override {}
+            const juce::String getProgramName(int) override { return {}; }
+            void changeProgramName(int, const juce::String&) override {}
+            void getStateInformation(juce::MemoryBlock&) override {}
+            void setStateInformation(const void*, int) override {}
+
+            juce::AudioParameterFloat* level = nullptr;
+            juce::AudioParameterFloat* detune = nullptr;
+            juce::AudioParameterInt* voices = nullptr;
+            juce::AudioParameterBool* mono = nullptr;
+            juce::AudioParameterFloat* hidden = nullptr;
+            juce::AudioParameterChoice* shape = nullptr;
+        };
+
+        const auto controlsIn = [] (juce::Component& root)
+        {
+            std::vector<juce::Component*> found;
+            std::function<void(juce::Component&)> walk = [&] (juce::Component& parent)
+            {
+                for (auto* child : parent.getChildren())
+                {
+                    if (dynamic_cast<juce::Slider*>(child) != nullptr || dynamic_cast<djr::SwitchButton*>(child) != nullptr
+                        || dynamic_cast<juce::ComboBox*>(child) != nullptr)
+                        found.push_back(child);
+                    else
+                        walk(*child);
+                }
+            };
+            walk(root);
+            return found;
+        };
+
+        StubParamProcessor processor;
+        using Kind = djr::ParameterPanel::ControlKind;
+
+        check(djr::ParameterPanel::controlKindFor(*processor.level) == Kind::knob, "parameter panel: a range gets a knob");
+        check(djr::ParameterPanel::controlKindFor(*processor.mono) == Kind::toggle, "parameter panel: an on/off gets a switch");
+        check(djr::ParameterPanel::controlKindFor(*processor.shape) == Kind::choice, "parameter panel: named choices get a list");
+        check(djr::ParameterPanel::isBipolar(*processor.detune), "parameter panel: -12 to 12 fills from the middle");
+        check(! djr::ParameterPanel::isBipolar(*processor.level), "parameter panel: 0 to 1 fills from the left");
+        check(djr::ParameterPanel::columnsFor(12, 500) == 5 && djr::ParameterPanel::columnsFor(3, 500) == 3
+                  && djr::ParameterPanel::columnsFor(0, 0) == 1,
+              "parameter panel: as many columns as fit, never none and never more than there are controls");
+
+        djr::ParameterPanel panel(processor);
+        check(panel.getNumControls() == 5, "parameter panel: every automatable parameter has a control, in or out of a group");
+
+        const auto controls = controlsIn(panel);
+        auto* levelKnob = controls.size() == 5 ? dynamic_cast<juce::Slider*>(controls[0]) : nullptr;
+        auto* voicesKnob = controls.size() == 5 ? dynamic_cast<juce::Slider*>(controls[2]) : nullptr;
+        auto* monoSwitch = controls.size() == 5 ? dynamic_cast<djr::SwitchButton*>(controls[3]) : nullptr;
+        auto* shapeBox = controls.size() == 5 ? dynamic_cast<juce::ComboBox*>(controls[4]) : nullptr;
+        check(levelKnob != nullptr && voicesKnob != nullptr && monoSwitch != nullptr && shapeBox != nullptr,
+              "parameter panel: each control is the kind its parameter asks for");
+
+        if (levelKnob != nullptr && voicesKnob != nullptr && monoSwitch != nullptr && shapeBox != nullptr)
+        {
+            check(std::abs(levelKnob->getValue() - 0.25) < 1.0e-5 && shapeBox->getText() == "Saw",
+                  "parameter panel: the controls come up at the plugin's values");
+
+            levelKnob->setValue(0.8, juce::sendNotificationSync);
+            check(std::abs(processor.level->get() - 0.8f) < 1.0e-5f, "parameter panel: turning a knob sets the parameter");
+
+            voicesKnob->setValue(0.6, juce::sendNotificationSync);
+            check(std::abs(voicesKnob->getValue() - 0.5) < 1.0e-5 && processor.voices->get() == 3,
+                  "parameter panel: a stepped knob lands on whole steps");
+
+            monoSwitch->setToggleState(true, juce::dontSendNotification);
+            monoSwitch->onClick();
+            check(processor.mono->get(), "parameter panel: the switch sets its parameter");
+
+            shapeBox->setSelectedItemIndex(2, juce::sendNotificationSync);
+            check(processor.shape->getIndex() == 2, "parameter panel: the list sets its parameter");
+
+            processor.level->setValueNotifyingHost(0.1f);
+            processor.shape->setValueNotifyingHost(0.0f);
+            processor.mono->setValueNotifyingHost(0.0f);
+            panel.refreshAll();
+            check(std::abs(levelKnob->getValue() - 0.1) < 1.0e-5 && shapeBox->getText() == "Sine"
+                      && ! monoSwitch->getToggleState(),
+                  "parameter panel: the controls follow the plugin");
+        }
+
+        // Every control stays inside the panel at whatever width it is given.
+        auto allInside = true;
+
+        for (const auto width : { 360, 500, 900, 1600 })
+        {
+            panel.setSize(width, 400);
+
+            for (auto* control : controlsIn(panel))
+                allInside = allInside && panel.getLocalBounds().withHeight(100000)
+                                             .contains(panel.getLocalArea(control, control->getLocalBounds()));
+        }
+
+        check(allInside, "parameter panel: no control is laid out past the panel's edge, narrow or wide");
+
+        djr::PluginShell shell(&processor, nullptr);
+        const auto preferred = shell.getPreferredBounds();
+        shell.setSize(460, 240);
+        check(shell.getPreferredBounds() == preferred && shell.getMinimumBounds().getHeight() <= 240,
+              "parameter panel: shrinking the window neither moves its preferred size nor is refused");
+        shell.setSize(1400, 900);
+        check(shell.getPreferredBounds() == preferred, "parameter panel: growing the window leaves its preferred size alone");
+    }
 
     // --- Lv2UiLibraryPinning: pins a bundle's libraries once, idempotently -
     // A synthetic bundle, not a real installed plugin: a real LV2 plugin

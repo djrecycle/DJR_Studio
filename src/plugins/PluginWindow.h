@@ -163,6 +163,11 @@ private:
         resized() all care about, regardless of which one it is.
     */
     juce::Component* embeddedGeneratorContent() const noexcept;
+    /** The size to plan the window around for that content: its own, or for
+        the parameter panel - which stretches with the window, so its current
+        size says nothing - the size it would like.
+    */
+    juce::Point<int> embeddedContentSize() const;
     /** The description behind `processor`'s identity, for the detach
         preference to be keyed and persisted by - only an AudioPluginInstance
         (a plugin the format manager created) has one; a built-in processor
