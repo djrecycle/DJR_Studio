@@ -110,6 +110,9 @@ set(DJR_ENGINE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/Lv2TtlInspector.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/Lv2UiLibraryPinning.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/StarterKitSamples.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/synth/SynthParameters.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/synth/SynthEngine.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/synth/SynthPresets.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/project/Project.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/project/ProjectTrackLayout.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/recording/Recorder.cpp
@@ -136,6 +139,7 @@ set(DJR_STUDIO_SOURCES
     src/plugins/PluginManager.cpp
     src/plugins/AudioEditorProcessor.cpp
     src/plugins/MidiSamplerProcessor.cpp
+    src/plugins/SynthProcessor.cpp
     src/plugins/PluginScanner.cpp
     src/plugins/PluginWindow.cpp
     src/project/ProjectManager.cpp
@@ -144,6 +148,8 @@ set(DJR_STUDIO_SOURCES
     src/ui/Knob.cpp
     src/ui/PreviewSynthPanel.cpp
     src/ui/ParameterPanel.cpp
+    src/ui/ParameterKnob.cpp
+    src/ui/SynthEditor.cpp
     src/ui/ZoomScrollBar.cpp
     src/ui/MainComponent.cpp
     src/ui/MenuBarView.cpp
@@ -200,6 +206,13 @@ juce_add_gui_app(djr_studio
 target_sources(djr_studio PRIVATE ${DJR_STUDIO_SOURCES})
 
 target_include_directories(djr_studio PRIVATE src)
+
+# The synth renders every voice sample by sample. Unoptimised it is an order of
+# magnitude slower - enough for a debug build to drop out on a chord - so this
+# one file is compiled for speed whatever the build type.
+set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/synth/SynthEngine.cpp
+    TARGET_DIRECTORY djr_studio
+    PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang>:-O2>")
 
 set_target_properties(djr_studio PROPERTIES
     OUTPUT_NAME "djr_studio")

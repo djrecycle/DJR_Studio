@@ -35,6 +35,11 @@ target_sources(djr_studio_engine_tests PRIVATE
     # The plugin parameter panel: which control a parameter gets, and that the
     # control and the parameter follow each other, need no window.
     ${CMAKE_SOURCE_DIR}/src/ui/ParameterPanel.cpp
+    ${CMAKE_SOURCE_DIR}/src/ui/ParameterKnob.cpp
+    # DJR Synth: the engine is plain arithmetic (in DJR_ENGINE_SOURCES), and the
+    # plugin round it - presets, saved state, the panel - needs no window.
+    ${CMAKE_SOURCE_DIR}/src/plugins/SynthProcessor.cpp
+    ${CMAKE_SOURCE_DIR}/src/ui/SynthEditor.cpp
     ${CMAKE_SOURCE_DIR}/src/plugins/PluginWindow.cpp
     # PluginScanner::getExtraPathsFor() (see its test block in
     # engine_tests.cpp) is plain path logic with no scanning thread ever
@@ -69,6 +74,10 @@ target_sources(djr_studio_engine_tests PRIVATE
     # and no JACK server ever contacted, so it is headless-testable the same
     # way.
     ${CMAKE_SOURCE_DIR}/src/audio/ExternalAppBridge.cpp)
+
+set_source_files_properties(${CMAKE_SOURCE_DIR}/src/plugins/synth/SynthEngine.cpp
+    TARGET_DIRECTORY djr_studio_engine_tests
+    PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang>:-O2>")
 
 target_include_directories(djr_studio_engine_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
 
