@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace djr
 {
@@ -247,7 +248,7 @@ void MidiTrack::renderPatternMode(juce::MidiBuffer& midi, const TrackPlaybackCon
     const auto activePatternNow = getActivePattern();
     const auto patternChanged = activePatternNow != lastRenderedPattern;
 
-    if (! transportPrepared || jumpedBackward || patternChanged)
+    if (std::exchange(strikeAgain, false) || ! transportPrepared || jumpedBackward || patternChanged)
     {
         // Ahead of the notes at the new position, so one that spans the wrap is
         // released and struck again rather than struck twice and left hanging.
@@ -275,7 +276,7 @@ void MidiTrack::renderSongMode(juce::MidiBuffer& midi, const TrackPlaybackContex
 {
     const auto jumpedBackward = context.startBeat + 0.0001 < lastBlockStartBeat;
 
-    if (! transportPrepared || jumpedBackward)
+    if (std::exchange(strikeAgain, false) || ! transportPrepared || jumpedBackward)
     {
         // As in pattern mode: the placements about to be written cannot supply
         // the note-off the previous pass was still waiting for.
@@ -392,6 +393,13 @@ void MidiTrack::sendAllNotesOff(juce::MidiBuffer& midi)
     // tail an earlier take left behind. Only on the way to a stop: sending it
     // every time a loop came round would reset the sustain pedal with it.
     midi.addEvent(juce::MidiMessage::allNotesOff(1), 0);
+}
+
+void MidiTrack::letGoOfNotes()
+{
+    previewSynth.allNotesOff();
+    getChannelSettings().reset();
+    activeNotes.fill(false);
 }
 
 void MidiTrack::resetTransportState()
