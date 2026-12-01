@@ -2,6 +2,7 @@
 
 #include <juce_audio_devices/juce_audio_devices.h>
 
+#include <functional>
 #include <memory>
 
 namespace djr
@@ -28,13 +29,24 @@ namespace BlockSizeGuard
 
     constexpr int usableBlockSize(int reported) noexcept { return reported > 0 ? reported : fallbackBlockSize; }
 
-    std::unique_ptr<juce::AudioIODeviceType> wrap(std::unique_ptr<juce::AudioIODeviceType> type);
+    /** Reworks a list of device names (inputs when the flag is set). */
+    using NameFilter = std::function<juce::StringArray(bool inputs, const juce::StringArray& names)>;
+
+    /** `filter`, when given, decides which of the type's devices are offered
+        and in what order; it is asked again at every scan.
+    */
+    std::unique_ptr<juce::AudioIODeviceType> wrap(std::unique_ptr<juce::AudioIODeviceType> type, NameFilter filter = {});
 
     /** An AudioDeviceManager whose JACK devices are guarded. */
     class DeviceManager final : public juce::AudioDeviceManager
     {
     public:
+        explicit DeviceManager(NameFilter jackNames = {}) : jackFilter(std::move(jackNames)) {}
+
         void createAudioDeviceTypes(juce::OwnedArray<juce::AudioIODeviceType>& types) override;
+
+    private:
+        NameFilter jackFilter;
     };
 }
 

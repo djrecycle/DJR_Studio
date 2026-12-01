@@ -5,11 +5,32 @@
 #include "app/Settings.h"
 #include "utils/Logger.h"
 
+#include <algorithm>
+
 
 namespace djr
 {
 
-AudioEngine::AudioEngine() = default;
+AudioEngine::AudioEngine()
+    : deviceManager([this] (bool inputs, const juce::StringArray& names)
+      {
+          const auto clients = JackServer::getAudioClients(! inputs);
+
+          if (! clients.has_value())
+              return names;
+
+          if (! inputs)
+          {
+              silentJackOutputs = names;
+
+              for (const auto& name : JackDevices::withAudio(names, *clients))
+                  silentJackOutputs.removeString(name);
+          }
+
+          return JackDevices::toOffer(names, *clients);
+      })
+{
+}
 
 AudioEngine::~AudioEngine()
 {
@@ -20,6 +41,12 @@ namespace
 {
     constexpr auto deviceStateKey = "audioDeviceState";
     constexpr auto bufferSizeKey = "audioBufferSize";
+
+    // How often to look for an unplugged JACK device: each look opens a
+    // short-lived client, so one that stays away is looked for less often.
+    constexpr int recoveryIntervalMs = 1000;
+    constexpr int slowRecoveryIntervalMs = 3000;
+    constexpr int quickRecoveryChecks = 60;
 }
 
 bool AudioEngine::initialise()
@@ -30,6 +57,13 @@ bool AudioEngine::initialise()
 
     if (const auto text = Settings::get(deviceStateKey); text.isNotEmpty())
         saved = juce::parseXML(text);
+
+    // Read before anything is opened: JUCE rewrites its own copy as it goes.
+    if (saved != nullptr && saved->getStringAttribute("deviceType") == "JACK")
+    {
+        jackOutput.set(saved->getStringAttribute("audioOutputDeviceName"));
+        jackInput.set(saved->getStringAttribute("audioInputDeviceName"));
+    }
 
     auto error = deviceManager.initialise(maxInputChannels, 2, saved.get(), true);
 
@@ -57,7 +91,13 @@ bool AudioEngine::initialise()
     // reopens on whichever JACK client sorts first, which can be PipeWire's
     // "Dummy" sink: point it back at real hardware.
     if (isUsingJack())
+    {
+        // Saved by a version that offered clients with nothing but MIDI ports.
+        if (silentJackOutputs.contains(jackOutput.get()))
+            jackOutput.forget();
+
         connectJackToHardware();
+    }
 
     deviceManager.addAudioCallback(this);
     applySavedBufferSize();
@@ -67,6 +107,7 @@ bool AudioEngine::initialise()
 
     deviceManager.addChangeListener(this);
     initialised = true;
+    watchForChosenJackOutput();
 
     Logger::write("Audio engine initialised: " + getAudioStatus());
     return true;
@@ -74,6 +115,8 @@ bool AudioEngine::initialise()
 
 void AudioEngine::shutdown()
 {
+    stopTimer();
+
     if (initialised)
         deviceManager.removeChangeListener(this);
 
@@ -96,40 +139,189 @@ void AudioEngine::connectJackToHardware()
         return;
 
     auto setup = deviceManager.getAudioDeviceSetup();
-    const auto playback = JackServer::findHardwareClient(true);
-    const auto capture = JackServer::findHardwareClient(false);
     auto changed = false;
 
-    if (playback.isNotEmpty() && setup.outputDeviceName != playback)
+    const auto connect = [&] (bool input, juce::String& name)
     {
-        setup.outputDeviceName = playback;
-        changed = true;
-    }
+        const auto& choice = input ? jackInput : jackOutput;
+        const auto clients = JackServer::getAudioClients(! input);
 
-    if (capture.isNotEmpty() && setup.inputDeviceName != capture)
-    {
-        setup.inputDeviceName = capture;
-        changed = true;
-    }
+        if (choice.isNone() || ! clients.has_value())
+            return;
+
+        const auto target = JackDevices::choose(choice.get(), *clients);
+
+        if (target.isNotEmpty() && name != target)
+        {
+            name = target;
+            changed = true;
+        }
+    };
+
+    connect(false, setup.outputDeviceName);
+    connect(true, setup.inputDeviceName);
 
     if (changed)
     {
-        const auto error = deviceManager.setAudioDeviceSetup(setup, true);
-        Logger::write("JACK connected to hardware (" + playback + " / " + capture + ")"
+        rescanJackDevices();
+
+        // Not as a chosen device: standing in for one that is unplugged must
+        // not be what the next start, or plugging it back in, goes by.
+        const auto error = deviceManager.setAudioDeviceSetup(setup, false);
+        Logger::write("JACK connected to " + setup.outputDeviceName + " / " + setup.inputDeviceName
                       + (error.isNotEmpty() ? ": " + error : juce::String()));
+    }
+
+    noteJackStandIns();
+}
+
+void AudioEngine::rescanJackDevices()
+{
+    for (auto* type : deviceManager.getAvailableDeviceTypes())
+        if (type->getTypeName() == "JACK")
+            type->scanForDevices();
+}
+
+void AudioEngine::noteJackStandIns()
+{
+    if (! isUsingJack())
+        return;
+
+    const auto setup = deviceManager.getAudioDeviceSetup();
+    jackOutput.openedInstead(setup.outputDeviceName);
+    jackInput.openedInstead(setup.inputDeviceName);
+}
+
+void AudioEngine::watchForChosenJackOutput()
+{
+    if (isTimerRunning() || deviceManager.getCurrentAudioDeviceType() != "JACK")
+        return;
+
+    const auto chosen = jackOutput.get();
+    const auto open = deviceManager.getAudioDeviceSetup().outputDeviceName;
+
+    // Nothing chosen yet is fine, unless it was for want of anything audible.
+    if (jackOutput.isNone() || (! jackOutput.isMade() && ! silentJackOutputs.contains(open)))
+        return;
+
+    const auto* device = deviceManager.getCurrentAudioDevice();
+    const auto onChosen = device != nullptr && open == chosen;
+
+    if (onChosen && ! device->getActiveOutputChannels().isZero())
+        return;
+
+    jackRecovery = {};
+    jackRecoveringTo = chosen;
+    jackRecoveryChecks = 0;
+
+    if (! onChosen)
+        jackRecovery.startedWithout();
+
+    // The first look is taken now, not in a second: a cable pushed back in by
+    // then would look as if it had never been out.
+    startTimer(recoveryIntervalMs);
+    timerCallback();
+}
+
+void AudioEngine::timerCallback()
+{
+    // Something else was picked in the meantime.
+    if (deviceManager.getCurrentAudioDeviceType() != "JACK" || jackOutput.get() != jackRecoveringTo)
+    {
+        stopTimer();
+        return;
+    }
+
+    const auto clients = JackServer::getAudioClients(true);
+    const auto isThere = clients.has_value()
+                             && std::any_of(clients->begin(), clients->end(),
+                                            [this] (const auto& client) { return client.name == jackRecoveringTo; });
+
+    switch (jackRecovery.step(isThere))
+    {
+        case JackDevices::Recovery::Action::wait:
+            if (clients.has_value()
+                && JackDevices::betterStandIn(deviceManager.getAudioDeviceSetup().outputDeviceName, jackRecoveringTo, *clients).isNotEmpty())
+                connectJackToHardware();
+
+            if (++jackRecoveryChecks == quickRecoveryChecks)
+                startTimer(slowRecoveryIntervalMs);
+            break;
+
+        case JackDevices::Recovery::Action::finished:
+            stopTimer();
+            break;
+
+        case JackDevices::Recovery::Action::reopen:
+        {
+            auto setup = deviceManager.getAudioDeviceSetup();
+            setup.outputDeviceName = jackRecoveringTo;
+
+            // Closed first: asking for the setup it already has does nothing.
+            deviceManager.closeAudioDevice();
+
+            rescanJackDevices();
+
+            if (const auto inputs = JackServer::getAudioClients(false); inputs.has_value() && jackInput.get().isNotEmpty())
+                setup.inputDeviceName = JackDevices::choose(jackInput.get(), *inputs);
+
+            const auto error = deviceManager.setAudioDeviceSetup(setup, false);
+            noteJackStandIns();
+            Logger::write("JACK output " + jackRecoveringTo + (error.isEmpty() ? " is back" : ": " + error));
+
+            if (error.isEmpty())
+            {
+                stopTimer();
+            }
+            else
+            {
+                jackRecovery.startedWithout();
+                startTimer(slowRecoveryIntervalMs);
+            }
+
+            break;
+        }
     }
 }
 
 void AudioEngine::changeListenerCallback(juce::ChangeBroadcaster* source)
 {
     if (source == &deviceManager)
+    {
+        if (isUsingJack())
+        {
+            const auto setup = deviceManager.getAudioDeviceSetup();
+
+            // Never a choice: it is only open when there is nothing else.
+            if (! silentJackOutputs.contains(setup.outputDeviceName))
+                jackOutput.nowOpen(setup.outputDeviceName);
+
+            jackInput.nowOpen(setup.inputDeviceName);
+        }
+
         saveDeviceState();
+        watchForChosenJackOutput();
+    }
 }
 
 void AudioEngine::saveDeviceState()
 {
-    if (auto xml = deviceManager.createStateXml())
-        Settings::set(deviceStateKey, xml->toString(juce::XmlElement::TextFormat().singleLine().withoutHeader()));
+    auto xml = deviceManager.createStateXml();
+
+    if (xml == nullptr)
+        return;
+
+    // Not whatever stands in for the chosen devices while they are unplugged.
+    if (xml->getStringAttribute("deviceType") == "JACK")
+    {
+        if (jackOutput.isMade())
+            xml->setAttribute("audioOutputDeviceName", jackOutput.get());
+
+        if (jackInput.isMade())
+            xml->setAttribute("audioInputDeviceName", jackInput.get());
+    }
+
+    Settings::set(deviceStateKey, xml->toString(juce::XmlElement::TextFormat().singleLine().withoutHeader()));
 }
 
 void AudioEngine::applySavedBufferSize()
@@ -231,6 +423,7 @@ void AudioEngine::switchToJack()
     setup.outputChannels.setRange(0, 2, true);
 
     deviceManager.setAudioDeviceSetup(setup, true);
+    noteJackStandIns();
 }
 
 juce::AudioDeviceManager& AudioEngine::getDeviceManager() noexcept

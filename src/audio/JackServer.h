@@ -1,7 +1,10 @@
 #pragma once
 
+#include "JackDevices.h"
+
 #include <juce_core/juce_core.h>
 #include <optional>
+#include <vector>
 
 namespace djr
 {
@@ -30,11 +33,10 @@ namespace JackServer
     /** Asks the server for a new period. True when the server accepted it. */
     bool setBufferSize(int frames);
 
-    /** The client owning the first physical audio port - a sound card or a
-        Bluetooth headset rather than a virtual sink - that plays (`playback`)
-        or captures (`! playback`) sound. Empty when there is none.
+    /** The clients with audio ports that play (`playback`) or provide
+        (`! playback`) sound, or nothing when no JACK server can be reached.
     */
-    juce::String findHardwareClient(bool playback);
+    std::optional<std::vector<JackDevices::Client>> getAudioClients(bool playback);
 }
 
 } // namespace djr

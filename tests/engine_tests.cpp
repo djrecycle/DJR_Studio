@@ -36,6 +36,7 @@
 #include "plugins/Lv2TtlInspector.h"
 #include "plugins/Lv2UiLibraryPinning.h"
 #include "audio/BlockSizeGuard.h"
+#include "audio/JackDevices.h"
 #include "plugins/MidiSamplerProcessor.h"
 #include "plugins/PluginScanner.h"
 #include "plugins/StarterKitSamples.h"
@@ -7126,6 +7127,99 @@ int main()
         }
 
         manager.removeAudioCallback(&counter);
+    }
+
+    // --- Which JACK client the app opens on ----------------------------------
+    // JUCE offers every client with any port at all, so PipeWire's MIDI bridge
+    // could be picked as the output (silence), the first sound card replaced
+    // the one that was chosen, and one plugged back in stayed unconnected.
+    {
+        namespace Jack = djr::JackDevices;
+        using Action = Jack::Recovery::Action;
+
+        const std::vector<Jack::Client> outputs { { "Dummy", false }, { "V8-Bluetooth", true }, { "mvsiicon B1 usb audio", true } };
+        const juce::StringArray listed { "Midi-Bridge", "Dummy", "BLE MIDI 1", "V8-Bluetooth", "mvsiicon B1 usb audio" };
+
+        const auto offered = Jack::withAudio(listed, outputs);
+        check(! offered.contains("Midi-Bridge") && ! offered.contains("BLE MIDI 1"),
+              "jack devices: a client with only MIDI ports is not offered");
+        check(offered == juce::StringArray({ "V8-Bluetooth", "mvsiicon B1 usb audio", "Dummy" }),
+              "jack devices: hardware is offered before virtual sinks");
+        check(Jack::clientOfPort("Midi-Bridge:Midi Through: Port-0 (playback)") == "Midi-Bridge",
+              "jack devices: a colon in the port name is not part of the client");
+
+        check(Jack::choose("mvsiicon B1 usb audio", outputs) == "mvsiicon B1 usb audio",
+              "jack devices: the chosen card is kept over the first one found");
+        check(Jack::choose("Dummy", outputs) == "Dummy", "jack devices: a chosen virtual sink is kept too");
+        check(Jack::choose("Midi-Bridge", outputs) == "V8-Bluetooth", "jack devices: a client without audio is replaced by hardware");
+        check(Jack::choose("unplugged", outputs) == "V8-Bluetooth", "jack devices: a missing card falls back to hardware");
+        check(Jack::choose("unplugged", { { "Dummy", false } }).isEmpty(), "jack devices: no hardware, nothing to choose");
+
+        check(Jack::toOffer(listed, outputs) == offered, "jack devices: with audio clients, only those are listed");
+        check(Jack::toOffer({ "Midi-Bridge" }, {}) == juce::StringArray("Midi-Bridge"),
+              "jack devices: with none the list is not emptied, which would leave JACK for ALSA");
+
+        check(Jack::betterStandIn("Midi-Bridge", "unplugged", outputs) == "V8-Bluetooth",
+              "jack devices: a silent stand-in gives way to hardware that is plugged in");
+        check(Jack::betterStandIn("Dummy", "unplugged", outputs) == "V8-Bluetooth", "jack devices: and so does a virtual sink");
+        check(Jack::betterStandIn("V8-Bluetooth", "unplugged", outputs).isEmpty(), "jack devices: one sound card does not give way to another");
+        check(Jack::betterStandIn("unplugged", "unplugged", outputs).isEmpty(),
+              "jack devices: a chosen card unplugged while open is waited for");
+        check(Jack::betterStandIn("Dummy", "unplugged", { { "Dummy", false } }).isEmpty(), "jack devices: no hardware, no better stand-in");
+
+        Jack::Recovery replugged;
+        check(replugged.step(false) == Action::wait && replugged.step(false) == Action::wait,
+              "jack devices: waits while the card is gone");
+        check(replugged.step(true) == Action::reopen, "jack devices: a card plugged back in is reopened");
+        check(replugged.step(true) == Action::finished, "jack devices: and only once");
+
+        Jack::Recovery byHand;
+        check(byHand.step(true) == Action::finished, "jack devices: disconnecting by hand in a patchbay is left alone");
+
+        Jack::Recovery startedWithout;
+        startedWithout.startedWithout();
+        check(startedWithout.step(true) == Action::reopen, "jack devices: a card that turns up after the start is opened");
+
+        Jack::Choice choice;
+        choice.set("mvsiicon B1 usb audio");
+        choice.openedInstead("V8-Bluetooth");
+        choice.nowOpen("V8-Bluetooth");
+        check(choice.get() == "mvsiicon B1 usb audio",
+              "jack devices: a stand-in is not taken for the choice, however often it is reported");
+        choice.nowOpen("Dummy");
+        check(choice.get() == "Dummy", "jack devices: picking something else is");
+        choice.openedInstead("Dummy");
+        choice.nowOpen("V8-Bluetooth");
+        check(choice.get() == "V8-Bluetooth", "jack devices: and so is picking again after the choice was opened");
+
+        choice.nowOpen({});
+        check(choice.isNone() && choice.isMade(), "jack devices: picking no device at all is a choice");
+
+        Jack::Choice none;
+        none.openedInstead("V8-Bluetooth");
+        none.nowOpen("V8-Bluetooth");
+        check(! none.isNone() && none.get() == "V8-Bluetooth", "jack devices: with nothing chosen yet, what was opened becomes the choice");
+
+        // Through the device type JUCE sees: names, index and default agree.
+        struct ListType final : juce::AudioIODeviceType
+        {
+            ListType() : AudioIODeviceType("JACK") {}
+            void scanForDevices() override {}
+            juce::StringArray getDeviceNames(bool) const override { return { "Midi-Bridge", "card" }; }
+            int getDefaultDeviceIndex(bool) const override { return 0; }
+            int getIndexOfDevice(juce::AudioIODevice*, bool) const override { return 1; }
+            bool hasSeparateInputsAndOutputs() const override { return true; }
+            juce::AudioIODevice* createDevice(const juce::String&, const juce::String&) override { return nullptr; }
+        };
+
+        auto filtered = djr::BlockSizeGuard::wrap(std::make_unique<ListType>(), [] (bool, const juce::StringArray& names)
+        {
+            return Jack::withAudio(names, { { "card", true } });
+        });
+
+        filtered->scanForDevices();
+        check(filtered->getDeviceNames(false) == juce::StringArray("card"), "jack devices: the device list is filtered");
+        check(filtered->getIndexOfDevice(nullptr, false) == 0, "jack devices: the open device's index is its place in the filtered list");
     }
 
     // --- Send controls on the mixer strip ------------------------------------

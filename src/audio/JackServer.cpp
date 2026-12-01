@@ -112,29 +112,39 @@ bool setBufferSize(int frames)
     return client.get() != nullptr && api().setSize(client.get(), static_cast<std::uint32_t>(frames)) == 0;
 }
 
-juce::String findHardwareClient(bool playback)
+std::optional<std::vector<JackDevices::Client>> getAudioClients(bool playback)
 {
     ScopedClient client;
 
     if (client.get() == nullptr || api().getPorts == nullptr)
-        return {};
+        return std::nullopt;
 
     // A port that plays sound is one we write into: a JACK *input*.
-    const auto flags = jackPortIsPhysical | (playback ? jackPortIsInput : jackPortIsOutput);
-    const auto** ports = api().getPorts(client.get(), nullptr, jackDefaultAudioType, flags);
+    const auto direction = playback ? jackPortIsInput : jackPortIsOutput;
 
-    if (ports == nullptr)
-        return {};
+    const auto clientNames = [&] (unsigned long flags)
+    {
+        juce::StringArray names;
 
-    juce::String name;
+        if (const auto** ports = api().getPorts(client.get(), nullptr, jackDefaultAudioType, flags))
+        {
+            for (int i = 0; ports[i] != nullptr; ++i)
+                names.addIfNotAlreadyThere(JackDevices::clientOfPort(juce::String::fromUTF8(ports[i])));
 
-    if (ports[0] != nullptr)
-        name = juce::String::fromUTF8(ports[0]).upToLastOccurrenceOf(":", false, false);
+            if (api().free != nullptr)
+                api().free(ports);
+        }
 
-    if (api().free != nullptr)
-        api().free(ports);
+        return names;
+    };
 
-    return name;
+    const auto physical = clientNames(direction | jackPortIsPhysical);
+    std::vector<JackDevices::Client> clients;
+
+    for (const auto& name : clientNames(direction))
+        clients.push_back({ name, physical.contains(name) });
+
+    return clients;
 }
 
 } // namespace JackServer
