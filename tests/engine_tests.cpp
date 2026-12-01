@@ -57,6 +57,7 @@
 #include <cstdlib>
 #include <string>
 #include <iostream>
+#include <set>
 
 namespace
 {
@@ -271,6 +272,65 @@ namespace
         using juce::AudioProcessor::processBlock;
         double getTailLengthSeconds() const override { return 0.0; }
         bool acceptsMidi() const override { return false; }
+        bool producesMidi() const override { return false; }
+        juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+        bool hasEditor() const override { return false; }
+        int getNumPrograms() override { return 0; }
+        int getCurrentProgram() override { return 0; }
+        void setCurrentProgram(int) override {}
+        const juce::String getProgramName(int) override { return {}; }
+        void changeProgramName(int, const juce::String&) override {}
+        void getStateInformation(juce::MemoryBlock&) override {}
+        void setStateInformation(const void*, int) override {}
+        void fillInPluginDescription(juce::PluginDescription&) const override {}
+    };
+
+    /** An instrument that sounds for exactly as long as it holds a note, the
+        way a synth with an endless sustain does. It obeys nothing but note-offs
+        and the pedal, so a catch-all message alone does not let it off.
+    */
+    class FakeInstrument final : public juce::AudioPluginInstance
+    {
+    public:
+        FakeInstrument() { setPlayConfigDetails(0, 2, ::sampleRate, ::blockSize); }
+
+        void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override
+        {
+            ++blocks;
+
+            for (const auto metadata : midi)
+            {
+                const auto message = metadata.getMessage();
+
+                if (message.isNoteOn())
+                    held.insert(message.getNoteNumber());
+                else if (message.isNoteOff())
+                    held.erase(message.getNoteNumber());
+                else if (message.isSustainPedalOn())
+                    pedal = true;
+                else if (message.isSustainPedalOff())
+                    pedal = false;
+                else if (message.isAllSoundOff())
+                    ++soundsOff;
+            }
+
+            buffer.clear();
+
+            if (! held.empty() || pedal)
+                for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
+                    juce::FloatVectorOperations::fill(buffer.getWritePointer(channel), 0.5f, buffer.getNumSamples());
+        }
+
+        std::set<int> held;
+        bool pedal = false;
+        int blocks = 0, soundsOff = 0;
+
+        const juce::String getName() const override { return "Fake Instrument"; }
+        void prepareToPlay(double, int) override {}
+        void releaseResources() override {}
+        using juce::AudioProcessor::processBlock;
+        double getTailLengthSeconds() const override { return 0.0; }
+        bool acceptsMidi() const override { return true; }
         bool producesMidi() const override { return false; }
         juce::AudioProcessorEditor* createEditor() override { return nullptr; }
         bool hasEditor() const override { return false; }
@@ -2417,6 +2477,113 @@ int main()
             const auto restored = djr::MidiNote::fromVar(notes.getReference(0).toVar());
             check(restored.muted, "the muted flag survives a save and load");
         }
+    }
+
+    // --- A track silenced while a note is held does not keep it ---------------
+    // Mute returned before the instrument and solo skipped the track outright,
+    // so the note-off that came meanwhile never arrived and the note droned on
+    // once the track could be heard again.
+    for (const auto solo : { false, true })
+    {
+        const juce::String how = solo ? "hanging notes: solo elsewhere: " : "hanging notes: mute: ";
+
+        djr::Mixer mixer;
+        mixer.prepare(sampleRate, blockSize);
+        auto* track = findFirstMidiTrack(mixer);
+        auto* other = findFirstAudioTrack(mixer);
+        check(track != nullptr && other != nullptr, how + "there are tracks to try it on");
+
+        if (track == nullptr || other == nullptr)
+            continue;
+
+        const auto index = [&]
+        {
+            for (int i = 0; i < mixer.getNumTracks(); ++i)
+                if (mixer.getTrack(i) == track)
+                    return i;
+
+            return -1;
+        }();
+
+        const auto silence = [&] (bool silent) { solo ? other->setSoloed(silent) : track->setMuted(silent); };
+        const auto send = [&] (std::initializer_list<juce::MidiMessage> messages)
+        {
+            juce::MidiBuffer midi;
+
+            for (const auto& message : messages)
+                midi.addEvent(message, 0);
+
+            return renderPeak(mixer, false, 2, nullptr, 0.0, &midi);
+        };
+
+        auto owned = std::make_unique<FakeInstrument>();
+        auto* instrument = owned.get();
+        track->setInstrument(std::move(owned));
+        track->setClipNotes({});
+        mixer.setLiveMidiTarget(index);
+
+        // A key held while the track is silenced, and let go of meanwhile.
+        check(! isSilent(send({ juce::MidiMessage::noteOn(1, 60, 0.9f) })), how + "a held key sounds");
+        silence(true);
+        check(isSilent(send({})), how + "nothing is heard while silenced");
+        check(instrument->held.empty(), how + "the instrument is told to let go");
+        check(instrument->soundsOff > 0, how + "and to drop what is still ringing");
+        send({ juce::MidiMessage::noteOff(1, 60) });
+        silence(false);
+        check(isSilent(send({})), how + "the note is not there afterwards");
+
+        // Every channel, and the pedal, which holds notes of its own.
+        send({ juce::MidiMessage::noteOn(3, 40, 0.9f), juce::MidiMessage::controllerEvent(3, 64, 127) });
+        silence(true);
+        send({});
+        silence(false);
+        check(isSilent(send({})) && ! instrument->pedal, how + "nor are other channels or the sustain pedal");
+
+        // Silenced, it costs nothing: one block to let go, then none.
+        send({ juce::MidiMessage::noteOn(1, 60, 0.9f) });
+        silence(true);
+        const auto before = instrument->blocks;
+        renderPeak(mixer, false, 20);
+        check(instrument->blocks == before + 1, how + "the instrument runs once more and then rests");
+        silence(false);
+
+        // Keys pressed again are heard as usual.
+        check(! isSilent(send({ juce::MidiMessage::noteOn(1, 62, 0.9f) })), how + "playing afterwards works");
+        check(isSilent(send({ juce::MidiMessage::noteOff(1, 62) })) || instrument->held.empty(), how + "and stops when let go");
+
+        // The sequence: silenced inside a note, heard again after its end.
+        juce::Array<djr::MidiNote> notes;
+        notes.add({ 64, 0.9f, 0.0, 1.0, false });
+        track->setClipNotes(notes);
+        renderPeak(mixer, false, 2);
+        check(! isSilent(renderPeak(mixer, true, 4, nullptr, 0.0)), how + "a sequenced note sounds");
+        silence(true);
+        renderPeak(mixer, true, 4, nullptr, 1.5);
+        silence(false);
+        check(isSilent(renderPeak(mixer, true, 4, nullptr, 2.0)), how + "a sequenced note that ended meanwhile is gone");
+
+        // A pad still being held when the track comes back is heard again.
+        notes.getReference(0).lengthBeats = 4.0;
+        track->setClipNotes(notes);
+        renderPeak(mixer, false, 2);
+        renderPeak(mixer, true, 4, nullptr, 0.0);
+        silence(true);
+        check(isSilent(renderPeak(mixer, true, 4, nullptr, 1.0)), how + "a long note is silent while silenced");
+        silence(false);
+        check(! isSilent(renderPeak(mixer, true, 4, nullptr, 2.0)), how + "and heard again if it is still being held");
+        renderPeak(mixer, false, 2);
+        check(instrument->held.empty(), how + "and let go of when the transport stops");
+
+        // The same with the preview synth, for a track without an instrument.
+        track->setInstrument(nullptr);
+        renderPeak(mixer, false, 90);
+        check(! isSilent(send({ juce::MidiMessage::noteOn(1, 60, 0.9f) })), how + "the preview synth sounds");
+        silence(true);
+        send({ juce::MidiMessage::noteOff(1, 60) });
+        renderPeak(mixer, false, 90);
+        silence(false);
+        renderPeak(mixer, false, 1);
+        check(isSilent(renderPeak(mixer, false, 2)), how + "the preview synth lets go too");
     }
 
     // --- Metronome and count-in ---------------------------------------------

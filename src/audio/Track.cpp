@@ -1,5 +1,6 @@
 #include "Track.h"
 
+#include <utility>
 #include <cmath>
 
 namespace djr
@@ -641,6 +642,14 @@ void Track::processAudio(juce::AudioBuffer<float>& buffer,
     // faders should still show what the automation is doing on a muted track.
     readAutomation(context, buffer.getNumSamples());
 
+    unprocessed = false;
+
+    if (instrumentReleased && ! isMuted())
+    {
+        instrumentReleased = false;
+        strikeHeldNotesAgain();
+    }
+
     // Live playing is merged before rendering so the instrument - or the
     // preview synth - hears the keyboard as well as the sequence.
     if (context.liveMidi != nullptr && ! context.liveMidi->isEmpty())
@@ -667,6 +676,7 @@ void Track::processAudio(juce::AudioBuffer<float>& buffer,
 
     if (isMuted())
     {
+        releaseInstrument(buffer, midi);
         buffer.clear();
         midi.clear();
 
@@ -685,6 +695,8 @@ void Track::processAudio(juce::AudioBuffer<float>& buffer,
     // would apply every effect twice.
     if (! playingFrozen)
     {
+        followInstrumentNotes(midi);
+
         {
             // Instrument first: it is what turns this track's MIDI into audio.
             const juce::SpinLock::ScopedTryLockType scoped(instrumentLock);
@@ -725,6 +737,86 @@ void Track::processAudio(juce::AudioBuffer<float>& buffer,
 
     applyLevels(buffer);
     updatePeak(buffer);
+}
+
+void Track::processSilenced(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    if (! std::exchange(unprocessed, true))
+        letGoOfNotes();
+
+    releaseInstrument(buffer, midi);
+}
+
+void Track::followInstrumentNotes(const juce::MidiBuffer& midi) noexcept
+{
+    for (const auto metadata : midi)
+    {
+        const auto message = metadata.getMessage();
+
+        if (message.getChannel() < 1)
+            continue;
+
+        const auto channel = static_cast<size_t>(message.getChannel() - 1);
+        auto& notes = instrumentNotes[channel];
+        instrumentChannels.set(channel);
+
+        if (message.isNoteOn())
+            notes.set(static_cast<size_t>(message.getNoteNumber()));
+        else if (message.isNoteOff())
+            notes.reset(static_cast<size_t>(message.getNoteNumber()));
+        else if (message.isSustainPedalOn())
+            instrumentPedals.set(channel);
+        else if (message.isSustainPedalOff())
+            instrumentPedals.reset(channel);
+    }
+}
+
+void Track::releaseInstrument(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    if (instrumentChannels.none())
+        return;
+
+    // Missing the lock only puts it off until the next block.
+    const juce::SpinLock::ScopedTryLockType scoped(instrumentLock);
+
+    if (! scoped.isLocked())
+        return;
+
+    if (instrument != nullptr)
+    {
+        buffer.clear();
+        midi.clear();
+
+        for (int channel = 1; channel <= 16; ++channel)
+        {
+            const auto index = static_cast<size_t>(channel - 1);
+
+            if (! instrumentChannels[index])
+                continue;
+
+            if (instrumentPedals[index])
+                midi.addEvent(juce::MidiMessage::controllerEvent(channel, 64, 0), 0);
+
+            // One by one, as not every plugin knows the two messages after
+            // them - which are there for the tails still ringing, or they
+            // would go on from here once the track is heard again.
+            for (int pitch = 0; pitch < 128; ++pitch)
+                if (instrumentNotes[index][static_cast<size_t>(pitch)])
+                    midi.addEvent(juce::MidiMessage::noteOff(channel, pitch), 0);
+
+            midi.addEvent(juce::MidiMessage::allNotesOff(channel), 0);
+            midi.addEvent(juce::MidiMessage::allSoundOff(channel), 0);
+        }
+
+        PluginChain::processWithChannelAdaptation(*instrument, buffer, midi, instrumentScratch);
+        buffer.clear();
+        midi.clear();
+    }
+
+    instrumentNotes.fill({});
+    instrumentPedals.reset();
+    instrumentChannels.reset();
+    instrumentReleased = true;
 }
 
 void Track::readAutomation(const TrackPlaybackContext& context, int numSamples) noexcept

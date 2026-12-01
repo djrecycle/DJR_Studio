@@ -339,7 +339,14 @@ void Mixer::process(juce::AudioBuffer<float>& output, const TrackPlaybackContext
         auto& track = tracks[static_cast<size_t>(index)];
 
         if (! audible[static_cast<size_t>(index)])
+        {
+            // Not while one track is rendered on its own: that starts and ends
+            // with every track prepared afresh.
+            if (! isolating)
+                track->processSilenced(scratchBuffer, scratchMidi);
+
             continue;
+        }
 
         const auto receivesLiveMidi = anyArmed ? track->isRecordArmed() : index == target;
 

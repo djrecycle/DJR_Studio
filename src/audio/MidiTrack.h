@@ -71,6 +71,8 @@ protected:
     void renderAudio(juce::AudioBuffer<float>& buffer,
                      juce::MidiBuffer& midi,
                      const TrackPlaybackContext& context) override;
+    void letGoOfNotes() override;
+    void strikeHeldNotesAgain() override { strikeAgain = true; }
 
 private:
     static constexpr int maxPlacements = 256;
@@ -110,6 +112,7 @@ private:
     double lastBlockStartBeat = 0.0;
     bool transportPrepared = false;
     bool wasPlaying = false;
+    bool strikeAgain = false;
     /** Pattern mode's own audition selector last rendered. Switching it while
         playing points emitNotes at a different sequence with no obligation to
         supply the note-off a held note is still waiting for, so that has to

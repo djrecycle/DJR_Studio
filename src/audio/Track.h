@@ -10,6 +10,7 @@
 #include <juce_core/juce_core.h>
 #include <array>
 #include <atomic>
+#include <bitset>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -260,6 +261,12 @@ public:
                               const TrackPlaybackContext& context,
                               juce::AudioBuffer<float>* preFaderOut = nullptr);
 
+    /** In place of processAudio while another track's solo keeps this one from
+        being heard. Lets go of every note the first time and costs nothing
+        after that; `buffer` and `midi` are only borrowed. Audio thread.
+    */
+    void processSilenced(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi);
+
     /** Runs the insert chain, and nothing else, over `buffer`: what
         processAudio does between the instrument and the EQ, and all the
         master needs from the track that holds its inserts. Audio thread.
@@ -272,7 +279,24 @@ protected:
                              const TrackPlaybackContext& context);
     void updatePeak(const juce::AudioBuffer<float>& buffer) noexcept;
 
+    /** The track is about to go unprocessed: drop whatever it makes sound
+        itself, as opposed to its instrument.
+    */
+    virtual void letGoOfNotes() {}
+    /** It is heard again after its instrument was told to let go: strike what
+        the sequence is still holding once more.
+    */
+    virtual void strikeHeldNotesAgain() {}
+
 private:
+    /** Notes what `midi` leaves the instrument holding. */
+    void followInstrumentNotes(const juce::MidiBuffer& midi) noexcept;
+    /** Runs the instrument for one block that ends everything it was playing.
+        A note-off that comes while the track cannot be heard never reaches it,
+        so without this the note would still be there afterwards.
+    */
+    void releaseInstrument(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi);
+
     /** One plugin parameter this block wants written, gathered before the plugin
         locks are taken so the read and the write never nest.
     */
@@ -309,6 +333,12 @@ private:
     std::unique_ptr<juce::AudioPluginInstance> instrument;
     juce::AudioBuffer<float> instrumentScratch;
     std::atomic<bool> instrumentPresent { false };
+    // What the instrument has been given since it was last silenced. Audio
+    // thread only.
+    std::array<std::bitset<128>, 16> instrumentNotes;
+    std::bitset<16> instrumentPedals, instrumentChannels;
+    bool instrumentReleased = false;
+    bool unprocessed = false;
     std::atomic<double> preparedSampleRate { 44100.0 };
     std::atomic<int> preparedBlockSize { 512 };
     std::atomic<bool> inputMonitoring { false };
