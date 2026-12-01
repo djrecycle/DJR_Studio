@@ -11,6 +11,7 @@ namespace
     public:
         explicit GuardedDevice(std::unique_ptr<juce::AudioIODevice> deviceToGuard)
             : AudioIODevice(deviceToGuard->getName(), deviceToGuard->getTypeName()),
+              openName(std::make_shared<const juce::String>(deviceToGuard->getName())),
               device(std::move(deviceToGuard))
         {
         }
@@ -22,6 +23,8 @@ namespace
         }
 
         juce::AudioIODevice* getDevice() const noexcept { return device.get(); }
+        /** The device's name, for as long as the device exists. */
+        std::weak_ptr<const juce::String> getOpenName() const { return openName; }
 
         int getCurrentBufferSizeSamples() override { return BlockSizeGuard::usableBlockSize(device->getCurrentBufferSizeSamples()); }
         int getDefaultBufferSize() override        { return BlockSizeGuard::usableBlockSize(device->getDefaultBufferSize()); }
@@ -100,6 +103,7 @@ namespace
             callback->audioDeviceIOCallbackWithContext(inputs, numInputs, outputs, numOutputs, numSamples, context);
         }
 
+        std::shared_ptr<const juce::String> openName;
         std::unique_ptr<juce::AudioIODevice> device;
         /** Only changed while the device is stopped, so the audio thread never
             sees it change.
@@ -113,17 +117,42 @@ namespace
                                     private juce::AudioIODeviceType::Listener
     {
     public:
-        explicit GuardedDeviceType(std::unique_ptr<juce::AudioIODeviceType> typeToGuard)
-            : AudioIODeviceType(typeToGuard->getTypeName()), type(std::move(typeToGuard))
+        GuardedDeviceType(std::unique_ptr<juce::AudioIODeviceType> typeToGuard, BlockSizeGuard::NameFilter namesToOffer)
+            : AudioIODeviceType(typeToGuard->getTypeName()), type(std::move(typeToGuard)), filter(std::move(namesToOffer))
         {
             type->addListener(this);
         }
 
         ~GuardedDeviceType() override { type->removeListener(this); }
 
-        void scanForDevices() override                                  { type->scanForDevices(); }
-        juce::StringArray getDeviceNames(bool inputs) const override    { return type->getDeviceNames(inputs); }
-        int getDefaultDeviceIndex(bool forInput) const override         { return type->getDefaultDeviceIndex(forInput); }
+        void scanForDevices() override
+        {
+            type->scanForDevices();
+
+            if (filter != nullptr)
+            {
+                inputNames = filter(true, type->getDeviceNames(true));
+                outputNames = filter(false, type->getDeviceNames(false));
+
+                // JUCE replaces an open device it finds missing from the list
+                // with the first one that is there - another sound card, in
+                // the middle of a session. Unplugged, it just stays silent.
+                if (const auto name = openDevice.lock())
+                    outputNames.addIfNotAlreadyThere(*name);
+            }
+        }
+
+        juce::StringArray getDeviceNames(bool inputs) const override
+        {
+            return filter != nullptr ? (inputs ? inputNames : outputNames) : type->getDeviceNames(inputs);
+        }
+
+        int getDefaultDeviceIndex(bool forInput) const override
+        {
+            // The filter puts what should be opened by default first.
+            return filter != nullptr ? 0 : type->getDefaultDeviceIndex(forInput);
+        }
+
         bool hasSeparateInputsAndOutputs() const override               { return type->hasSeparateInputsAndOutputs(); }
 
         int getIndexOfDevice(juce::AudioIODevice* device, bool asInput) const override
@@ -132,27 +161,37 @@ namespace
             if (auto* guarded = dynamic_cast<GuardedDevice*>(device))
                 device = guarded->getDevice();
 
-            return type->getIndexOfDevice(device, asInput);
+            const auto index = type->getIndexOfDevice(device, asInput);
+            return filter != nullptr && index >= 0 ? getDeviceNames(asInput).indexOf(type->getDeviceNames(asInput)[index]) : index;
         }
 
         juce::AudioIODevice* createDevice(const juce::String& output, const juce::String& input) override
         {
             std::unique_ptr<juce::AudioIODevice> device(type->createDevice(output, input));
-            return device != nullptr ? new GuardedDevice(std::move(device)) : nullptr;
+
+            if (device == nullptr)
+                return nullptr;
+
+            auto guarded = std::make_unique<GuardedDevice>(std::move(device));
+            openDevice = guarded->getOpenName();
+            return guarded.release();
         }
 
     private:
         void audioDeviceListChanged() override { callDeviceChangeListeners(); }
 
         std::unique_ptr<juce::AudioIODeviceType> type;
+        BlockSizeGuard::NameFilter filter;
+        juce::StringArray inputNames, outputNames;
+        std::weak_ptr<const juce::String> openDevice;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GuardedDeviceType)
     };
 }
 
-std::unique_ptr<juce::AudioIODeviceType> BlockSizeGuard::wrap(std::unique_ptr<juce::AudioIODeviceType> type)
+std::unique_ptr<juce::AudioIODeviceType> BlockSizeGuard::wrap(std::unique_ptr<juce::AudioIODeviceType> type, NameFilter filter)
 {
-    return std::make_unique<GuardedDeviceType>(std::move(type));
+    return std::make_unique<GuardedDeviceType>(std::move(type), std::move(filter));
 }
 
 void BlockSizeGuard::DeviceManager::createAudioDeviceTypes(juce::OwnedArray<juce::AudioIODeviceType>& types)
@@ -163,7 +202,7 @@ void BlockSizeGuard::DeviceManager::createAudioDeviceTypes(juce::OwnedArray<juce
         if (types[i]->getTypeName() == "JACK")
         {
             std::unique_ptr<juce::AudioIODeviceType> jack(types.removeAndReturn(i));
-            types.insert(i, wrap(std::move(jack)).release());
+            types.insert(i, wrap(std::move(jack), jackFilter).release());
         }
 }
 

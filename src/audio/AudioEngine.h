@@ -1,6 +1,7 @@
 #pragma once
 
 #include "BlockSizeGuard.h"
+#include "JackDevices.h"
 #include "LiveMidiSource.h"
 #include "Metronome.h"
 #include "Mixer.h"
@@ -15,7 +16,8 @@ namespace djr
 {
 
 class AudioEngine final : private juce::AudioIODeviceCallback,
-                          private juce::ChangeListener
+                          private juce::ChangeListener,
+                          private juce::Timer
 {
 public:
     /** How many input channels this app asks the device for - five stereo
@@ -112,10 +114,18 @@ public:
 private:
     void changeListenerCallback(juce::ChangeBroadcaster* source) override;
     void saveDeviceState();
-    /** Points a JACK device at the server's real playback and capture
-        hardware rather than whichever client JUCE found first.
+    /** Points a JACK device at the clients that were chosen, or at real
+        hardware while those are missing. What is opened in their place does
+        not become the saved choice.
     */
     void connectJackToHardware();
+    /** Brings JUCE's list up to date: it only opens devices that are on it. */
+    void rescanJackDevices();
+    /** Takes what is open now as opened by the app rather than picked. */
+    void noteJackStandIns();
+    /** Starts looking for the chosen JACK output if it is not the one playing. */
+    void watchForChosenJackOutput();
+    void timerCallback() override;
     void applySavedBufferSize();
     /** One block, no larger than the size the mixer was prepared for. */
     void renderBlock(const float* const* inputChannelData,
@@ -152,6 +162,12 @@ private:
     std::atomic<float> inputPeak { 0.0f };
     /** The JACK period found before this app changed it, restored on shutdown. */
     int jackBufferSizeToRestore = 0;
+    JackDevices::Choice jackOutput, jackInput;
+    /** Clients JUCE found that turned out to have no audio ports. */
+    juce::StringArray silentJackOutputs;
+    JackDevices::Recovery jackRecovery;
+    juce::String jackRecoveringTo;
+    int jackRecoveryChecks = 0;
     bool initialised = false;
 };
 
