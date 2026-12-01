@@ -40,7 +40,9 @@
 #include "plugins/PluginScanner.h"
 #include "plugins/StarterKitSamples.h"
 #include "plugins/PluginWindow.h"
+#include "plugins/SynthProcessor.h"
 #include "ui/ParameterPanel.h"
+#include "ui/SynthEditor.h"
 #include "app/UiScale.h"
 #include "ui/PanelHost.h"
 #include "ui/TrackNameEditor.h"
@@ -6040,6 +6042,531 @@ int main()
               "parameter panel: shrinking the window neither moves its preferred size nor is refused");
         shell.setSize(1400, 900);
         check(shell.getPreferredBounds() == preferred, "parameter panel: growing the window leaves its preferred size alone");
+    }
+
+    // --- DJR Synth: parameters ----------------------------------------------
+    {
+        using namespace djr::synth;
+
+        juce::StringArray ids;
+        auto roundTrips = true;
+        auto defaultsInRange = true;
+
+        for (int i = 0; i < numParams; ++i)
+        {
+            const auto& info = getParamInfo(i);
+            ids.addIfNotAlreadyThere(info.id);
+            defaultsInRange = defaultsInRange && info.defaultValue >= info.minimum && info.defaultValue <= info.maximum;
+
+            for (const auto position : { 0.0f, 0.2f, 0.5f, 0.8f, 1.0f })
+            {
+                const auto value = fromNormalised(i, position);
+                roundTrips = roundTrips && std::abs(fromNormalised(i, toNormalised(i, value)) - value)
+                                               <= 0.001f * (info.maximum - info.minimum);
+            }
+        }
+
+        check(ids.size() == numParams, "synth: every parameter has an id of its own");
+        check(defaultsInRange, "synth: every default is inside its range");
+        check(roundTrips, "synth: a value survives the trip to a knob position and back");
+        check(std::abs(fromNormalised(filterCutoff, 0.5f) - 800.0f) < 1.0f,
+              "synth: the middle of the cutoff knob is the middle to the ear, not of the range");
+        // Automation lanes are saved by number, so these two may never move.
+        check(osc1Wave == 0 && filterCutoff == 18 && masterVolume == 51,
+              "synth: parameters keep the numbers projects have been saved with");
+
+        Parameter cutoff(filterCutoff);
+        check(std::abs(fromNormalised(filterCutoff, cutoff.getValueForText("1.5 kHz")) - 1500.0f) < 2.0f,
+              "synth: a typed value is read with its unit");
+        Parameter wave(osc1Wave);
+        check(wave.getNumSteps() == 4 && wave.getAllValueStrings().size() == 4, "synth: a choice offers its names");
+        cutoff.set(std::numeric_limits<float>::quiet_NaN());
+        check(std::isfinite(cutoff.get()), "synth: a value that is not a number is refused");
+    }
+
+    // --- DJR Synth: the engine ----------------------------------------------
+    {
+        using namespace djr::synth;
+
+        constexpr auto rate = 48000.0;
+        using Events = std::vector<std::pair<int, juce::MidiMessage>>;
+        const auto on = [] (int note, int velocity = 100)
+        {
+            return juce::MidiMessage::noteOn(1, note, static_cast<juce::uint8>(velocity));
+        };
+        const auto off = [] (int note) { return juce::MidiMessage::noteOff(1, note); };
+
+        // Left channel of `length` samples, with the events at their own times.
+        const auto renderWith = [] (SynthEngine& engine, const Values& values, const Events& events, int length, int block)
+        {
+            std::vector<float> output;
+            juce::AudioBuffer<float> buffer(2, block);
+
+            for (int start = 0; start < length; start += block)
+            {
+                juce::MidiBuffer midi;
+
+                for (const auto& [time, message] : events)
+                    if (time >= start && time < start + block)
+                        midi.addEvent(message, time - start);
+
+                engine.process(buffer, midi, values);
+                output.insert(output.end(), buffer.getReadPointer(0), buffer.getReadPointer(0) + block);
+            }
+
+            return output;
+        };
+
+        const auto render = [&] (const Values& values, const Events& events, int length, int block = 256)
+        {
+            SynthEngine engine;
+            engine.prepare(rate);
+            return renderWith(engine, values, events, length, block);
+        };
+
+        const auto peakOf = [] (const std::vector<float>& audio, size_t from, size_t to)
+        {
+            auto peak = 0.0f;
+            for (auto i = from; i < juce::jmin(to, audio.size()); ++i)
+                peak = juce::jmax(peak, std::abs(audio[i]));
+            return peak;
+        };
+
+        const auto rmsOf = [] (const std::vector<float>& audio, size_t from, size_t to)
+        {
+            auto sum = 0.0;
+            for (auto i = from; i < to; ++i)
+                sum += static_cast<double>(audio[i]) * audio[i];
+            return std::sqrt(sum / static_cast<double>(to - from));
+        };
+
+        /** How much of one frequency there is, as an amplitude. */
+        const auto amplitudeAt = [] (const std::vector<float>& audio, size_t from, size_t length, double frequency)
+        {
+            auto real = 0.0, imaginary = 0.0;
+            for (size_t i = 0; i < length; ++i)
+            {
+                const auto window = 0.5 - 0.5 * std::cos(juce::MathConstants<double>::twoPi * static_cast<double>(i)
+                                                         / static_cast<double>(length));
+                const auto angle = juce::MathConstants<double>::twoPi * frequency * static_cast<double>(i) / 48000.0;
+                real += window * audio[from + i] * std::cos(angle);
+                imaginary += window * audio[from + i] * std::sin(angle);
+            }
+            return 4.0 * std::sqrt(real * real + imaginary * imaginary) / static_cast<double>(length);
+        };
+
+        // One plain oscillator, everything else out of the way.
+        auto plain = getDefaultValues();
+        plain[osc1Wave] = static_cast<float>(Wave::sine);
+        plain[osc2Level] = 0.0f;
+        plain[filterCutoff] = 20000.0f;
+        plain[filterResonance] = 0.0f;
+        plain[filterKeyTrack] = 0.0f;
+        plain[drift] = 0.0f;
+        plain[ampAttack] = 1.0f;
+        plain[ampSustain] = 1.0f;
+        plain[ampRelease] = 20.0f;
+
+        check(peakOf(render(plain, {}, 4096), 0, 4096) <= 0.0f, "synth: no notes, no sound");
+
+        const auto a4 = render(plain, { { 0, on(69) } }, 24576);
+        check(amplitudeAt(a4, 8192, 16384, 440.0) > 0.05 && amplitudeAt(a4, 8192, 16384, 466.16) < 0.001,
+              "synth: A4 sounds at 440 Hz and nowhere near the next note up");
+
+        auto octaveUp = plain;
+        octaveUp[osc1Octave] = 1.0f;
+        octaveUp[osc1Semi] = -12.0f;
+        check(amplitudeAt(render(octaveUp, { { 0, on(69) } }, 24576), 8192, 16384, 440.0) > 0.05,
+              "synth: an octave up and twelve semitones down is where it started");
+
+        const auto soft = render(plain, { { 0, on(69, 30) } }, 8192);
+        const auto hard = render(plain, { { 0, on(69, 120) } }, 8192);
+        check(rmsOf(hard, 2048, 8192) > 1.8 * rmsOf(soft, 2048, 8192), "synth: a harder hit is louder");
+        auto noVelocity = plain;
+        noVelocity[velocityAmount] = 0.0f;
+        check(std::abs(rmsOf(render(noVelocity, { { 0, on(69, 30) } }, 8192), 2048, 8192)
+                       - rmsOf(render(noVelocity, { { 0, on(69, 120) } }, 8192), 2048, 8192)) < 1.0e-4,
+              "synth: with velocity turned down every hit is the same");
+
+        // The sample the note is written on, not the block it is in.
+        const auto late = render(plain, { { 1103, on(69) } }, 2048, 1024);
+        check(peakOf(late, 0, 1103) <= 0.0f && peakOf(late, 1103, 1200) > 0.0f,
+              "synth: a note starts on its own sample, not at the top of the block");
+
+        const auto release = render(plain, { { 0, on(69) }, { 4800, off(69) } }, 24000);
+        check(peakOf(release, 3000, 4800) > 0.05f && peakOf(release, 12000, 24000) < 1.0e-4f,
+              "synth: a note let go dies away");
+
+        // Aliasing: a bright saw high up, everything that is not a harmonic.
+        for (const auto wave : { Wave::saw, Wave::pulse, Wave::triangle })
+        {
+            auto bright = plain;
+            bright[osc1Wave] = static_cast<float>(wave);
+            constexpr auto note = 100;
+            const auto fundamental = 440.0 * std::pow(2.0, (note - 69) / 12.0);
+            const auto audio = render(bright, { { 0, on(note) } }, 16384);
+            const auto reference = amplitudeAt(audio, 8192, 8192, fundamental);
+            auto worst = 0.0;
+
+            for (auto frequency = 100.0; frequency < 12000.0; frequency += 5.8)
+            {
+                const auto harmonic = frequency / fundamental;
+
+                if (std::abs(harmonic - std::round(harmonic)) * fundamental > 40.0)
+                    worst = juce::jmax(worst, amplitudeAt(audio, 8192, 8192, frequency));
+            }
+
+            const auto db = juce::Decibels::gainToDecibels(worst / reference);
+            std::cout << "DIAG synth aliasing, wave " << static_cast<int>(wave) << ": " << db << " dB\n";
+            check(db < -38.0, "synth: what a high, bright note folds back stays far below it");
+        }
+
+        // Filter ---------------------------------------------------------------
+        auto saw = plain;
+        saw[osc1Wave] = static_cast<float>(Wave::saw);
+        auto dark = saw;
+        dark[filterCutoff] = 300.0f;
+        const auto brightness = [&] (const Values& values)
+        {
+            const auto audio = render(values, { { 0, on(57) } }, 16384);
+            return amplitudeAt(audio, 8192, 8192, 220.0 * 12.0);
+        };
+        check(brightness(dark) < 0.01 * brightness(saw), "synth: closing the filter takes the top away");
+
+        auto enveloped = dark;
+        enveloped[filterEnvAmount] = 0.8f;
+        enveloped[modSustain] = 1.0f;
+        check(brightness(enveloped) > 10.0 * brightness(dark), "synth: the filter envelope opens it");
+
+        auto tamed = true;
+
+        for (const auto kind : { FilterKind::low24, FilterKind::low12, FilterKind::band, FilterKind::high })
+        {
+            auto extreme = saw;
+            extreme[filterType] = static_cast<float>(kind);
+            extreme[filterResonance] = 1.0f;
+            extreme[filterDrive] = 1.0f;
+            extreme[filterCutoff] = 500.0f;
+            extreme[lfo1Shape] = static_cast<float>(LfoShape::random);
+            extreme[lfo1Rate] = 20.0f;
+            extreme[lfo1Amount] = 1.0f;
+            extreme[lfo1Target] = static_cast<float>(LfoTarget::cutoff);
+            extreme[unisonVoices] = 7.0f;
+            extreme[masterVolume] = 12.0f;
+
+            for (const auto sample : render(extreme, { { 0, on(36, 127) }, { 0, on(48, 127) }, { 0, on(60, 127) } }, 48000))
+                tamed = tamed && std::isfinite(sample) && std::abs(sample) <= 1.0f;
+        }
+
+        check(tamed, "synth: the wildest filter settings stay finite and inside full scale");
+
+        // Voices -----------------------------------------------------------------
+        const auto voicesAfter = [&] (const Values& values, const Events& events, int length)
+        {
+            SynthEngine engine;
+            engine.prepare(rate);
+            renderWith(engine, values, events, length, 256);
+            return engine.getNumActiveVoices();
+        };
+
+        check(voicesAfter(plain, { { 0, on(60) }, { 0, on(64) }, { 0, on(67) } }, 2048) == 3,
+              "synth: a chord is as many voices as it has notes");
+
+        Events cluster;
+        for (int i = 0; i < 24; ++i)
+            cluster.push_back({ i * 10, on(40 + i) });
+        check(voicesAfter(plain, cluster, 2048) == SynthEngine::maxVoices,
+              "synth: more notes than voices takes over the oldest, never more than there are");
+
+        auto monoValues = plain;
+        monoValues[voiceMode] = static_cast<float>(VoiceMode::mono);
+        check(voicesAfter(monoValues, { { 0, on(60) }, { 500, on(64) } }, 2048) == 1, "synth: mono plays one note at a time");
+
+        const auto fallback = render(monoValues, { { 0, on(57) }, { 2000, on(69) }, { 6000, off(69) } }, 32768);
+        check(amplitudeAt(fallback, 16384, 8192, 220.0) > 0.05 && amplitudeAt(fallback, 16384, 8192, 440.0) < 0.01,
+              "synth: mono falls back to the key still held");
+
+        auto gliding = monoValues;
+        gliding[glideTime] = 1000.0f;
+        const auto glide = render(gliding, { { 0, on(57) }, { 4800, on(69) } }, 96000);
+        check(amplitudeAt(glide, 80000, 8192, 440.0) > 0.05 && amplitudeAt(glide, 8000, 4096, 440.0) < 0.02,
+              "synth: glide takes its time to arrive, and does arrive");
+
+        check(voicesAfter(plain, { { 0, juce::MidiMessage::controllerEvent(1, 64, 127) }, { 10, on(60) }, { 500, off(60) } }, 24000) == 1,
+              "synth: the pedal holds a note its key has left");
+        check(voicesAfter(plain, { { 0, juce::MidiMessage::controllerEvent(1, 64, 127) }, { 10, on(60) }, { 500, off(60) },
+                                   { 1000, juce::MidiMessage::controllerEvent(1, 64, 0) } }, 24000) == 0,
+              "synth: and lets it go when it comes up");
+        check(voicesAfter(plain, { { 0, on(60) }, { 500, juce::MidiMessage::allNotesOff(1) } }, 24000) == 0,
+              "synth: a stop lets everything go");
+
+        const auto bent = render(plain, { { 0, juce::MidiMessage::pitchWheel(1, 16383) }, { 0, on(67) } }, 32768);
+        check(amplitudeAt(bent, 16384, 8192, 440.0) > 0.05, "synth: the wheel bends by the range it is set to");
+
+        // A note taken over mid-flight must not jump.
+        auto steal = plain;
+        // A quarter of a cycle off a zero crossing, where a jump would show.
+        const auto retrigger = render(steal, { { 0, on(57) }, { 6055, on(57) } }, 12000);
+        auto largestStep = 0.0f;
+        for (size_t i = 6040; i < 6200; ++i)
+            largestStep = juce::jmax(largestStep, std::abs(retrigger[i] - retrigger[i - 1]));
+        check(largestStep < 0.02f, "synth: the same key again does not click");
+
+        // Repeatability ------------------------------------------------------------
+        auto busy = saw;
+        busy[unisonVoices] = 5.0f;
+        busy[drift] = 1.0f;
+        busy[noiseLevel] = 0.3f;
+        busy[lfo1Shape] = static_cast<float>(LfoShape::random);
+        busy[lfo1Amount] = 0.5f;
+        busy[chorusMix] = busy[delayMix] = busy[reverbMix] = 0.4f;
+        const Events phrase { { 0, on(48) }, { 3000, on(55) }, { 9000, off(48) }, { 12000, off(55) } };
+        SynthEngine repeated;
+        repeated.prepare(rate);
+        const auto firstPass = renderWith(repeated, busy, phrase, 48000, 256);
+        repeated.reset();
+        const auto secondPass = renderWith(repeated, busy, phrase, 48000, 256);
+        check(firstPass == secondPass, "synth: two renders of the same part are the same, sample for sample");
+
+        auto echo = plain;
+        echo[delayMix] = 0.8f;
+        echo[delayTime] = 250.0f;
+        echo[delayFeedback] = 0.5f;
+        echo[ampRelease] = 5.0f;
+        const auto echoed = render(echo, { { 0, on(69) }, { 960, off(69) } }, 48000);
+        check(peakOf(echoed, 4800, 11000) < 0.001f && peakOf(echoed, 11500, 14000) > 0.01f,
+              "synth: the delay repeats what was played, when it says it will");
+
+        // Other sample rates are the same instrument.
+        auto everyRate = true;
+
+        for (const auto other : { 22050.0, 44100.0, 96000.0, 192000.0 })
+        {
+            SynthEngine engine;
+            engine.prepare(other);
+            for (const auto sample : renderWith(engine, busy, phrase, 24000, 333))
+                everyRate = everyRate && std::isfinite(sample) && std::abs(sample) <= 1.0f;
+        }
+
+        check(everyRate, "synth: runs at every sample rate, in blocks of any length");
+    }
+
+    // --- DJR Synth: the plugin ------------------------------------------------
+    {
+        using namespace djr::synth;
+
+        const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("djr_synth_presets_test");
+        folder.deleteRecursively();
+
+        djr::SynthProcessor synth;
+        synth.setPresetFolder(folder);
+        synth.setPlayConfigDetails(0, 2, 48000.0, 256);
+        synth.prepareToPlay(48000.0, 256);
+
+        check(djr::SynthProcessor::matches(djr::SynthProcessor::getDescription())
+                  && djr::SynthProcessor::getDescription().isInstrument,
+              "synth: is an instrument, and knows its own description");
+        check(! djr::MidiSamplerProcessor::matches(djr::SynthProcessor::getDescription()),
+              "synth: is not mistaken for the sampler");
+        check(synth.getParameters().size() == numParams, "synth: every control can be automated");
+
+        juce::AudioBuffer<float> buffer(2, 256);
+        const auto runBlocks = [&] (int count, juce::MidiBuffer midi = {})
+        {
+            auto peak = 0.0f;
+            for (int i = 0; i < count; ++i)
+            {
+                synth.processBlock(buffer, midi);
+                midi.clear();
+                peak = juce::jmax(peak, buffer.getMagnitude(0, 256));
+            }
+            return peak;
+        };
+
+        // Every sound in the box -----------------------------------------------
+        juce::StringArray names;
+        auto audible = true, inRange = true;
+
+        for (int i = 0; i < static_cast<int>(synth.getPresets().size()); ++i)
+        {
+            synth.loadPreset(i);
+            synth.reset();
+            names.addIfNotAlreadyThere(synth.getPresetName());
+
+            juce::MidiBuffer chord;
+            for (const auto note : { 48, 60, 64, 67 })
+                chord.addEvent(juce::MidiMessage::noteOn(1, note, static_cast<juce::uint8>(110)), 0);
+
+            const auto peak = runBlocks(300, chord);
+            audible = audible && peak > 0.05f;
+            inRange = inRange && peak <= 1.0f;
+
+            if (peak <= 0.05f || peak > 1.0f)
+                std::cout << "DIAG synth preset " << synth.getPresetName() << " peaks at " << peak << "\n";
+        }
+
+        check(names.size() == static_cast<int>(synth.getPresets().size()) && names.size() >= 20,
+              "synth: the factory sounds all have names of their own");
+        check(audible, "synth: every factory sound can be heard");
+        check(inRange, "synth: no factory sound goes past full scale");
+
+        synth.loadPreset(0);
+        synth.stepPreset(-1);
+        check(synth.getCurrentPreset() == static_cast<int>(synth.getPresets().size()) - 1,
+              "synth: stepping back from the first preset goes round to the last");
+        synth.stepPreset(1);
+        check(synth.getCurrentPreset() == 0, "synth: and forward again to the first");
+
+        // Saving ----------------------------------------------------------------
+        check(! synth.isPresetModified(), "synth: a preset just loaded is not marked as changed");
+        synth.getParam(filterCutoff).setValueNotifyingHost(0.31f);
+        check(synth.isPresetModified(), "synth: a moved knob marks it");
+
+        const auto factoryCount = synth.getPresets().size();
+        const auto saved = synth.getValues();
+        check(synth.savePreset("My Sound") && synth.getPresets().size() == factoryCount + 1
+                  && synth.getPresetName() == "My Sound" && ! synth.isPresetModified(),
+              "synth: a saved sound joins the list and becomes the current one");
+        check(! synth.savePreset("   ") && ! synth.savePreset("..") && synth.getPresets().size() == factoryCount + 1,
+              "synth: a name that cannot be a file is refused");
+        synth.loadPreset(4);
+        check(! synth.savePreset("my sound"), "synth: saving over a different preset of the same name is refused");
+        for (int i = 0; i < static_cast<int>(synth.getPresets().size()); ++i)
+            if (synth.getPresets()[static_cast<size_t>(i)].name == "My Sound")
+                synth.loadPreset(i);
+        check(synth.savePreset("My Sound") && synth.getPresets().size() == factoryCount + 1,
+              "synth: saving the loaded one again updates it in place");
+        synth.savePreset("../../escape");
+        check(! folder.getParentDirectory().getParentDirectory().getChildFile("escape.djrsynth").exists()
+                  && folder.findChildFiles(juce::File::findFiles, false).size() <= 2,
+              "synth: a name with a path in it stays in the preset folder");
+
+        synth.loadPreset(3);
+        for (int i = 0; i < static_cast<int>(synth.getPresets().size()); ++i)
+            if (synth.getPresets()[static_cast<size_t>(i)].name == "My Sound")
+                synth.loadPreset(i);
+        check(synth.getValues() == saved, "synth: a saved sound comes back exactly");
+
+        folder.getChildFile("broken.djrsynth").replaceWithText("not a preset <<<");
+        check(loadUserPresets(folder).size() <= 2, "synth: a broken preset file is left out, not fatal");
+        check(! synth.deletePreset(0) && synth.getPresets().size() >= factoryCount, "synth: a factory sound cannot be deleted");
+
+        // Project state ------------------------------------------------------------
+        juce::MemoryBlock state;
+        synth.getParam(osc1Wave).setValueNotifyingHost(1.0f);
+        const auto before = synth.getValues();
+        synth.getStateInformation(state);
+
+        djr::SynthProcessor reopened;
+        reopened.setPresetFolder(folder);
+        reopened.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+        check(reopened.getValues() == before, "synth: a project brings the sound back exactly");
+        check(reopened.getPresetName() == "My Sound" && reopened.isPresetModified(),
+              "synth: and still says which preset it came from, and that it was changed");
+
+        reopened.setStateInformation("garbage", 7);
+        check(reopened.getValues() == before, "synth: state that is not the synth's is ignored");
+
+        juce::XmlElement partial("Values");
+        auto* unknown = partial.createNewChildElement("Param");
+        unknown->setAttribute("id", "from.the.future");
+        unknown->setAttribute("value", 1.0);
+        auto* wild = partial.createNewChildElement("Param");
+        wild->setAttribute("id", "filter.cutoff");
+        wild->setAttribute("value", 1.0e12);
+        const auto recovered = valuesFromXml(partial);
+        check(juce::exactlyEqual(recovered[filterCutoff], getParamInfo(filterCutoff).maximum)
+                  && juce::exactlyEqual(recovered[ampAttack], getParamInfo(ampAttack).defaultValue),
+              "synth: an unknown parameter is skipped, a wild value clamped, a missing one left at its default");
+
+        // Panel keyboard -------------------------------------------------------------
+        synth.loadPreset(0);
+        synth.reset();
+        runBlocks(2);
+        synth.pressKey(60, 0.8f);
+        synth.releaseKey(60);       // both before the audio thread next looks
+        runBlocks(1);
+        check(synth.isNoteHeld(60), "synth: a click on a key too quick to span a block still plays it");
+        runBlocks(1);
+        check(! synth.isNoteHeld(60), "synth: and then lets it go");
+        check(runBlocks(1) > 0.0f, "synth: having made a sound");
+
+        // Automation arrives on the audio thread, through the host's index.
+        synth.getParameters()[filterCutoff]->setValue(0.0f);
+        check(synth.getParam(filterCutoff).get() <= 20.5f, "synth: automation reaches the parameter it names");
+
+        // The panel ------------------------------------------------------------------
+        {
+            const std::unique_ptr<juce::AudioProcessorEditor> editor(synth.createEditorIfNeeded());
+            check(dynamic_cast<djr::SynthEditor*>(editor.get()) != nullptr && editor->getWidth() > 0, "synth: opens its own panel");
+
+            auto inside = true;
+            std::function<void(juce::Component&)> walk = [&] (juce::Component& parent)
+            {
+                for (auto* child : parent.getChildren())
+                {
+                    if (child->isVisible())
+                        inside = inside && ! child->getBounds().isEmpty()
+                                        && parent.getLocalBounds().contains(child->getBounds());
+                    walk(*child);
+                }
+            };
+            walk(*editor);
+            check(inside, "synth: every control on the panel has a place, inside what holds it");
+
+            std::vector<juce::Slider*> dials;
+            std::function<void(juce::Component&)> collect = [&] (juce::Component& parent)
+            {
+                for (auto* child : parent.getChildren())
+                {
+                    if (auto* slider = dynamic_cast<juce::Slider*>(child))
+                        dials.push_back(slider);
+                    collect(*child);
+                }
+            };
+            collect(*editor);
+
+            // Turned all the way up one by one: each must move exactly one
+            // parameter, and between them every one that is not a choice.
+            auto choices = 0;
+            for (int i = 0; i < numParams; ++i)
+                choices += getParamInfo(i).unit == ParamInfo::Unit::choice ? 1 : 0;
+
+            std::set<int> reached;
+            auto oneEach = true;
+
+            for (auto* dial : dials)
+            {
+                const auto was = synth.getValues();
+                dial->setValue(dial->getValue() > 0.5 ? 0.0 : 1.0, juce::sendNotificationSync);
+                const auto now = synth.getValues();
+                auto moved = 0;
+
+                for (int i = 0; i < numParams; ++i)
+                    if (! juce::exactlyEqual(was[static_cast<size_t>(i)], now[static_cast<size_t>(i)]))
+                    {
+                        ++moved;
+                        reached.insert(i);
+                    }
+
+                oneEach = oneEach && moved == 1;
+            }
+
+            check(oneEach, "synth: every knob moves one parameter and only that one");
+            check(static_cast<int>(reached.size()) == numParams - choices,
+                  "synth: every parameter with a range has a knob on the panel");
+
+            synth.loadPreset(5);
+            dynamic_cast<djr::SynthEditor*>(editor.get())->refreshControls();
+            auto follows = true;
+            for (size_t i = 0; i < dials.size(); ++i)
+                follows = follows && dials[i]->getValue() >= 0.0;
+            check(follows && std::any_of(dials.begin(), dials.end(), [&] (juce::Slider* dial)
+                  { return std::abs(dial->getValue() - synth.getParam(filterCutoff).getValue()) < 1.0e-4; }),
+                  "synth: loading a preset moves the knobs");
+        }
+
+        folder.deleteRecursively();
     }
 
     // --- Lv2UiLibraryPinning: pins a bundle's libraries once, idempotently -

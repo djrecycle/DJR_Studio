@@ -89,12 +89,14 @@ juce::Array<juce::PluginDescription> PluginManager::getBuiltInPlugins()
     juce::Array<juce::PluginDescription> builtIns;
     builtIns.add(AudioEditorProcessor::getDescription());
     builtIns.add(MidiSamplerProcessor::getDescription());
+    builtIns.add(SynthProcessor::getDescription());
     return builtIns;
 }
 
 bool PluginManager::isBuiltIn(const juce::PluginDescription& description)
 {
-    return AudioEditorProcessor::matches(description) || MidiSamplerProcessor::matches(description);
+    return AudioEditorProcessor::matches(description) || MidiSamplerProcessor::matches(description)
+        || SynthProcessor::matches(description);
 }
 
 std::unique_ptr<juce::AudioPluginInstance> PluginManager::createBuiltIn(const juce::PluginDescription& description)
@@ -104,6 +106,9 @@ std::unique_ptr<juce::AudioPluginInstance> PluginManager::createBuiltIn(const ju
 
     if (MidiSamplerProcessor::matches(description))
         return std::make_unique<MidiSamplerProcessor>();
+
+    if (SynthProcessor::matches(description))
+        return std::make_unique<SynthProcessor>();
 
     return nullptr;
 }
