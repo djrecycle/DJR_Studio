@@ -1,0 +1,24 @@
+--- a/modules/juce_audio_processors/format_types/juce_LV2PluginFormat.cpp
++++ b/modules/juce_audio_processors/format_types/juce_LV2PluginFormat.cpp
+@@ -4402,10 +4402,19 @@
+         MemoryBlock mb;
+         getStateInformation (mb);
+ 
++        // DJR_Studio: the old instance goes before the new one is made, as in
++        // REAPER above. Some plugins keep process-wide state that each instance
++        // sets and each clears on the way out (synthv1 and its siblings, whose
++        // Open and Save then do nothing): made the other way round, the
++        // instance left behind is the one without it.
++        auto symap = std::move (instance->symap);
++        auto ports = std::move (instance->ports);
++        instance.reset();
++
+         instance = std::make_unique<InstanceWithSupports> (*world,
+-                                                           std::move (instance->symap),
++                                                           std::move (symap),
+                                                            plugin,
+-                                                           std::move (instance->ports),
++                                                           std::move (ports),
+                                                            numSamples,
+                                                            sampleRate);
+ 

@@ -54,6 +54,7 @@
 #include "ui/MixerChannelStrip.h"
 #include "audio/ChannelEq.h"
 
+#include <dlfcn.h>
 #include <algorithm>
 #include <cstdlib>
 #include <string>
@@ -6768,6 +6769,44 @@ int main()
               "plugin dialog: another application keeps the focus it was given");
         check(raise({ studio, plugin }, plugin.id) == 0,
               "plugin dialog: with no dialog open, nothing is raised");
+    }
+
+    // --- An LV2 plugin made again at a new rate is made after the old one goes
+    // JUCE makes a fresh instance on every prepareToPlay. It used to make the new
+    // one first: synthv1 and its siblings keep their settings behind one pointer
+    // each instance sets and each clears, so the survivor was left without them,
+    // and its Open and Save buttons did nothing at all.
+    {
+        juce::LV2PluginFormat format;
+        format.searchPathsForPlugins(juce::FileSearchPath(DJR_TEST_LV2_DIR), true, false);
+        juce::OwnedArray<juce::PluginDescription> found;
+        format.findAllTypesForFile(found, "https://djr-studio.invalid/test/instance-order");
+        check(found.size() == 1, "lv2 instance order: the test plugin is found");
+
+        auto* library = dlopen(DJR_TEST_LV2_DIR "/instance_order.lv2/instance_order.so", RTLD_NOW | RTLD_NOLOAD);
+        juce::String error;
+        auto plugin = found.isEmpty() ? nullptr : format.createInstanceFromDescription(*found[0], 44100.0, 512, error);
+        library = library != nullptr ? library : dlopen(DJR_TEST_LV2_DIR "/instance_order.lv2/instance_order.so", RTLD_NOW | RTLD_NOLOAD);
+        check(plugin != nullptr && library != nullptr, "lv2 instance order: the test plugin is made (" + error + ")");
+
+        if (plugin != nullptr && library != nullptr)
+        {
+            using Count = int (*)();
+            const auto count = [library] (const char* name) { return reinterpret_cast<Count>(dlsym(library, name))(); };
+            reinterpret_cast<void (*)()>(dlsym(library, "instance_order_reset"))();
+
+            plugin->prepareToPlay(48000.0, 256);
+            check(count("instance_order_created") == 1, "lv2 instance order: preparing makes the plugin again");
+            check(count("instance_order_most_alive") == 1, "lv2 instance order: the old instance goes before the new one comes");
+            check(count("instance_order_alive") == 1, "lv2 instance order: and one is left");
+
+            plugin->prepareToPlay(44100.0, 128);
+            check(count("instance_order_most_alive") == 1 && count("instance_order_alive") == 1,
+                  "lv2 instance order: every time");
+
+            plugin.reset();
+            check(count("instance_order_alive") == 0, "lv2 instance order: and none once it is deleted");
+        }
     }
 
     // --- Lv2UiLibraryPinning: pins a bundle's libraries once, idempotently -

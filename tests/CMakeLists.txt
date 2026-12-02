@@ -127,4 +127,21 @@ target_link_libraries(djr_studio_engine_tests
         PkgConfig::ALSA
         PkgConfig::XCB)
 
+# An LV2 plugin of our own, built into a bundle beside the test binary, so the
+# LV2 host is checked against a real plugin without one being installed.
+set(DJR_TEST_LV2_DIR ${CMAKE_CURRENT_BINARY_DIR}/lv2)
+set(DJR_TEST_LV2_BUNDLE ${DJR_TEST_LV2_DIR}/instance_order.lv2)
+add_library(djr_test_lv2_instance_order MODULE fixtures/lv2_instance_order.lv2/instance_order.c)
+target_include_directories(djr_test_lv2_instance_order PRIVATE
+    ${JUCE_SOURCE_DIR}/modules/juce_audio_processors/format_types/LV2_SDK/lv2)
+set_target_properties(djr_test_lv2_instance_order PROPERTIES
+    PREFIX ""
+    OUTPUT_NAME instance_order
+    LIBRARY_OUTPUT_DIRECTORY ${DJR_TEST_LV2_BUNDLE})
+foreach(ttl manifest.ttl instance_order.ttl)
+    configure_file(fixtures/lv2_instance_order.lv2/${ttl} ${DJR_TEST_LV2_BUNDLE}/${ttl} COPYONLY)
+endforeach()
+add_dependencies(djr_studio_engine_tests djr_test_lv2_instance_order)
+target_compile_definitions(djr_studio_engine_tests PRIVATE DJR_TEST_LV2_DIR="${DJR_TEST_LV2_DIR}")
+
 add_test(NAME djr_studio_engine_tests COMMAND djr_studio_engine_tests)
