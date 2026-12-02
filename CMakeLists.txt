@@ -336,6 +336,15 @@ set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
 set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "amd64")
 set(CPACK_DEBIAN_PACKAGE_DEPENDS
     "libasound2, libjack-jackd2-0, libfreetype6, libx11-6, libxcb1, libxext6, libxinerama1, libxcursor1, libxrandr2, libgl1, libcurl4")
+# Third-party plugins are never bundled: their licences are their own, and a
+# DAW is no place to ship them. Ubuntu Studio's installer is what lets a user
+# add whole sets of them in a few clicks, so apt installs it along with this
+# (a recommendation, so a system without it still installs DJR_Studio). The
+# plugin packages themselves are only offered. DJR_Studio's own instruments are
+# built in and need none of this.
+set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "ubuntustudio-installer")
+set(CPACK_DEBIAN_PACKAGE_SUGGESTS
+    "ubuntustudio-audio-plugins, synthv1-lv2, drumkv1-lv2, samplv1-lv2, padthv1-lv2, x42-plugins, zam-plugins, calf-plugins, lsp-plugins-lv2, lsp-plugins-vst3, dragonfly-reverb-lv2, avldrums.lv2, guitarix-lv2, geonkick")
 set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
     "${CMAKE_CURRENT_SOURCE_DIR}/packaging/debian/postinst;${CMAKE_CURRENT_SOURCE_DIR}/packaging/debian/postrm")
 

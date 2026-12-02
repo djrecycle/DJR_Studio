@@ -25,3 +25,9 @@ Testing/
 
 # Screenshots in docs/ are tracked on purpose; ignore stray captures.
 /*.png
+
+# Plugin presets saved while the app runs from this folder (synthv1 and siblings).
+*.synthv1
+*.drumkv1
+*.samplv1
+*.padthv1
