@@ -18,6 +18,10 @@ gaya [Keep a Changelog](https://keepachangelog.com/), versi mengikuti
   56 dan 36) sehingga nada di dalam klip terlihat bentuknya, bukan hanya garis.
 
 ### Diperbaiki
+- Dialog milik plugin (mis. Load/Save preset di synthv1) tidak lagi tertinggal di
+  belakang jendela lain dan membuat aplikasi tampak macet.
+- Nama preset kini bisa diketik di plugin Qt seperti synthv1: tombol keyboard di bilah
+  jendela plugin memberikan keyboard ke plugin (bawaan mati, diingat per plugin).
 - Pindah project kini menanyakan simpan dulu, dan langkah undo milik project
   sebelumnya tidak lagi terbawa ke project berikutnya.
 - Project yang dibuka segera setelah aplikasi mulai tidak lagi bisa tertimpa

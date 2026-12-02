@@ -1,6 +1,8 @@
 #pragma once
 
 #include "audio/ChannelSettings.h"
+#include "plugins/PluginDialogGuard.h"
+#include "plugins/PluginKeyboard.h"
 #include "ui/Knob.h"
 #include "ui/UiControls.h"
 
@@ -69,6 +71,13 @@ public:
     */
     static bool prefersDetachedWindow(const juce::PluginDescription& description);
     static void setPrefersDetachedWindow(const juce::PluginDescription& description, bool detached);
+
+    /** Whether what is typed while `description`'s window is in front goes to
+        the plugin rather than to this app - the keyboard toggle in the top
+        strip. Remembered like the detach choice.
+    */
+    static bool prefersKeyboard(const juce::PluginDescription& description);
+    static void setPrefersKeyboard(const juce::PluginDescription& description, bool wantsKeys);
 
     /** Switches this shell's own plugin editor between embedded (the normal
         case) and living in its own top-level window - what the detach
@@ -266,6 +275,11 @@ private:
         by.
     */
     IconChipButton detachButton { "detach window", Icon::popOut };
+    /** Lets the plugin's window have the keyboard; shown along with the detach
+        toggle.
+    */
+    IconChipButton keyboardButton { "keys to plugin", Icon::keyboard };
+    PluginKeyboard pluginKeyboard { [this] { return hasNativeEditor ? generatorEditor.get() : nullptr; } };
 
     juce::OwnedArray<IconChipButton> tabButtons;
     juce::OwnedArray<TabChip> envelopeTabs;
@@ -353,6 +367,8 @@ private:
     juce::AudioProcessor* audioProcessor = nullptr;
     Track* channelTrack = nullptr;
     PluginShell* shell = nullptr;
+    /** One for all plugin windows, for as long as there are any. */
+    juce::SharedResourcePointer<PluginDialogGuard> dialogGuard;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PluginWindow)
 };
 

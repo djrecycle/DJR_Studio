@@ -40,6 +40,10 @@ target_sources(djr_studio_engine_tests PRIVATE
     # plugin round it - presets, saved state, the panel - needs no window.
     ${CMAKE_SOURCE_DIR}/src/plugins/SynthProcessor.cpp
     ${CMAKE_SOURCE_DIR}/src/ui/SynthEditor.cpp
+    # Which dialog to bring back is a plain decision; only the thread around
+    # it needs an X server.
+    ${CMAKE_SOURCE_DIR}/src/plugins/PluginDialogGuard.cpp
+    ${CMAKE_SOURCE_DIR}/src/plugins/PluginKeyboard.cpp
     ${CMAKE_SOURCE_DIR}/src/plugins/PluginWindow.cpp
     # PluginScanner::getExtraPathsFor() (see its test block in
     # engine_tests.cpp) is plain path logic with no scanning thread ever
@@ -120,6 +124,7 @@ target_link_libraries(djr_studio_engine_tests
         juce::juce_audio_processors
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags
-        PkgConfig::ALSA)
+        PkgConfig::ALSA
+        PkgConfig::XCB)
 
 add_test(NAME djr_studio_engine_tests COMMAND djr_studio_engine_tests)

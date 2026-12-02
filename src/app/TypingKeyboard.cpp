@@ -1,5 +1,7 @@
 #include "TypingKeyboard.h"
 
+#include "plugins/PluginKeyboard.h"
+
 namespace djr
 {
 
@@ -161,6 +163,11 @@ bool TypingKeyboard::isKeyMapped(const juce::KeyPress& key) const
 
 bool TypingKeyboard::shouldListenToKeys()
 {
+    // Neither must typing into a plugin that was given the keyboard. Its keys
+    // go past us, so one held at that moment would never be seen let go.
+    if (PluginKeyboard::isInUse())
+        return false;
+
     // Typing a track name must not also play a tune.
     if (auto* focused = juce::Component::getCurrentlyFocusedComponent())
         if (dynamic_cast<juce::TextEditor*>(focused) != nullptr
