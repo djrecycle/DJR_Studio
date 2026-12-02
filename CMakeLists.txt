@@ -80,6 +80,10 @@ FetchContent_Declare(
 
 FetchContent_MakeAvailable(JUCE)
 
+# Fixes to JUCE itself, kept as patches in cmake/patches.
+include(cmake/PatchJuce.cmake)
+djr_patch_juce("${juce_SOURCE_DIR}")
+
 # The DSP half of the app, shared with the offline engine tests. Absolute paths
 # so the tests subdirectory can reuse the list.
 set(DJR_ENGINE_SOURCES
