@@ -133,6 +133,19 @@ Studio-style shell of floating panels.
 sudo apt install ./djr-studio-1.5.0-Linux.deb
 ```
 
+DJR_Studio's own instruments (DJR Synth, DJR MIDI Sampler, DJR Audio Editor)
+are built in and need nothing else. Third-party plugins are not included; apt
+also installs **Ubuntu Studio Installer**, which adds whole sets of LV2/VST3
+plugins in a few clicks. To install the suggested plugins straight away:
+
+```bash
+sudo apt install --install-suggests ./djr-studio-1.5.0-Linux.deb
+```
+
+Then press **Scan** in the Plugins panel. A project that uses a plugin this
+computer does not have still opens; that plugin is left out until it is
+installed, and DJR_Studio warns before a save would drop it.
+
 Launch it from the application menu (**DJR_Studio**) or from a terminal:
 
 ```bash

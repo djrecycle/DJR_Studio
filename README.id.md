@@ -131,6 +131,20 @@ mengambang ala FL Studio.
 sudo apt install ./djr-studio-1.5.0-Linux.deb
 ```
 
+Instrumen bawaan DJR_Studio (DJR Synth, DJR MIDI Sampler, DJR Audio Editor)
+sudah tertanam di aplikasi, tidak perlu apa-apa lagi. Plugin pihak ketiga tidak
+ikut di paket; apt juga memasang **Ubuntu Studio Installer**, yang bisa
+menambahkan banyak plugin LV2/VST3 sekaligus dengan beberapa klik. Untuk langsung
+memasang plugin yang disarankan:
+
+```bash
+sudo apt install --install-suggests ./djr-studio-1.5.0-Linux.deb
+```
+
+Lalu tekan **Scan** di panel Plugins. Project yang memakai plugin yang tidak ada
+di komputer ini tetap bisa dibuka; plugin itu dilewati sampai dipasang, dan
+DJR_Studio memperingatkan sebelum menyimpan akan menghapusnya.
+
 Jalankan lewat menu aplikasi (**DJR_Studio**) atau dari terminal:
 
 ```bash
