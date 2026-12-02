@@ -87,6 +87,21 @@ juce::Path Icons::path(Icon icon, juce::Rectangle<float> bounds)
             p.lineTo(px(0.62f), py(0.14f));
             break;
 
+        case Icon::keyboard:
+            // The one that is typed on: a case, two rows of keys, a space bar.
+            p.addRoundedRectangle(px(0.06f), py(0.24f), w * 0.88f, h * 0.52f, w * 0.06f);
+
+            for (const auto row : { 0.38f, 0.50f })
+                for (const auto key : { 0.20f, 0.40f, 0.60f, 0.80f })
+                {
+                    p.startNewSubPath(px(key - 0.03f), py(row));
+                    p.lineTo(px(key + 0.03f), py(row));
+                }
+
+            p.startNewSubPath(px(0.32f), py(0.63f));
+            p.lineTo(px(0.68f), py(0.63f));
+            break;
+
         case Icon::metronome:
             p.startNewSubPath(px(0.24f), py(0.86f));
             p.lineTo(px(0.44f), py(0.14f));

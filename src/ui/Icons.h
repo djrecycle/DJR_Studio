@@ -39,6 +39,7 @@ enum class Icon
     undo,
     redo,
     popOut,
+    keyboard,
 
     // Playlist tools
     magnet,

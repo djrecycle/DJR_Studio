@@ -68,6 +68,7 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(ALSA REQUIRED IMPORTED_TARGET alsa)
 pkg_check_modules(JACK IMPORTED_TARGET jack)
 pkg_check_modules(CURL REQUIRED IMPORTED_TARGET libcurl)
+pkg_check_modules(XCB REQUIRED IMPORTED_TARGET xcb)
 
 set(DJR_JUCE_TAG "8.0.8" CACHE STRING "JUCE git tag to fetch")
 
@@ -142,6 +143,8 @@ set(DJR_STUDIO_SOURCES
     src/plugins/MidiSamplerProcessor.cpp
     src/plugins/SynthProcessor.cpp
     src/plugins/PluginScanner.cpp
+    src/plugins/PluginDialogGuard.cpp
+    src/plugins/PluginKeyboard.cpp
     src/plugins/PluginWindow.cpp
     src/project/ProjectManager.cpp
     src/project/ProjectSerializer.cpp
@@ -270,7 +273,8 @@ target_link_libraries(djr_studio
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags
         PkgConfig::ALSA
-        PkgConfig::CURL)
+        PkgConfig::CURL
+        PkgConfig::XCB)
 
 if(TARGET PkgConfig::JACK)
     target_link_libraries(djr_studio PRIVATE PkgConfig::JACK)
@@ -327,7 +331,7 @@ set(CPACK_DEBIAN_PACKAGE_SECTION "sound")
 set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
 set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "amd64")
 set(CPACK_DEBIAN_PACKAGE_DEPENDS
-    "libasound2, libjack-jackd2-0, libfreetype6, libx11-6, libxext6, libxinerama1, libxcursor1, libxrandr2, libgl1, libcurl4")
+    "libasound2, libjack-jackd2-0, libfreetype6, libx11-6, libxcb1, libxext6, libxinerama1, libxcursor1, libxrandr2, libgl1, libcurl4")
 set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
     "${CMAKE_CURRENT_SOURCE_DIR}/packaging/debian/postinst;${CMAKE_CURRENT_SOURCE_DIR}/packaging/debian/postrm")
 

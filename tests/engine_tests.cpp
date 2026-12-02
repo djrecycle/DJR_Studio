@@ -35,6 +35,7 @@
 #include "recording/SampleCapture.h"
 #include "plugins/Lv2TtlInspector.h"
 #include "plugins/Lv2UiLibraryPinning.h"
+#include "plugins/PluginDialogGuard.h"
 #include "audio/BlockSizeGuard.h"
 #include "audio/JackDevices.h"
 #include "plugins/MidiSamplerProcessor.h"
@@ -6737,6 +6738,38 @@ int main()
         folder.deleteRecursively();
     }
 
+    // --- PluginDialogGuard: a plugin's modal dialog is not left behind -----
+    // While such a dialog is open the message thread is inside it, so a dialog
+    // that ends up behind the plugin window looks like the whole app hanging
+    // (synthv1's Load and Save preset).
+    {
+        using Window = djr::PluginDialogGuard::Window;
+        const Window studio { 1, true, false };
+        const Window plugin { 2, true, false };
+        const Window dialog { 3, true, true };
+        const Window question { 4, true, true };
+        const Window browser { 5, false, false };
+        const auto raise = [] (std::vector<Window> windows, std::uint32_t active)
+        {
+            return djr::PluginDialogGuard::dialogToRaise(windows, active);
+        };
+
+        check(raise({ studio, plugin, dialog }, plugin.id) == dialog.id,
+              "plugin dialog: clicking the plugin window brings its dialog back");
+        check(raise({ studio, plugin, dialog }, studio.id) == dialog.id,
+              "plugin dialog: so does clicking the studio window");
+        check(raise({ studio, plugin, dialog }, dialog.id) == 0,
+              "plugin dialog: a dialog in front is left alone");
+        check(raise({ studio, plugin, dialog, question }, plugin.id) == question.id,
+              "plugin dialog: the newest dialog is the one waiting for an answer");
+        check(raise({ studio, plugin, dialog, question }, dialog.id) == 0,
+              "plugin dialog: two dialogs do not fight over the focus");
+        check(raise({ studio, plugin, dialog, browser }, browser.id) == 0,
+              "plugin dialog: another application keeps the focus it was given");
+        check(raise({ studio, plugin }, plugin.id) == 0,
+              "plugin dialog: with no dialog open, nothing is raised");
+    }
+
     // --- Lv2UiLibraryPinning: pins a bundle's libraries once, idempotently -
     // A synthetic bundle, not a real installed plugin: a real LV2 plugin
     // (AVLdrumkits, used to diagnose the bug this exists for) is a
@@ -6849,7 +6882,24 @@ int main()
         check(! djr::PluginShell::prefersDetachedWindow(pluginA),
               "clearing the preference is read back too");
 
+        // The keyboard toggle is remembered the same way, on its own.
+        check(! djr::PluginShell::prefersKeyboard(pluginA), "a plugin is not given the keyboard until asked to");
+        djr::PluginShell::setPrefersKeyboard(pluginA, true);
+        check(djr::PluginShell::prefersKeyboard(pluginA) && ! djr::PluginShell::prefersKeyboard(pluginB),
+              "giving one plugin the keyboard leaves the others alone");
+        check(! djr::PluginShell::prefersDetachedWindow(pluginA), "and does not detach its window");
+        djr::PluginShell::setPrefersKeyboard(pluginA, false);
+        check(! djr::PluginShell::prefersKeyboard(pluginA), "taking it back is remembered too");
+
+        using Keys = djr::PluginKeyboard;
+        check(Keys::nextStep(true, false, false) == Keys::Step::giveToPlugin, "plugin keyboard: handed over when its window has the focus");
+        check(Keys::nextStep(true, true, false) == Keys::Step::pluginHasIt, "plugin keyboard: left with the plugin once it has it");
+        check(Keys::nextStep(true, false, true) == Keys::Step::nothing, "plugin keyboard: a text box of ours keeps it");
+        check(Keys::nextStep(false, false, false) == Keys::Step::nothing, "plugin keyboard: other windows keep theirs");
+        check(! Keys::isInUse(), "plugin keyboard: nobody has it to begin with");
+
         // Leaves nothing behind in the user's real settings file.
+        djr::PluginShell::setPrefersKeyboard(pluginB, false);
         djr::PluginShell::setPrefersDetachedWindow(pluginB, false);
     }
     // --- ExternalAppBridge::parseJackLspOutput: real `jack_lsp -pt` text ----

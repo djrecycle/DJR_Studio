@@ -140,6 +140,27 @@ namespace
     {
         return "detachedPlugins." + formatName;
     }
+
+    juce::String keyboardPluginsKeyFor(const juce::String& formatName)
+    {
+        return "keyboardPlugins." + formatName;
+    }
+
+    bool isListed(const juce::String& key, const juce::PluginDescription& description)
+    {
+        return juce::StringArray::fromTokens(Settings::get(key), ";", "").contains(description.fileOrIdentifier);
+    }
+
+    void setListed(const juce::String& key, const juce::PluginDescription& description, bool shouldBeListed)
+    {
+        auto list = juce::StringArray::fromTokens(Settings::get(key), ";", "");
+        list.removeString(description.fileOrIdentifier);
+
+        if (shouldBeListed)
+            list.add(description.fileOrIdentifier);
+
+        Settings::set(key, list.joinIntoString(";"));
+    }
 }
 
 PluginShell::PluginShell(juce::AudioProcessor* processor, Track* track)
@@ -234,22 +255,22 @@ bool PluginShell::identityOf(juce::AudioProcessor* processor, juce::PluginDescri
 
 bool PluginShell::prefersDetachedWindow(const juce::PluginDescription& description)
 {
-    const auto list = juce::StringArray::fromTokens(
-        Settings::get(detachedPluginsKeyFor(description.pluginFormatName)), ";", "");
-    return list.contains(description.fileOrIdentifier);
+    return isListed(detachedPluginsKeyFor(description.pluginFormatName), description);
 }
 
 void PluginShell::setPrefersDetachedWindow(const juce::PluginDescription& description, bool detached)
 {
-    const auto key = detachedPluginsKeyFor(description.pluginFormatName);
-    auto list = juce::StringArray::fromTokens(Settings::get(key), ";", "");
+    setListed(detachedPluginsKeyFor(description.pluginFormatName), description, detached);
+}
 
-    list.removeString(description.fileOrIdentifier);
+bool PluginShell::prefersKeyboard(const juce::PluginDescription& description)
+{
+    return isListed(keyboardPluginsKeyFor(description.pluginFormatName), description);
+}
 
-    if (detached)
-        list.add(description.fileOrIdentifier);
-
-    Settings::set(key, list.joinIntoString(";"));
+void PluginShell::setPrefersKeyboard(const juce::PluginDescription& description, bool wantsKeys)
+{
+    setListed(keyboardPluginsKeyFor(description.pluginFormatName), description, wantsKeys);
 }
 
 juce::Component* PluginShell::embeddedGeneratorContent() const noexcept
@@ -506,6 +527,8 @@ PluginShell::~PluginShell()
         button->removeListener(this);
 
     detachButton.removeListener(this);
+    keyboardButton.removeListener(this);
+    pluginKeyboard.setEnabled(false);
 
     for (auto* chip : envelopeTabs)
         chip->removeListener(this);
@@ -608,6 +631,14 @@ void PluginShell::buildTopStrip()
     addChildComponent(detachButton);
     detachButton.setVisible(hasNativeEditor && hasPluginIdentity);
     detachButton.setHighlighted(detachedWindowActive);
+
+    keyboardButton.setCornerSize(5.0f);
+    keyboardButton.setTooltip(TRANS("Type into the plugin: its window gets the keyboard instead of the typing keyboard and shortcuts"));
+    keyboardButton.addListener(this);
+    addChildComponent(keyboardButton);
+    keyboardButton.setVisible(detachButton.isVisible());
+    pluginKeyboard.setEnabled(keyboardButton.isVisible() && prefersKeyboard(pluginIdentity));
+    keyboardButton.setHighlighted(pluginKeyboard.isEnabled());
 
     presetBox.addListener(this);
     presetBox.setTextWhenNothingSelected(TRANS("Preset"));
@@ -1151,6 +1182,14 @@ void PluginShell::buttonClicked(juce::Button* button)
         return;
     }
 
+    if (button == &keyboardButton)
+    {
+        pluginKeyboard.setEnabled(! pluginKeyboard.isEnabled());
+        keyboardButton.setHighlighted(pluginKeyboard.isEnabled());
+        setPrefersKeyboard(pluginIdentity, pluginKeyboard.isEnabled());
+        return;
+    }
+
     if (button == &onSwitch)
     {
         if (channelTrack != nullptr)
@@ -1359,6 +1398,12 @@ void PluginShell::resized()
     {
         left.removeFromLeft(6);
         detachButton.setBounds(left.removeFromLeft(26).withSizeKeepingCentre(24, 24));
+    }
+
+    if (keyboardButton.isVisible())
+    {
+        left.removeFromLeft(4);
+        keyboardButton.setBounds(left.removeFromLeft(26).withSizeKeepingCentre(24, 24));
     }
 
     // Right of the strip, in FL's order: ON, PAN, VOL, PITCH, then TRACK.
