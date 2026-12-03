@@ -6441,7 +6441,7 @@ int main()
     // --- DJR Drums: the plugin ---------------------------------------------
     {
         djr::DrumsProcessor drums;
-        check(drums.getParameters().size() == djr::DrumsProcessor::numParams && djr::DrumsProcessor::numParams == 13 * 5 + 2 + 10 * 4 + 1,
+        check(drums.getParameters().size() == djr::DrumsProcessor::numParams && djr::DrumsProcessor::numParams == 13 * 5 + 2 + 10 * 4 + 1 + 13,
               "drums plugin: five knobs for each of thirteen pads, the kit's two, four per mixer strip and the master's mute");
 
     {
@@ -6634,6 +6634,466 @@ int main()
         check(std::abs(back.pads[dr::ride].tune - 4.5f) < 1.0e-5f && std::abs(back.velocitySensitivity - custom.velocitySensitivity) < 1.0e-5f,
               "drum kits: a kit reads back as it was written");
 
+        folder.deleteRecursively();
+    }
+
+    // --- DJR Drums: a sample on a pad ----------------------------------------
+    {
+        namespace dr = djr::drums;
+        constexpr double rate = 48000.0;
+        // A tenth of a second of a 1 kHz tone at half scale: easy to tell
+        // from any of the synthesis, and to measure.
+        dr::Sample tone;
+        tone.sampleRate = rate;
+        tone.audio.setSize(1, 4800);
+
+        for (int i = 0; i < 4800; ++i)
+            tone.audio.setSample(0, i, 0.5f * std::sin(juce::MathConstants<float>::twoPi * 1000.0f * static_cast<float>(i) / static_cast<float>(rate)));
+
+        const auto renderWith = [&] (const dr::Settings& settings, int length = 9600)
+        {
+            dr::DrumEngine engine;
+            engine.prepare(rate);
+            juce::AudioBuffer<float> out(2, length);
+            juce::MidiBuffer midi;
+            midi.addEvent(juce::MidiMessage::noteOn(10, dr::noteForVoice(dr::kick), 1.0f), 0);
+            engine.process(out, midi, settings);
+            return out;
+        };
+        const auto peakIn = [] (const juce::AudioBuffer<float>& b, int from, int to) { return b.getMagnitude(0, from, to - from); };
+
+        dr::Settings synthOnly;
+        dr::Settings sampled;
+        sampled.samples[dr::kick] = &tone;
+        const auto sample = renderWith(sampled);
+
+        check(std::abs(peakIn(sample, 0, 4700) - 0.5f) < 0.02f && peakIn(sample, 4900, 9600) == 0.0f,
+              "drums sample: with Mix at full the pad plays its sample as recorded, and stops at its end");
+
+        auto noMix = sampled;
+        noMix.pads[dr::kick].blend = 0.0f;
+        const auto synth = renderWith(synthOnly);
+        auto sameAsSynth = true;
+
+        for (int i = 0; i < 9600; ++i)
+            sameAsSynth = sameAsSynth && renderWith(noMix).getSample(0, i) == synth.getSample(0, i);
+
+        check(sameAsSynth, "drums sample: with Mix at none it is the synthesis alone, sample or not");
+
+        auto half = sampled;
+        half.pads[dr::kick].blend = 0.5f;
+        const auto both = renderWith(half);
+        float worst = 0.0f;
+
+        for (int i = 0; i < 9600; ++i)
+            worst = juce::jmax(worst, std::abs(both.getSample(0, i) - 0.5f * (synth.getSample(0, i) + sample.getSample(0, i))));
+
+        check(worst < 1.0e-4f, "drums sample: Mix between plays the two together, each by its share");
+
+        auto upAnOctave = sampled;
+        upAnOctave.pads[dr::kick].tune = 12.0f;
+        const auto fast = renderWith(upAnOctave);
+        check(peakIn(fast, 0, 2300) > 0.4f && peakIn(fast, 2500, 9600) == 0.0f, "drums sample: Tune plays it faster, an octave twice as fast");
+
+        auto shorter = sampled;
+        shorter.pads[dr::kick].decay = 0.25f;
+        check(peakIn(renderWith(shorter), 3600, 4700) < 0.5f * peakIn(sample, 3600, 4700),
+              "drums sample: Decay turned down fades the sample out sooner");
+
+        auto darker = sampled;
+        darker.pads[dr::kick].tone = 0.0f;
+        check(peakIn(renderWith(darker), 1000, 4700) < 0.6f * peakIn(sample, 1000, 4700),
+              "drums sample: Tone turned down darkens it - a 1 kHz tone comes through quieter");
+
+        dr::Settings none;
+        none.samples[dr::kick] = &tone;
+        none.channels[dr::kickChannel].mute = true;
+        check(renderWith(none).getMagnitude(0, 9600) == 0.0f, "drums sample: it goes through its drum's mixer strip like the synthesis");
+
+        dr::DrumEngine dropping;
+        dropping.prepare(rate);
+        juce::AudioBuffer<float> first(2, 480), rest(2, 4000);
+        juce::MidiBuffer hit, nothing;
+        hit.addEvent(juce::MidiMessage::noteOn(10, dr::noteForVoice(dr::kick), 1.0f), 0);
+        auto onlySample = sampled;
+        dropping.process(first, hit, onlySample);
+        dropping.dropSample(&tone);
+        onlySample.samples[dr::kick] = nullptr;
+        dropping.process(rest, nothing, onlySample);
+        check(first.getMagnitude(0, 480) > 0.3f && rest.getMagnitude(0, 4000) == 0.0f,
+              "drums sample: a sample let go stops at once, so it can be freed");
+    }
+
+    // --- DJR Drums: samples in the plugin and its kits ----------------------
+    {
+        namespace dr = djr::drums;
+        const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("djr_drums_sample_test");
+        folder.deleteRecursively();
+        folder.createDirectory();
+
+        const auto writeWav = [] (const juce::File& file, int channels, int length)
+        {
+            juce::AudioBuffer<float> audio(channels, length);
+
+            for (int c = 0; c < channels; ++c)
+                for (int i = 0; i < length; ++i)
+                    audio.setSample(c, i, 0.3f * std::sin(0.05f * static_cast<float>(i)));
+
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> stream(file.createOutputStream().release());
+            std::unique_ptr<juce::AudioFormatWriter> writer(wav.createWriterFor(stream.get(), 44100.0, static_cast<unsigned int>(channels), 24, {}, 0));
+
+            if (writer == nullptr)
+                return false;
+
+            stream.release();
+            return writer->writeFromAudioSampleBuffer(audio, 0, length);
+        };
+
+        const auto kickFile = folder.getChildFile("my kick.wav");
+        const auto crashFile = folder.getChildFile("crash.wav");
+        const auto notAudio = folder.getChildFile("notes.txt");
+        notAudio.replaceWithText("not a sound");
+        check(writeWav(kickFile, 1, 4410) && writeWav(crashFile, 2, 88200), "drums samples: test files written");
+
+        juce::String error;
+        auto stereo = dr::readSampleFile(crashFile, error);
+        check(stereo != nullptr && stereo->audio.getNumChannels() == 2 && stereo->audio.getNumSamples() == 88200 && stereo->sampleRate == 44100.0,
+              "drums samples: a stereo file is read as it is");
+        check(dr::readSampleFile(notAudio, error) == nullptr && error.isNotEmpty()
+                  && dr::readSampleFile(folder.getChildFile("gone.wav"), error) == nullptr && error.isNotEmpty(),
+              "drums samples: a file that is not audio, or not there, is refused with a reason");
+
+        djr::DrumsProcessor drums;
+        drums.setKitFolder(folder);
+        drums.prepareToPlay(44100.0, 512);
+        check(! drums.hasSample(dr::kick) && drums.getParam(djr::DrumsProcessor::blendParam(dr::kick)).get() == 1.0f
+                  && djr::DrumsProcessor::paramId(djr::DrumsProcessor::blendParam(dr::crash2)) == "crash2_blend",
+              "drums samples: no pad has one to start with; each has a Mix knob, at the sample by default");
+
+        check(drums.loadSample(dr::kick, notAudio).isNotEmpty() && ! drums.hasSample(dr::kick) && drums.getSampleFile(dr::kick) == juce::File(),
+              "drums samples: loading what is not audio changes nothing");
+        check(drums.loadSample(dr::kick, kickFile).isEmpty() && drums.hasSample(dr::kick) && drums.getSampleFile(dr::kick) == kickFile
+                  && drums.isKitModified(),
+              "drums samples: a sample loaded onto the kick is the kit changed");
+
+        juce::AudioBuffer<float> out(2, 512);
+        juce::MidiBuffer hit;
+        hit.addEvent(juce::MidiMessage::noteOn(10, 36, 1.0f), 0);
+        drums.processBlock(out, hit);
+        check(std::abs(out.getMagnitude(0, 0, 512) - 0.3f) < 0.03f, "drums samples: the kick plays it");
+
+        juce::MemoryBlock state;
+        drums.getStateInformation(state);
+        djr::DrumsProcessor reopened;
+        reopened.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+        check(reopened.hasSample(dr::kick) && reopened.getSampleFile(dr::kick) == kickFile && reopened.isKitModified(),
+              "drums samples: a project keeps a pad's sample, and that it differs from the kit");
+
+        const auto moved = folder.getChildFile("moved.wav");
+        kickFile.moveFileTo(moved);
+        djr::DrumsProcessor missing;
+        missing.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+        juce::MemoryBlock again;
+        missing.getStateInformation(again);
+        djr::DrumsProcessor later;
+        moved.moveFileTo(kickFile);
+        later.setStateInformation(again.getData(), static_cast<int>(again.getSize()));
+        check(missing.isSampleMissing(dr::kick) && ! missing.hasSample(dr::kick) && later.hasSample(dr::kick),
+              "drums samples: a sample moved away is kept by name through a save, and back once it returns");
+
+        check(drums.loadSample(dr::crash, crashFile).isEmpty() && drums.saveKit("With samples"), "drums samples: a kit is saved with its samples");
+        drums.loadKit(0);
+        check(! drums.hasSample(dr::kick) && ! drums.hasSample(dr::crash), "drums samples: a factory kit has none, so loading one clears them");
+
+        int mine = -1;
+
+        for (size_t i = 0; i < drums.getKits().size(); ++i)
+            if (drums.getKits()[i].name == "With samples")
+                mine = static_cast<int>(i);
+
+        drums.loadKit(mine);
+        check(mine >= 0 && drums.getSampleFile(dr::kick) == kickFile && drums.hasSample(dr::crash) && ! drums.isKitModified(),
+              "drums samples: the user's kit brings its samples back");
+
+        drums.clearSample(dr::crash);
+        check(! drums.hasSample(dr::crash) && drums.getSampleFile(dr::crash) == juce::File() && drums.isKitModified(),
+              "drums samples: a pad's sample can be taken off again");
+
+        folder.deleteRecursively();
+    }
+
+    // --- DJR Drums: importing a kit -----------------------------------------
+    {
+        namespace dr = djr::drums;
+        const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("djr_drums_import_test");
+        folder.deleteRecursively();
+        folder.createDirectory();
+
+        const auto writeWav = [] (const juce::File& file, int length = 2205, double rate = 44100.0)
+        {
+            file.getParentDirectory().createDirectory();
+            juce::AudioBuffer<float> audio(1, length);
+
+            for (int i = 0; i < length; ++i)
+                audio.setSample(0, i, 0.25f * std::sin(0.07f * static_cast<float>(i)));
+
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> stream(file.createOutputStream().release());
+            std::unique_ptr<juce::AudioFormatWriter> writer(wav.createWriterFor(stream.get(), rate, 1, 16, {}, 0));
+
+            if (writer == nullptr)
+                return false;
+
+            stream.release();
+            return writer->writeFromAudioSampleBuffer(audio, 0, length);
+        };
+
+        check(dr::voiceForName("Hi-Hat_Open") == dr::openHat && dr::voiceForName("hihat open") == dr::openHat && dr::voiceForName("OH") == dr::openHat
+                  && dr::voiceForName("CH 01") == dr::closedHat && dr::voiceForName("BD") == dr::kick && dr::voiceForName("SD_hard") == dr::snare
+                  && dr::voiceForName("Snare Rim") == dr::rim && dr::voiceForName("Crash2") == dr::crash2 && dr::voiceForName("Tom Hi") == dr::tomHigh
+                  && dr::voiceForName("FloorTom") == dr::tomLow && dr::voiceForName("Cowbell") == dr::percussion && dr::voiceForName("Vox") == -1,
+              "drum import: a file's name says which drum it is, however it is written");
+
+        // A folder the way sample packs come: layers, subfolders, two crashes.
+        const auto kitFolder = folder.getChildFile("My Pack");
+        bool written = true;
+
+        for (const auto* name : { "Kick/Kick_v1.wav", "Kick/Kick_v3.wav", "Snare 01.wav", "Snare/Rimshot.wav", "Hats/Closed.wav", "Hats/Open.wav",
+                                  "Toms/Floor.wav", "Toms/Tom 2.wav", "Toms/Tom 1.wav", "Crash 16.wav", "Crash 18.wav", "Ride Bell.wav",
+                                  "Cowbell.wav", "Vox.wav", "readme.txt" })
+            written = written && (juce::String(name).endsWith(".txt") ? kitFolder.getChildFile(name).replaceWithText("hi") : writeWav(kitFolder.getChildFile(name)));
+
+        const auto pack = dr::importFolder(kitFolder);
+        const auto got = [&] (int voice) { return pack.samples[static_cast<size_t>(voice)].getRelativePathFrom(kitFolder); };
+        check(written && pack.name == "My Pack" && got(dr::kick) == "Kick/Kick_v3.wav" && got(dr::snare) == "Snare 01.wav" && got(dr::rim) == "Snare/Rimshot.wav"
+                  && got(dr::closedHat) == "Hats/Closed.wav" && got(dr::openHat) == "Hats/Open.wav",
+              "drum import: a folder's files go to their drums - the loudest layer, a subfolder's name read too");
+        check(got(dr::tomLow) == "Toms/Floor.wav" && got(dr::tomMid) == "Toms/Tom 2.wav" && got(dr::tomHigh) == "Toms/Tom 1.wav"
+                  && got(dr::crash) == "Crash 16.wav" && got(dr::crash2) == "Crash 18.wav" && got(dr::ride) == "Ride Bell.wav"
+                  && got(dr::percussion) == "Cowbell.wav" && got(dr::clap).isEmpty(),
+              "drum import: toms by low/mid/high, a second crash of its own to Crash 2, and a drum with no file keeps its synthesis");
+        check(pack.unused.contains("Vox") && pack.countMatched() == 12 && pack.error.isEmpty(), "drum import: what fits no drum is listed, not lost silently");
+        check(dr::importFolder(folder.getChildFile("nothing")).error.isNotEmpty(), "drum import: a folder that is not there says so");
+
+        // SFZ: comments, a default path, a path with a space, layers by velocity, note names.
+        const auto sfzFolder = folder.getChildFile("sfz");
+        written = writeWav(sfzFolder.getChildFile("samples/Kick Hard.wav")) && writeWav(sfzFolder.getChildFile("samples/Kick Soft.wav"))
+               && writeWav(sfzFolder.getChildFile("samples/snare.wav")) && writeWav(sfzFolder.getChildFile("samples/fx.wav"))
+               && writeWav(sfzFolder.getChildFile("samples/hat.wav"));
+        const auto sfz = sfzFolder.getChildFile("kit.sfz");
+        sfz.replaceWithText("// a kit\n<control> default_path=samples/\n"
+                            "<group> pitch_keycenter=36\n"
+                            "<region> sample=Kick Hard.wav key=36 hivel=127\n"
+                            "<region> sample=Kick Soft.wav key=36 hivel=60 /* quiet */\n"
+                            "<group>\n"
+                            "<region> sample=snare.wav lokey=d2 hikey=d2 pitch_keycenter=d2\n"
+                            "<region> sample=hat.wav key=40 lokey=40 hikey=42 pitch_keycenter=40\n"
+                            "<region> sample=fx.wav key=90\n"
+                            "<region> sample=gone.wav key=46\n");
+        const auto fromSfz = dr::importSfz(sfz);
+        check(written && fromSfz.samples[dr::kick].getFileName() == "Kick Hard.wav" && fromSfz.samples[dr::snare].getFileName() == "snare.wav"
+                  && fromSfz.tune[dr::kick] == 0.0f && fromSfz.tune[dr::snare] == 0.0f,
+              "drum import: an SFZ's regions go to the drums on their notes, the loudest layer of each");
+        check(fromSfz.samples[dr::closedHat].getFileName() == "hat.wav" && std::abs(fromSfz.tune[dr::closedHat] - 2.0f) < 1.0e-4f,
+              "drum import: a region recorded at another note is tuned to its drum's");
+        check(fromSfz.unused.contains("fx.wav") && fromSfz.unused.contains("gone.wav (missing)") && fromSfz.samples[dr::openHat] == juce::File(),
+              "drum import: an SFZ region on no drum note, or with its file gone, is listed");
+
+        // What real kits do: Hydrogen's layers by word, short names, a note that is not its drum.
+        check(dr::voiceForName("cc_01") == dr::crash && dr::voiceForName("ho_02") == dr::openHat && dr::voiceForName("rc_01") == dr::ride
+                  && dr::voiceForName("t1_01") == dr::tomHigh && dr::voiceForName("t2_03") == dr::tomMid && dr::voiceForName("sr_01") == dr::rim,
+              "drum import: the short names sample packs use - cc, ho, rc, t1, t2, sr");
+        const auto hydrogen = folder.getChildFile("hydrogen");
+        written = writeWav(hydrogen.getChildFile("Kick-Soft.wav")) && writeWav(hydrogen.getChildFile("Kick-Hardest.wav"))
+               && writeWav(hydrogen.getChildFile("Kick-Med.wav")) && writeWav(hydrogen.getChildFile("Crash-Hard.wav"))
+               && writeWav(hydrogen.getChildFile("Crash-Hardest.wav"));
+        const auto fromHydrogen = dr::importFolder(hydrogen);
+        check(written && fromHydrogen.samples[dr::kick].getFileName() == "Kick-Hardest.wav" && fromHydrogen.samples[dr::crash].getFileName() == "Crash-Hardest.wav"
+                  && fromHydrogen.samples[dr::crash2] == juce::File(),
+              "drum import: Soft to Hardest are layers of one sound - the hardest taken, not a second crash");
+        const auto avl = folder.getChildFile("avl");
+        written = writeWav(avl.getChildFile("48-HatSwish.wav")) && writeWav(avl.getChildFile("45-Tom.wav"));
+        avl.getChildFile("kit.sfz").replaceWithText("<region> sample=48-HatSwish.wav key=48\n<region> sample=45-Tom.wav key=45\n");
+        const auto fromAvl = dr::importSfz(avl.getChildFile("kit.sfz"));
+        check(written && fromAvl.samples[dr::tomHigh] == juce::File() && fromAvl.samples[dr::tomMid].getFileName() == "45-Tom.wav"
+                  && fromAvl.unused.contains("48-HatSwish.wav"),
+              "drum import: a sample named for another drum on a drum's note is left out - the high tom keeps its own sound");
+
+        // SF2, put together by hand: one drum preset (bank 128), an instrument
+        // with three zones, a mono kick and a stereo snare pair.
+        juce::MemoryOutputStream sf2;
+        const auto chunk = [] (juce::MemoryOutputStream& to, const char* id, const juce::MemoryBlock& body)
+        {
+            to.write(id, 4);
+            to.writeInt(static_cast<int>(body.getSize()));
+            to.write(body.getData(), body.getSize());
+
+            if (body.getSize() & 1)
+                to.writeByte(0);
+        };
+        const auto name20 = [] (juce::MemoryOutputStream& to, const char* text)
+        {
+            char buffer[20] = {};
+            std::strncpy(buffer, text, 19);
+            to.write(buffer, 20);
+        };
+
+        juce::MemoryOutputStream smpl;
+
+        for (int i = 0; i < 100; ++i) smpl.writeShort(1000);    // kick: 0..100
+        for (int i = 0; i < 20; ++i) smpl.writeShort(0);
+        for (int i = 0; i < 100; ++i) smpl.writeShort(-2000);   // snare left: 120..220
+        for (int i = 0; i < 20; ++i) smpl.writeShort(0);
+        for (int i = 0; i < 100; ++i) smpl.writeShort(3000);    // snare right: 240..340
+        for (int i = 0; i < 46; ++i) smpl.writeShort(0);
+
+        juce::MemoryOutputStream sdtaBody;
+        sdtaBody.write("sdta", 4);
+        chunk(sdtaBody, "smpl", smpl.getMemoryBlock());
+
+        juce::MemoryOutputStream phdr, pbag, pmod, pgen, inst, ibag, imod, igen, shdr;
+        name20(phdr, "Standard Drums"); phdr.writeShort(0); phdr.writeShort(128); phdr.writeShort(0); phdr.writeInt(0); phdr.writeInt(0); phdr.writeInt(0);
+        name20(phdr, "EOP"); phdr.writeShort(0); phdr.writeShort(0); phdr.writeShort(1); phdr.writeInt(0); phdr.writeInt(0); phdr.writeInt(0);
+        pbag.writeShort(0); pbag.writeShort(0); pbag.writeShort(1); pbag.writeShort(0);
+        pmod.writeRepeatedByte(0, 10);
+        pgen.writeShort(41); pgen.writeShort(0); pgen.writeShort(0); pgen.writeShort(0);
+        name20(inst, "Kit"); inst.writeShort(0);
+        name20(inst, "EOI"); inst.writeShort(3);
+        for (const auto gen : { 0, 2, 5, 8 }) { ibag.writeShort(static_cast<short>(gen)); ibag.writeShort(0); }
+        imod.writeRepeatedByte(0, 10);
+        const auto keyRange = [&] (int lo, int hi) { igen.writeShort(43); igen.writeByte(static_cast<char>(lo)); igen.writeByte(static_cast<char>(hi)); };
+        keyRange(36, 36); igen.writeShort(53); igen.writeShort(0);
+        keyRange(38, 38); igen.writeShort(58); igen.writeShort(38); igen.writeShort(53); igen.writeShort(1);
+        keyRange(42, 42); igen.writeShort(58); igen.writeShort(40); igen.writeShort(53); igen.writeShort(0);
+        igen.writeShort(0); igen.writeShort(0);
+        const auto sampleHeader = [&] (const char* name, int start, int end, int pitch, int link, int type)
+        {
+            name20(shdr, name);
+            shdr.writeInt(start); shdr.writeInt(end); shdr.writeInt(start); shdr.writeInt(end); shdr.writeInt(22050);
+            shdr.writeByte(static_cast<char>(pitch)); shdr.writeByte(0); shdr.writeShort(static_cast<short>(link)); shdr.writeShort(static_cast<short>(type));
+        };
+        sampleHeader("One Shot", 0, 100, 36, 0, 1);
+        sampleHeader("Snare L", 120, 220, 60, 2, 4);
+        sampleHeader("Snare R", 240, 340, 60, 1, 2);
+        sampleHeader("EOS", 0, 0, 0, 0, 0);
+
+        juce::MemoryOutputStream pdtaBody;
+        pdtaBody.write("pdta", 4);
+        chunk(pdtaBody, "phdr", phdr.getMemoryBlock()); chunk(pdtaBody, "pbag", pbag.getMemoryBlock());
+        chunk(pdtaBody, "pmod", pmod.getMemoryBlock()); chunk(pdtaBody, "pgen", pgen.getMemoryBlock());
+        chunk(pdtaBody, "inst", inst.getMemoryBlock()); chunk(pdtaBody, "ibag", ibag.getMemoryBlock());
+        chunk(pdtaBody, "imod", imod.getMemoryBlock()); chunk(pdtaBody, "igen", igen.getMemoryBlock());
+        chunk(pdtaBody, "shdr", shdr.getMemoryBlock());
+
+        juce::MemoryOutputStream riffBody;
+        riffBody.write("sfbk", 4);
+        chunk(riffBody, "LIST", sdtaBody.getMemoryBlock());
+        chunk(riffBody, "LIST", pdtaBody.getMemoryBlock());
+        chunk(sf2, "RIFF", riffBody.getMemoryBlock());
+
+        const auto sf2File = folder.getChildFile("Test Kit.sf2");
+        sf2File.replaceWithData(sf2.getData(), sf2.getDataSize());
+        const auto extracted = folder.getChildFile("extracted");
+        const auto fromSf2 = dr::importKit(sf2File, extracted);
+
+        juce::String error;
+        const auto kickAudio = dr::readSampleFile(fromSf2.samples[dr::kick], error);
+        const auto snareAudio = dr::readSampleFile(fromSf2.samples[dr::snare], error);
+        check(fromSf2.error.isEmpty() && kickAudio != nullptr && kickAudio->audio.getNumSamples() == 100 && kickAudio->sampleRate == 22050.0
+                  && std::abs(kickAudio->audio.getSample(0, 10) - 1000.0f / 32768.0f) < 1.0e-4f
+                  && fromSf2.samples[dr::kick].isAChildOf(extracted.getChildFile("Test Kit")),
+              "drum import: an SF2's drum preset is written out, sample by sample, as files for its pads");
+        check(snareAudio != nullptr && snareAudio->audio.getNumChannels() == 2 && snareAudio->audio.getSample(0, 5) < 0.0f && snareAudio->audio.getSample(1, 5) > 0.0f
+                  && fromSf2.tune[dr::snare] == 0.0f && std::abs(fromSf2.tune[dr::closedHat] - 2.0f) < 1.0e-4f && fromSf2.name.contains("Standard Drums"),
+              "drum import: a stereo pair stays stereo, and each zone is tuned from its root note");
+        check(fromSf2.samples[dr::ride] == juce::File() && dr::importSf2(sfz, extracted).error.isNotEmpty(),
+              "drum import: a drum the SF2 has nothing for keeps its synthesis; a file that is not an SF2 is refused");
+
+        {
+            // Not a drum kit: the same SoundFont with its preset moved out of the drum bank,
+            // so nothing but its names says what it is - and only the snare is named.
+            juce::MemoryBlock organ;
+            sf2File.loadFileAsData(organ);
+            auto* bytes = static_cast<char*>(organ.getData());
+            const char* const presetName = "Standard Drums";
+            const auto preset = std::search(bytes, bytes + organ.getSize(), presetName, presetName + 14) - bytes;
+            bytes[preset + 22] = 0;
+            const auto organFile = folder.getChildFile("places/sf2/Organ.sf2");
+            organFile.getParentDirectory().createDirectory();
+            organFile.replaceWithData(organ.getData(), organ.getSize());
+            const auto fromOrgan = dr::importSf2(organFile, extracted);
+            check(fromOrgan.error.isNotEmpty() && fromOrgan.countMatched() == 0 && dr::countDrums(organFile) == 0 && dr::countDrums(sf2File) == 3,
+                  "drum import: a SoundFont that is not a drum kit is refused, not spread over the pads");
+
+            // Kits on the computer: a Hydrogen-style folder, an SF2 and a link to it, a guitar kit, the organ.
+            const auto places = folder.getChildFile("places");
+            written = writeWav(places.getChildFile("drumkits/Rock Kit/Kick-Hard.wav")) && writeWav(places.getChildFile("drumkits/Rock Kit/Snare-Hard.wav"))
+                   && writeWav(places.getChildFile("drumkits/Rock Kit/HatClosed.wav")) && writeWav(places.getChildFile("drumkits/Guitar Strums/Strum C.wav"));
+            sf2File.copyFileTo(places.getChildFile("sf2/Test_Kit.sf2"));
+            places.getChildFile("sf2/Test_Kit.sf2").createSymbolicLink(places.getChildFile("sf2/default.sf2"), true);
+            const auto kits = dr::findKits({ places.getChildFile("drumkits"), places.getChildFile("sf2"), places.getChildFile("nowhere") });
+            check(written && kits.size() == 2 && kits[0].name == "Rock Kit" && kits[0].drums == 3 && kits[0].source.isDirectory()
+                      && kits[1].name == "Test Kit" && kits[1].drums == 3,
+                  "drum import: kits on the computer are found by name, each once, and what is no drum kit is left out");
+        }
+
+        djr::DrumsProcessor drums;
+        drums.setKitFolder(folder.getChildFile("kits"));
+        drums.loadSample(dr::clap, kitFolder.getChildFile("Vox.wav"));
+        const auto imported = drums.importKit(kitFolder);
+        check(imported.countMatched() == 12 && drums.hasSample(dr::kick) && drums.getSampleFile(dr::crash2) == kitFolder.getChildFile("Crash 18.wav")
+                  && ! drums.hasSample(dr::clap) && drums.getKitName() == "My Pack" && drums.getCurrentKit() == -1 && ! drums.isKitModified(),
+              "drums plugin: importing a folder makes it the kit, named after it; drums it had no file for go back to synthesis");
+
+        const auto fromPluginSf2 = drums.importKit(sf2File);
+        check(fromPluginSf2.countMatched() == 3 && drums.hasSample(dr::snare) && drums.getParam(djr::DrumsProcessor::paramIndex(dr::closedHat, djr::DrumsProcessor::tune)).get() == 2.0f
+                  && drums.getSampleFile(dr::snare).isAChildOf(folder.getChildFile("kits").getChildFile("Samples")),
+              "drums plugin: an SF2's samples land with the user's kits, and its tuning on the Tune knobs");
+
+        check(drums.importKit(folder.getChildFile("readme-folder-missing")).error.isNotEmpty() && drums.getKitName() == fromPluginSf2.name,
+              "drums plugin: an import that finds nothing changes nothing");
+
+        {
+            // Dropping a file onto the panel: it goes to the drum it lands on.
+            using Editor = djr::DrumsEditor;
+            djr::DrumsProcessor dropped;
+            std::unique_ptr<juce::AudioProcessorEditor> panel(dropped.createEditorIfNeeded());
+            auto* editor = dynamic_cast<Editor*>(panel.get());
+
+            if (editor != nullptr)
+            {
+                editor->setScale(1.0f);
+                const juce::Rectangle<float> stage(0.0f, 0.0f, 724.0f, 400.0f);
+                const auto onKick = (Editor::pieceBounds(Editor::kitImageArea(stage), Editor::kickPiece).getCentre() + juce::Point<float>(12.0f, 106.0f)).toInt();
+                check(editor->voiceAt(onKick) == dr::kick && editor->voiceAt({ 900, 600 }) == editor->getSelectedVoice(),
+                      "drums panel: a drop on the kick in the picture is for the kick; elsewhere for the drum shown");
+
+                editor->dropFile(kitFolder.getChildFile("Snare 01.wav"), onKick);
+                check(dropped.getSampleFile(dr::kick) == kitFolder.getChildFile("Snare 01.wav") && editor->getSelectedVoice() == dr::kick,
+                      "drums panel: an audio file dropped on a drum becomes its sample, and that drum is shown");
+
+                editor->showView(Editor::View::pads);
+                int clapCell = 0;
+
+                for (size_t i = 0; i < Editor::getPadOrder().size(); ++i)
+                    if (Editor::getPadOrder()[i] == dr::clap)
+                        clapCell = static_cast<int>(i);
+
+                const auto onClap = (Editor::padBounds(stage, clapCell).getCentre() + juce::Point<float>(12.0f, 106.0f)).toInt();
+                editor->dropFile(kitFolder.getChildFile("Cowbell.wav"), onClap);
+                check(dropped.getSampleFile(dr::clap) == kitFolder.getChildFile("Cowbell.wav"), "drums panel: on the Pads page, the pad it lands on");
+
+                // The Custom page: rows top to bottom kick, snare, rim... from 40 below its top, 26 apart.
+                editor->showView(Editor::View::custom);
+                const juce::Point<int> onSnareRow { 12 + 14 + 250 + 14 + 120, 106 + 14 + 26 + 26 + 13 };
+                editor->dropFile(kitFolder.getChildFile("Vox.wav"), onSnareRow);
+                check(editor->voiceAt(onSnareRow) == dr::snare && dropped.getSampleFile(dr::snare) == kitFolder.getChildFile("Vox.wav")
+                          && editor->getView() == Editor::View::custom,
+                      "drums panel: on the Custom page, a file dropped on a drum's row becomes its sample");
+                dropped.editorBeingDeleted(editor);
+            }
+        }
         folder.deleteRecursively();
     }
 

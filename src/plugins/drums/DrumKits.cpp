@@ -1,11 +1,13 @@
 #include "DrumKits.h"
 
+#include <juce_audio_formats/juce_audio_formats.h>
+
 namespace djr::drums
 {
 
 namespace
 {
-    constexpr std::array<const char*, 5> fields { "tune", "decay", "tone", "level", "pan" };
+    constexpr std::array<const char*, 6> fields { "tune", "decay", "tone", "level", "pan", "blend" };
 
     float& field(PadSettings& pad, size_t index)
     {
@@ -15,7 +17,8 @@ namespace
             case 1: return pad.decay;
             case 2: return pad.tone;
             case 3: return pad.levelDb;
-            default: return pad.pan;
+            case 4: return pad.pan;
+            default: return pad.blend;
         }
     }
 
@@ -28,7 +31,7 @@ namespace
         auto voice = 0;
 
         for (const auto& p : pads)
-            settings.pads[static_cast<size_t>(voice++)] = { p.tune, p.decay, p.tone, p.level, p.pan };
+            settings.pads[static_cast<size_t>(voice++)] = { p.tune, p.decay, p.tone, p.level, p.pan, 1.0f };
 
         settings.masterDb = masterDb;
         settings.velocitySensitivity = velocity;
@@ -41,7 +44,7 @@ namespace
     {
         std::vector<Kit> kits;
 
-        kits.push_back({ "Standard", Settings {}, {} });
+        kits.push_back({ "Standard", Settings {}, {}, {} });
 
         // Played-sounding: a deeper kick with less beater, more snare wires,
         // longer cymbals, and spread across the stereo as a drummer sits.
@@ -59,7 +62,7 @@ namespace
             {  0.0f, 1.3f, 0.40f, -3.0f,  0.45f },
             {  0.0f, 1.0f, 0.50f, -6.0f,  0.20f },
             { -1.0f, 1.6f, 0.45f, -3.0f,  0.25f },
-        }, 0.0f, 0.85f), {} });
+        }, 0.0f, 0.85f), {}, {} });
 
         // Soft and dusty: everything darker, a little lower, the hats pulled
         // back, and less difference between a soft hit and a hard one.
@@ -77,7 +80,7 @@ namespace
             { -2.0f, 1.0f, 0.25f, -5.0f,  0.30f },
             { -1.0f, 1.0f, 0.30f, -6.0f,  0.10f },
             { -3.0f, 1.1f, 0.20f, -5.0f,  0.20f },
-        }, 0.0f, 0.6f), {} });
+        }, 0.0f, 0.6f), {}, {} });
 
         // Tight and bright: a punchy kick with a sharp click, a wide clap,
         // short crisp hats and synth-like toms.
@@ -95,7 +98,7 @@ namespace
             {  0.0f, 0.9f, 0.75f, -4.0f,  0.30f },
             {  2.0f, 0.9f, 0.70f, -4.0f, -0.20f },
             {  0.0f, 1.1f, 0.75f, -4.0f,  0.25f },
-        }, 0.0f, 0.5f), {} });
+        }, 0.0f, 0.5f), {}, {} });
 
         return kits;
     }
@@ -160,14 +163,90 @@ std::vector<Kit> loadUserKits(const juce::File& folder)
         if (values == nullptr)
             continue;
 
-        kits.push_back({ xml->getStringAttribute("name", file.getFileNameWithoutExtension()), settingsFromXml(*values), file });
+        kits.push_back({ xml->getStringAttribute("name", file.getFileNameWithoutExtension()), settingsFromXml(*values),
+                         samplesFromXml(xml->getChildByName("Samples")), file });
     }
 
     std::sort(kits.begin(), kits.end(), [] (const Kit& a, const Kit& b) { return a.name.compareNatural(b.name) < 0; });
     return kits;
 }
 
-juce::File saveUserKit(const juce::File& folder, const juce::String& name, const Settings& settings)
+std::unique_ptr<juce::XmlElement> samplesToXml(const SampleFiles& samples)
+{
+    auto xml = std::make_unique<juce::XmlElement>("Samples");
+
+    for (int voice = 0; voice < numVoices; ++voice)
+    {
+        if (samples[static_cast<size_t>(voice)] == juce::File())
+            continue;
+
+        auto* entry = xml->createNewChildElement("Sample");
+        entry->setAttribute("voice", voiceId(voice));
+        entry->setAttribute("file", samples[static_cast<size_t>(voice)].getFullPathName());
+    }
+
+    return xml;
+}
+
+SampleFiles samplesFromXml(const juce::XmlElement* xml)
+{
+    SampleFiles samples {};
+
+    if (xml == nullptr || ! xml->hasTagName("Samples"))
+        return samples;
+
+    for (const auto* entry : xml->getChildWithTagNameIterator("Sample"))
+    {
+        const auto id = entry->getStringAttribute("voice");
+        const auto path = entry->getStringAttribute("file");
+
+        if (path.isEmpty() || ! juce::File::isAbsolutePath(path))
+            continue;
+
+        for (int voice = 0; voice < numVoices; ++voice)
+            if (id == voiceId(voice))
+                samples[static_cast<size_t>(voice)] = juce::File(path);
+    }
+
+    return samples;
+}
+
+std::unique_ptr<Sample> readSampleFile(const juce::File& file, juce::String& error)
+{
+    if (! file.existsAsFile())
+    {
+        error = TRANS("The file is not there: ") + file.getFullPathName();
+        return nullptr;
+    }
+
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
+
+    if (reader == nullptr || reader->sampleRate <= 0.0 || reader->numChannels == 0 || reader->lengthInSamples <= 1)
+    {
+        error = TRANS("Not an audio file this can read: ") + file.getFileName();
+        return nullptr;
+    }
+
+    const auto channels = static_cast<int>(juce::jmin(2u, reader->numChannels));
+    const auto length = static_cast<int>(juce::jmin(reader->lengthInSamples,
+                                                    static_cast<juce::int64>(reader->sampleRate * maxSampleSeconds)));
+    auto sample = std::make_unique<Sample>();
+    sample->sampleRate = reader->sampleRate;
+    sample->audio.setSize(channels, length);
+
+    if (! reader->read(&sample->audio, 0, length, 0, true, channels > 1))
+    {
+        error = TRANS("The file could not be read: ") + file.getFileName();
+        return nullptr;
+    }
+
+    error.clear();
+    return sample;
+}
+
+juce::File saveUserKit(const juce::File& folder, const juce::String& name, const Settings& settings, const SampleFiles& samples)
 {
     const auto trimmed = name.trim();
 
@@ -178,6 +257,7 @@ juce::File saveUserKit(const juce::File& folder, const juce::String& name, const
     document.setAttribute("name", trimmed);
     document.setAttribute("version", 1);
     document.addChildElement(settingsToXml(settings).release());
+    document.addChildElement(samplesToXml(samples).release());
 
     const auto file = folder.getChildFile(fileNameFor(trimmed));
     return document.writeTo(file) ? file : juce::File();

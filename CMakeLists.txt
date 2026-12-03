@@ -122,6 +122,7 @@ set(DJR_ENGINE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/drums/DrumEngine.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/drums/DrumKits.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/drums/DrumInputMap.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/drums/DrumImport.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/project/Project.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/project/ProjectTrackLayout.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/recording/Recorder.cpp
@@ -364,10 +365,12 @@ set(CPACK_DEBIAN_PACKAGE_DEPENDS
 # add whole sets of them in a few clicks, so apt installs it along with this
 # (a recommendation, so a system without it still installs DJR_Studio). The
 # plugin packages themselves are only offered. DJR_Studio's own instruments are
-# built in and need none of this.
+# built in and need none of this. The drum kit packages are offered the same
+# way: DJR Drums lists what they install under "Import a kit on this computer",
+# but they are hundreds of megabytes, so apt only suggests them.
 set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "ubuntustudio-installer")
 set(CPACK_DEBIAN_PACKAGE_SUGGESTS
-    "ubuntustudio-audio-plugins, synthv1-lv2, drumkv1-lv2, samplv1-lv2, padthv1-lv2, x42-plugins, zam-plugins, calf-plugins, lsp-plugins-lv2, lsp-plugins-vst3, dragonfly-reverb-lv2, avldrums.lv2, guitarix-lv2, geonkick")
+    "ubuntustudio-audio-plugins, synthv1-lv2, drumkv1-lv2, samplv1-lv2, padthv1-lv2, x42-plugins, zam-plugins, calf-plugins, lsp-plugins-lv2, lsp-plugins-vst3, dragonfly-reverb-lv2, avldrums.lv2, guitarix-lv2, geonkick, hydrogen-drumkits, avldrums.lv2-soundfont, fluid-soundfont-gm, timgm6mb-soundfont")
 set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
     "${CMAKE_CURRENT_SOURCE_DIR}/packaging/debian/postinst;${CMAKE_CURRENT_SOURCE_DIR}/packaging/debian/postrm")
 

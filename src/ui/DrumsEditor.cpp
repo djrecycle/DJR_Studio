@@ -4,6 +4,7 @@
 #include "plugins/DrumsProcessor.h"
 #include "plugins/drums/DrumInputMap.h"
 #include "plugins/PluginKeyboard.h"
+#include "ui/BrowserPanel.h"
 
 #include <cmath>
 
@@ -59,6 +60,95 @@ namespace
     }
 
     juce::String formatPercent(float value) { return juce::String(juce::roundToInt(value * 100.0f)) + "%"; }
+
+    juce::String formatBlend(float value)
+    {
+        if (value <= 0.0f) return "Synth";
+        if (value >= 1.0f) return "Sample";
+        return juce::String(juce::roundToInt(value * 100.0f)) + "% smp";
+    }
+
+    /** Audio a pad can play, as the file choosers and drops take it. */
+    const char* const sampleWildcard = "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3";
+
+    bool isSampleFile(const juce::File& file)
+    {
+        return file.existsAsFile() && juce::StringArray::fromTokens(sampleWildcard, ";", {}).contains("*" + file.getFileExtension().toLowerCase());
+    }
+
+    /** Where the last sample or kit was picked from, to start the next pick there. */
+    juce::File& lastSampleFolder()
+    {
+        static juce::File folder = juce::File::getSpecialLocation(juce::File::userMusicDirectory);
+        return folder;
+    }
+
+    void tell(const juce::String& title, const juce::String& message, bool problem)
+    {
+        juce::AlertWindow::showAsync(juce::MessageBoxOptions::makeOptionsOk(problem ? juce::MessageBoxIconType::WarningIcon
+                                                                                     : juce::MessageBoxIconType::InfoIcon,
+                                                                            title, message), nullptr);
+    }
+
+    /** The kits other programs installed, looked for once a session - the
+        menu opens straight away after - and again only when a place changed.
+    */
+    const std::vector<drums::FoundKit>& foundKits()
+    {
+        static std::vector<drums::FoundKit> kits;
+        static juce::String stamp { "-" };
+        juce::String now;
+
+        for (const auto& place : drums::standardKitPlaces())
+            now << place.getLastModificationTime().toMilliseconds() << ";";
+
+        if (now != stamp)
+        {
+            stamp = now;
+            kits = drums::findKits(drums::standardKitPlaces());
+        }
+
+        return kits;
+    }
+
+    void tellWhereKitsAre()
+    {
+        tell(TRANS("Free drum kits"),
+             TRANS("DJR Drums can use the free kits Linux packages carry. In a terminal:") + "\n\n"
+                 + "sudo apt install hydrogen-drumkits avldrums.lv2-soundfont fluid-soundfont-gm\n\n"
+                 + TRANS("They are then listed under On this computer, on the Custom page and in the kit menu. "
+                         "A folder of samples, an SFZ or an SF2 from anywhere can be dropped onto the panel too."),
+             false);
+    }
+
+    /** What an import did, said once: how many drums, and what was left over. */
+    void tellImport(const drums::ImportResult& result)
+    {
+        if (result.countMatched() == 0)
+        {
+            tell(TRANS("Import kit"), result.error, true);
+            return;
+        }
+
+        auto message = juce::String(result.countMatched()) + TRANS(" of 13 drums now play samples from ") + result.name + ".";
+
+        if (result.countMatched() < 13)
+            message << "\n" << TRANS("The rest keep their own sound.");
+
+        if (! result.unused.isEmpty())
+        {
+            juce::StringArray shown;
+
+            for (int i = 0; i < juce::jmin(8, result.unused.size()); ++i)
+                shown.add(result.unused[i]);
+
+            message << "\n\n" << TRANS("Not used (no drum for them): ") << shown.joinIntoString(", ")
+                    << (result.unused.size() > 8 ? ", ..." : "");
+        }
+
+        message << "\n\n" << TRANS("Save kit as... keeps it as one of your kits.");
+        tell(TRANS("Import kit"), message, false);
+    }
 
     juce::String formatSemitones(float value)
     {
@@ -943,6 +1033,22 @@ private:
         const auto current = drums.getCurrentKit();
         const auto deletable = current >= 0 && ! kits[static_cast<size_t>(current)].isFactory();
         menu.addItem(deleteId, TRANS("Delete this kit"), deletable);
+        menu.addSeparator();
+
+        // Kits other programs put on the computer, a click away.
+        juce::PopupMenu onComputer;
+        const auto& found = foundKits();
+
+        for (size_t i = 0; i < found.size() && i < 200; ++i)
+            onComputer.addItem(foundKitId + static_cast<int>(i),
+                               found[i].name + "  (" + juce::String(found[i].drums) + ")");
+
+        if (found.empty())
+            onComputer.addItem(noKitsId, TRANS("None found - how to get free kits..."));
+
+        menu.addSubMenu(TRANS("Import a kit on this computer"), onComputer);
+        menu.addItem(importFolderId, TRANS("Import kit from a folder of samples..."));
+        menu.addItem(importFileId, TRANS("Import kit from SFZ / SF2..."));
 
         juce::Component::SafePointer<KitBar> safe(this);
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(localAreaToGlobal(box)),
@@ -953,6 +1059,20 @@ private:
 
             if (chosen == saveId)
                 safe->askForName();
+            else if (chosen == importFolderId || chosen == importFileId)
+            {
+                if (safe->onImport)
+                    safe->onImport(chosen == importFolderId);
+            }
+            else if (chosen == noKitsId)
+            {
+                tellWhereKitsAre();
+            }
+            else if (chosen >= foundKitId && chosen < foundKitId + static_cast<int>(foundKits().size()))
+            {
+                if (safe->onImportFile)
+                    safe->onImportFile(foundKits()[static_cast<size_t>(chosen - foundKitId)].source);
+            }
             else if (chosen == deleteId)
                 safe->drums.deleteKit(safe->drums.getCurrentKit());
             else
@@ -988,6 +1108,20 @@ private:
 
     static constexpr int saveId = 10000;
     static constexpr int deleteId = 10001;
+    static constexpr int importFolderId = 10002;
+    static constexpr int importFileId = 10003;
+    static constexpr int noKitsId = 10004;
+    static constexpr int foundKitId = 20000;
+
+public:
+    /** Asks for a name and keeps the kit as one of the user's. */
+    void saveAs() { askForName(); }
+    /** Import from a folder (true) or an SFZ / SF2 file. */
+    std::function<void(bool folder)> onImport;
+    /** Import this one, picked from the kits on the computer. */
+    std::function<void(const juce::File&)> onImportFile;
+
+private:
 
     Style& style;
     DrumsProcessor& drums;
@@ -1393,6 +1527,16 @@ public:
                 g.drawText(dr::InputMap::keyName(key), inner.withHeight(14.0f), juce::Justification::topRight, false);
             }
 
+            // A sample on it, or one it should have and cannot find.
+            if (content.drums.hasSample(voice) || content.drums.isSampleMissing(voice))
+            {
+                const auto missing = content.drums.isSampleMissing(voice);
+                g.setColour(missing ? token::ledRed : token::bronze);
+                g.setFont(content.style.button(10.0f));
+                g.drawText(missing ? TRANS("MISSING") : juce::String("SMP"), inner.withTrimmedTop(16.0f).withHeight(14.0f),
+                           juce::Justification::topRight, false);
+            }
+
             g.setColour(token::inkMuted);
             g.setFont(content.style.readout());
             g.drawText(noteName(dr::noteForVoice(voice)) + "  " + juce::String(dr::noteForVoice(voice)),
@@ -1455,6 +1599,541 @@ private:
 };
 
 //==============================================================================
+/** The Custom page: where a kit is put together from samples. On the left
+    the library - the factory kits, the user's own, and the kits other
+    programs installed - with importing and saving; on the right every drum
+    of the kit playing now, its sample and how much of it the Mix lets through.
+*/
+class DrumsEditor::CustomPage final : public juce::Component, private juce::ListBoxModel
+{
+public:
+    static constexpr int libraryWidth = 250;
+    static constexpr int rowHeight = 26;
+
+    explicit CustomPage(Content& contentToUse) : content(contentToUse)
+    {
+        library.setModel(this);
+        library.setRowHeight(24);
+        library.setColour(juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
+        library.setColour(juce::ListBox::outlineColourId, juce::Colours::transparentBlack);
+        library.getVerticalScrollBar().setColour(juce::ScrollBar::thumbColourId, token::lineStrong);
+        addAndMakeVisible(library);
+        library.addMouseListener(&hoverWatch, true);
+
+        importFolder.setTooltip(TRANS("Make the kit from a folder of samples, each matched to a drum by its name"));
+        importFile.setTooltip(TRANS("Make the kit from an SFZ or SF2 file"));
+        saveAs.setTooltip(TRANS("Keep the kit as it is now - samples and knobs - as one of your kits"));
+        remove.setTooltip(TRANS("Move this kit of yours to the trash"));
+        importFolder.onClick = [this] { content.owner.chooseKitToImport(true); };
+        importFile.onClick = [this] { content.owner.chooseKitToImport(false); };
+        saveAs.onClick = [this] { saveKitAs(); };
+        remove.onClick = [this]
+        {
+            content.drums.deleteKit(content.drums.getCurrentKit());
+            kitChanged();
+            refresh();
+        };
+
+        for (auto* button : { &importFolder, &importFile, &saveAs, &remove })
+        {
+            button->fontSize = 11.0f;
+            addAndMakeVisible(*button);
+        }
+
+        refresh();
+    }
+
+    /** The order the drums are listed in: as they sit in a kit, foot to cymbals. */
+    static const std::array<int, dr::numVoices>& rowOrder()
+    {
+        static const std::array<int, dr::numVoices> order { dr::kick, dr::snare, dr::rim, dr::clap, dr::closedHat, dr::openHat,
+                                                             dr::tomHigh, dr::tomMid, dr::tomLow, dr::crash, dr::crash2, dr::ride,
+                                                             dr::percussion };
+        return order;
+    }
+
+    juce::Rectangle<int> sampleListArea() const
+    {
+        return getLocalBounds().reduced(14).withTrimmedLeft(libraryWidth + 14).withTrimmedTop(26);
+    }
+
+    juce::Rectangle<int> rowBounds(int row) const
+    {
+        return sampleListArea().withHeight(rowHeight).translated(0, row * rowHeight);
+    }
+
+    /** The drum whose row is under `point`, or -1. */
+    int voiceAt(juce::Point<int> point) const
+    {
+        for (int row = 0; row < dr::numVoices; ++row)
+            if (rowBounds(row).contains(point))
+                return rowOrder()[static_cast<size_t>(row)];
+
+        return -1;
+    }
+
+    /** Catches up with whatever changed elsewhere: a kit loaded, saved or
+        deleted, a sample, a Mix knob - repainting only what did.
+    */
+    void refresh()
+    {
+        const auto& kits = content.drums.getKits();
+        juce::String libraryState;
+        libraryState << static_cast<int>(kits.size()) << "|" << content.drums.getCurrentKit() << "|" << content.drums.getKitName() << "|"
+                     << static_cast<int>(foundKits().size());
+
+        for (const auto& kit : kits)
+            libraryState << kit.name << ";";
+
+        if (libraryState != shownLibrary)
+        {
+            shownLibrary = libraryState;
+            rebuildLibrary();
+        }
+
+        const auto current = content.drums.getCurrentKit();
+        remove.setEnabled(current >= 0 && ! kits[static_cast<size_t>(current)].isFactory());
+
+        for (int row = 0; row < dr::numVoices; ++row)
+        {
+            const auto voice = rowOrder()[static_cast<size_t>(row)];
+            juce::String state;
+            state << content.drums.getSampleFile(voice).getFullPathName() << "|" << (content.drums.hasSample(voice) ? 1 : 0) << "|"
+                  << content.drums.getParam(DrumsProcessor::blendParam(voice)).get() << "|"
+                  << (voice == content.owner.getSelectedVoice() ? 1 : 0) << "|" << (hoverRow == row ? 1 : 0);
+
+            if (state != shownRows[static_cast<size_t>(row)])
+            {
+                shownRows[static_cast<size_t>(row)] = state;
+                repaint(rowBounds(row));
+            }
+        }
+
+        const auto title = content.drums.getKitName();
+
+        if (title != shownTitle)
+        {
+            shownTitle = title;
+            repaint(sampleListArea().withY(14).withHeight(22));
+        }
+    }
+
+    void resized() override
+    {
+        auto left = getLocalBounds().reduced(14).removeFromLeft(libraryWidth);
+        left.removeFromTop(26);
+        auto buttons = left.removeFromBottom(2 * token::controlHeight + 6);
+        auto top = buttons.removeFromTop(token::controlHeight);
+        importFolder.setBounds(top.removeFromLeft((top.getWidth() - 6) / 2));
+        top.removeFromLeft(6);
+        importFile.setBounds(top);
+        buttons.removeFromTop(6);
+        saveAs.setBounds(buttons.removeFromLeft((buttons.getWidth() - 6) / 2));
+        buttons.removeFromLeft(6);
+        remove.setBounds(buttons);
+        left.removeFromBottom(8);
+        library.setBounds(left);
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat();
+        g.setColour(token::bg100);
+        g.fillRoundedRectangle(area, token::radiusMd);
+        g.setColour(token::line);
+        g.drawRoundedRectangle(area.reduced(0.5f), token::radiusMd, 1.0f);
+
+        // The two columns' headings, and the line between them.
+        auto inner = getLocalBounds().reduced(14);
+        const auto left = inner.removeFromLeft(libraryWidth);
+        g.setColour(token::line);
+        g.fillRect(left.getRight() + 7, inner.getY(), 1, inner.getHeight());
+        inner.removeFromLeft(14);
+
+        g.setFont(content.style.label());
+        g.setColour(token::inkMuted);
+        g.drawText(TRANS("Library").toUpperCase(), left.withHeight(18), juce::Justification::centredLeft, false);
+        g.drawText(TRANS("Samples").toUpperCase(), inner.withHeight(18), juce::Justification::centredLeft, false);
+        g.setColour(token::ink);
+        g.setFont(content.style.preset());
+        g.drawText(shownTitle.isNotEmpty() ? shownTitle : TRANS("(no kit)"), inner.withHeight(18).withTrimmedLeft(70).withTrimmedRight(170),
+                   juce::Justification::centredLeft, true);
+        g.setColour(token::inkFaint);
+        g.setFont(content.style.readout());
+        g.drawText(TRANS("drop audio on a drum"), inner.withHeight(18), juce::Justification::centredRight, false);
+
+        for (int row = 0; row < dr::numVoices; ++row)
+            if (g.clipRegionIntersects(rowBounds(row)))
+                paintRow(g, row);
+    }
+
+    void mouseMove(const juce::MouseEvent& e) override { setHover(rowAt(e.getPosition())); }
+    void mouseExit(const juce::MouseEvent&) override { setHover(-1); }
+
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        dragRow = -1;
+        const auto row = rowAt(e.getPosition());
+
+        if (row < 0)
+            return;
+
+        const auto voice = rowOrder()[static_cast<size_t>(row)];
+        const auto parts = rowParts(row);
+
+        if (parts.mix.contains(e.getPosition()))
+        {
+            if (! content.drums.hasSample(voice))
+                return;
+
+            auto& param = content.drums.getParam(DrumsProcessor::blendParam(voice));
+
+            if (e.getNumberOfClicks() > 1)
+            {
+                param.setValueNotifyingHost(1.0f);
+                return;
+            }
+
+            dragRow = row;
+            param.beginChangeGesture();
+            setMix(row, e.getPosition().x);
+            return;
+        }
+
+        if (parts.load.contains(e.getPosition()))
+        {
+            chooseSample(voice);
+            return;
+        }
+
+        if (parts.clear.contains(e.getPosition()) && content.drums.getSampleFile(voice) != juce::File())
+        {
+            content.drums.clearSample(voice);
+            kitChanged();
+            return;
+        }
+
+        // Anywhere else on the row: that drum, picked and heard.
+        content.owner.selectVoice(voice);
+        content.owner.strikeVoice(voice, 0.8f);
+    }
+
+    void mouseDrag(const juce::MouseEvent& e) override
+    {
+        if (dragRow >= 0)
+            setMix(dragRow, e.getPosition().x);
+    }
+
+    void mouseUp(const juce::MouseEvent&) override
+    {
+        if (dragRow >= 0)
+            content.drums.getParam(DrumsProcessor::blendParam(rowOrder()[static_cast<size_t>(dragRow)])).endChangeGesture();
+
+        dragRow = -1;
+    }
+
+private:
+    /** Tells the kit bar and the drum's panel - defined once they are. */
+    void kitChanged();
+    void saveKitAs();
+
+    struct RowParts { juce::Rectangle<int> name, sample, mix, load, clear; };
+
+    RowParts rowParts(int row) const
+    {
+        auto r = rowBounds(row).reduced(0, 2);
+        RowParts p;
+        p.name = r.removeFromLeft(78);
+        p.clear = r.removeFromRight(22);
+        r.removeFromRight(4);
+        p.load = r.removeFromRight(52);
+        r.removeFromRight(8);
+        p.mix = r.removeFromRight(96);
+        r.removeFromRight(8);
+        p.sample = r;
+        return p;
+    }
+
+    int rowAt(juce::Point<int> point) const
+    {
+        for (int row = 0; row < dr::numVoices; ++row)
+            if (rowBounds(row).contains(point))
+                return row;
+
+        return -1;
+    }
+
+    void setHover(int row)
+    {
+        if (row != hoverRow)
+        {
+            hoverRow = row;
+            refresh();
+        }
+    }
+
+    void setMix(int row, int x)
+    {
+        const auto mix = rowParts(row).mix.reduced(2, 0);
+        const auto value = juce::jlimit(0.0f, 1.0f, static_cast<float>(x - mix.getX()) / static_cast<float>(juce::jmax(1, mix.getWidth())));
+        content.drums.getParam(DrumsProcessor::blendParam(rowOrder()[static_cast<size_t>(row)])).setValueNotifyingHost(value);
+    }
+
+    void chooseSample(int voice)
+    {
+        const auto current = content.drums.getSampleFile(voice);
+        const auto start = current != juce::File() && current.getParentDirectory().isDirectory() ? current.getParentDirectory() : lastSampleFolder();
+        chooser = std::make_unique<juce::FileChooser>(TRANS("A sample for ") + padName(voice), start, sampleWildcard);
+
+        juce::Component::SafePointer<CustomPage> safe(this);
+        chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [safe, voice] (const juce::FileChooser& fc)
+        {
+            if (safe == nullptr || fc.getResult() == juce::File())
+                return;
+
+            lastSampleFolder() = fc.getResult().getParentDirectory();
+
+            if (const auto error = safe->content.drums.loadSample(voice, fc.getResult()); error.isNotEmpty())
+                tell(TRANS("Load sample"), error, true);
+
+            safe->content.owner.selectVoice(voice);
+            safe->kitChanged();
+        });
+    }
+
+    void paintRow(juce::Graphics& g, int row)
+    {
+        const auto voice = rowOrder()[static_cast<size_t>(row)];
+        const auto p = rowParts(row);
+        const auto bounds = rowBounds(row).toFloat();
+        const auto selected = voice == content.owner.getSelectedVoice();
+
+        if (selected || hoverRow == row)
+        {
+            g.setColour(selected ? token::bg300 : token::bg200);
+            g.fillRoundedRectangle(bounds.reduced(0.0f, 1.0f), token::radiusSm);
+        }
+
+        if (selected)
+        {
+            g.setColour(token::bronze);
+            g.fillRect(bounds.getX(), bounds.getY() + 4.0f, 2.0f, bounds.getHeight() - 8.0f);
+        }
+
+        g.setColour(selected ? token::bronze : token::ink);
+        g.setFont(content.style.button(12.0f));
+        g.drawText(padName(voice).toUpperCase(), p.name.withTrimmedLeft(8), juce::Justification::centredLeft, false);
+
+        const auto file = content.drums.getSampleFile(voice);
+        const auto missing = content.drums.isSampleMissing(voice);
+        const auto has = content.drums.hasSample(voice);
+        g.setFont(content.style.readout());
+        g.setColour(missing ? token::ledRed : file != juce::File() ? token::ink : token::inkFaint);
+        g.drawText(file == juce::File() ? TRANS("its own sound") : missing ? TRANS("Missing: ") + file.getFileName() : file.getFileNameWithoutExtension(),
+                   p.sample, juce::Justification::centredLeft, true);
+
+        // Mix: a bar from synthesis to sample.
+        const auto value = content.drums.getParam(DrumsProcessor::blendParam(voice)).get();
+        auto bar = p.mix.toFloat().withSizeKeepingCentre(static_cast<float>(p.mix.getWidth()), 16.0f);
+        g.setColour(token::bg000);
+        g.fillRoundedRectangle(bar, token::radiusSm);
+        g.setColour(has ? token::bronzeDeep : token::line);
+        g.fillRoundedRectangle(bar.withWidth(juce::jmax(0.0f, bar.getWidth() * (has ? value : 0.0f))), token::radiusSm);
+        g.setColour(token::line);
+        g.drawRoundedRectangle(bar.reduced(0.5f), token::radiusSm, 1.0f);
+        g.setColour(has ? token::ink : token::inkFaint);
+        g.drawText(has ? formatBlend(value) : juce::String(utf8("\xe2\x80\x94")), bar.toNearestInt(), juce::Justification::centred, false);
+
+        // Load and clear, as words and a cross.
+        const auto load = p.load.toFloat();
+        g.setColour(token::bg200);
+        g.fillRoundedRectangle(load, token::radiusSm);
+        g.setColour(token::lineStrong);
+        g.drawRoundedRectangle(load.reduced(0.5f), token::radiusSm, 1.0f);
+        g.setColour(token::ink);
+        g.setFont(content.style.button(11.0f));
+        g.drawText((file != juce::File() ? TRANS("Change") : TRANS("Load")).toUpperCase(), p.load, juce::Justification::centred, false);
+
+        if (file != juce::File())
+        {
+            g.setColour(hoverRow == row ? token::ink : token::inkMuted);
+            const auto cross = p.clear.toFloat().withSizeKeepingCentre(8.0f, 8.0f);
+            g.drawLine({ cross.getTopLeft(), cross.getBottomRight() }, 1.5f);
+            g.drawLine({ cross.getTopRight(), cross.getBottomLeft() }, 1.5f);
+        }
+    }
+
+    // The library ---------------------------------------------------------------
+    struct Entry
+    {
+        enum class Kind { heading, kit, found, hint } kind;
+        juce::String text, detail;
+        int index = -1;
+    };
+
+    void rebuildLibrary()
+    {
+        entries.clear();
+        const auto& kits = content.drums.getKits();
+        entries.push_back({ Entry::Kind::heading, TRANS("Factory kits"), {}, -1 });
+
+        for (size_t i = 0; i < kits.size(); ++i)
+            if (kits[i].isFactory())
+                entries.push_back({ Entry::Kind::kit, kits[i].name, {}, static_cast<int>(i) });
+
+        entries.push_back({ Entry::Kind::heading, TRANS("Your kits"), {}, -1 });
+        const auto before = entries.size();
+
+        for (size_t i = 0; i < kits.size(); ++i)
+            if (! kits[i].isFactory())
+                entries.push_back({ Entry::Kind::kit, kits[i].name, {}, static_cast<int>(i) });
+
+        if (entries.size() == before)
+            entries.push_back({ Entry::Kind::hint, TRANS("None yet - Save as... keeps one"), {}, -1 });
+
+        entries.push_back({ Entry::Kind::heading, TRANS("On this computer"), {}, -1 });
+        const auto& found = foundKits();
+
+        for (size_t i = 0; i < found.size(); ++i)
+            entries.push_back({ Entry::Kind::found, found[i].name, juce::String(found[i].drums), static_cast<int>(i) });
+
+        if (found.empty())
+            entries.push_back({ Entry::Kind::hint, TRANS("None found - click for free kits"), {}, -2 });
+
+        library.updateContent();
+        library.repaint();
+    }
+
+    int getNumRows() override { return static_cast<int>(entries.size()); }
+
+    void paintListBoxItem(int row, juce::Graphics& g, int width, int height, bool) override
+    {
+        if (! juce::isPositiveAndBelow(row, static_cast<int>(entries.size())))
+            return;
+
+        const auto& entry = entries[static_cast<size_t>(row)];
+        auto area = juce::Rectangle<int>(width, height);
+
+        if (entry.kind == Entry::Kind::heading)
+        {
+            g.setColour(token::bronze);
+            g.setFont(content.style.button(11.0f));
+            g.drawText(entry.text.toUpperCase(), area.withTrimmedTop(6), juce::Justification::centredLeft, false);
+            return;
+        }
+
+        if (entry.kind == Entry::Kind::hint)
+        {
+            g.setColour(token::inkFaint);
+            g.setFont(content.style.readout());
+            g.drawText(entry.text, area.withTrimmedLeft(10), juce::Justification::centredLeft, true);
+            return;
+        }
+
+        const auto current = entry.kind == Entry::Kind::kit && entry.index == content.drums.getCurrentKit();
+        const auto hovered = row == libraryHover;
+
+        if (current || hovered)
+        {
+            g.setColour(current ? token::bg300 : token::bg200);
+            g.fillRoundedRectangle(area.toFloat().reduced(0.0f, 1.0f), token::radiusSm);
+        }
+
+        if (current)
+        {
+            g.setColour(token::bronze);
+            g.fillRect(0, 5, 2, height - 10);
+        }
+
+        g.setFont(content.style.body());
+        g.setColour(current ? token::bronze : token::ink);
+        g.drawText(entry.text, area.withTrimmedLeft(10).withTrimmedRight(36), juce::Justification::centredLeft, true);
+
+        if (entry.detail.isNotEmpty())
+        {
+            g.setColour(token::inkMuted);
+            g.setFont(content.style.readout());
+            g.drawText(entry.detail + "/13", area.withTrimmedRight(4), juce::Justification::centredRight, false);
+        }
+    }
+
+    void listBoxItemClicked(int row, const juce::MouseEvent&) override
+    {
+        if (! juce::isPositiveAndBelow(row, static_cast<int>(entries.size())))
+            return;
+
+        const auto entry = entries[static_cast<size_t>(row)];
+
+        if (entry.kind == Entry::Kind::kit)
+        {
+            content.drums.loadKit(entry.index);
+            kitChanged();
+        }
+        else if (entry.kind == Entry::Kind::found && entry.index < static_cast<int>(foundKits().size()))
+        {
+            content.owner.dropFile(foundKits()[static_cast<size_t>(entry.index)].source, {});
+        }
+        else if (entry.kind == Entry::Kind::hint && entry.index == -2)
+        {
+            tellWhereKitsAre();
+        }
+
+        refresh();
+    }
+
+    void listBoxItemDoubleClicked(int, const juce::MouseEvent&) override {}
+
+    juce::String getTooltipForRow(int row) override
+    {
+        if (! juce::isPositiveAndBelow(row, static_cast<int>(entries.size())))
+            return {};
+
+        const auto& entry = entries[static_cast<size_t>(row)];
+
+        if (entry.kind == Entry::Kind::found && entry.index < static_cast<int>(foundKits().size()))
+            return foundKits()[static_cast<size_t>(entry.index)].source.getFullPathName() + "\n"
+                 + entry.detail + TRANS(" of 13 drums get a sample from it; the rest keep their own sound.");
+
+        return {};
+    }
+
+    /** Tracks the pointer over the library, for its hover. */
+    struct HoverWatch final : public juce::MouseListener
+    {
+        explicit HoverWatch(CustomPage& pageToUse) : page(pageToUse) {}
+        void mouseMove(const juce::MouseEvent& e) override { set(page.library.getRowContainingPosition(e.getEventRelativeTo(&page.library).x,
+                                                                                                          e.getEventRelativeTo(&page.library).y)); }
+        void mouseExit(const juce::MouseEvent&) override { set(-1); }
+        void set(int row)
+        {
+            if (row != page.libraryHover)
+            {
+                page.libraryHover = row;
+                page.library.repaint();
+            }
+        }
+        CustomPage& page;
+    };
+
+    Content& content;
+    juce::ListBox library;
+    std::vector<Entry> entries;
+    IconButton importFolder { content.style, IconButton::Kind::text, "Folder..." };
+    IconButton importFile { content.style, IconButton::Kind::text, "SFZ / SF2..." };
+    IconButton saveAs { content.style, IconButton::Kind::text, "Save as..." };
+    IconButton remove { content.style, IconButton::Kind::text, "Delete" };
+    std::unique_ptr<juce::FileChooser> chooser;
+    juce::String shownLibrary, shownTitle;
+    std::array<juce::String, dr::numVoices> shownRows;
+    int hoverRow = -1, dragRow = -1, libraryHover = -1;
+    HoverWatch hoverWatch { *this };
+
+public:
+    ~CustomPage() override { library.removeMouseListener(&hoverWatch); }
+};
+
+
+//==============================================================================
 /** The drum picked: its name, its articulations, its knobs, and how hard it
     was last played.
 */
@@ -1463,8 +2142,8 @@ class DrumsEditor::InstrumentPanel final : public juce::Component
 public:
     explicit InstrumentPanel(Content& contentToUse) : content(contentToUse)
     {
-        const std::array<std::pair<const char*, bool>, 5> layout { {
-            { "Volume", false }, { "Pan", true }, { "Tune", true }, { "Decay", false }, { "Tone", false },
+        const std::array<std::pair<const char*, bool>, 6> layout { {
+            { "Volume", false }, { "Pan", true }, { "Tune", true }, { "Decay", false }, { "Tone", false }, { "Mix", false },
         } };
 
         for (const auto& [label, bipolar] : layout)
@@ -1501,6 +2180,37 @@ public:
         padButton.setTooltip(TRANS("Then strike a pad on your controller: it plays this drum"));
         addAndMakeVisible(keyButton);
         addAndMakeVisible(padButton);
+
+        // The drum's sample, beside the Mix knob that weighs it against the synthesis.
+        loadButton.fontSize = clearButton.fontSize = 11.0f;
+        loadButton.setTooltip(TRANS("Pick an audio file for this drum - or drop one onto it"));
+        clearButton.setTooltip(TRANS("Take the sample off: the drum plays its own sound again"));
+        loadButton.onClick = [this] { chooseSample(); };
+        clearButton.onClick = [this] { content.drums.clearSample(shownVoice); update(); };
+        addAndMakeVisible(loadButton);
+        addAndMakeVisible(clearButton);
+    }
+
+    void chooseSample()
+    {
+        const auto voice = shownVoice;
+        const auto current = content.drums.getSampleFile(voice);
+        const auto start = current != juce::File() && current.getParentDirectory().isDirectory() ? current.getParentDirectory() : lastSampleFolder();
+        chooser = std::make_unique<juce::FileChooser>(TRANS("A sample for ") + getPieces()[static_cast<size_t>(shownPiece)].name, start, sampleWildcard);
+
+        juce::Component::SafePointer<InstrumentPanel> safe(this);
+        chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [safe, voice] (const juce::FileChooser& fc)
+        {
+            if (safe == nullptr || fc.getResult() == juce::File())
+                return;
+
+            lastSampleFolder() = fc.getResult().getParentDirectory();
+
+            if (const auto error = safe->content.drums.loadSample(voice, fc.getResult()); error.isNotEmpty())
+                tell(TRANS("Load sample"), error, true);
+
+            safe->update();
+        });
     }
 
     /** What the KEY and PAD boxes show: right-click or click either for more. */
@@ -1581,7 +2291,23 @@ public:
             knobs[2]->setParameter(param(P::tune), formatSemitones);
             knobs[3]->setParameter(param(P::decay), formatPercent);
             knobs[4]->setParameter(param(P::tone), formatPercent);
+            knobs[5]->setParameter(&content.drums.getParam(P::blendParam(shownVoice)), formatBlend);
             repaint();
+        }
+
+        // The sample box, and the Mix knob only where there is a sample to mix.
+        const auto file = content.drums.getSampleFile(voice);
+        const auto sampleState = juce::String(voice) + "|" + file.getFullPathName() + "|" + juce::String(content.drums.hasSample(voice) ? 1 : 0);
+
+        if (sampleState != shownSample)
+        {
+            shownSample = sampleState;
+            const auto has = content.drums.hasSample(voice);
+            knobs[5]->setEnabled(has);
+            knobs[5]->setAlpha(has ? 1.0f : 0.35f);
+            clearButton.setVisible(file != juce::File());
+            loadButton.setText(file != juce::File() ? TRANS("Change") : TRANS("Load"));
+            repaint(sampleArea());
         }
 
         for (auto& knob : knobs)
@@ -1642,6 +2368,11 @@ public:
             knobs[i]->setBounds(body.getX() + col * column, body.getY() + row * (knobHeight + 12), column, knobHeight);
         }
 
+        auto buttons = sampleArea().removeFromBottom(24);
+        clearButton.setBounds(buttons.removeFromRight(56));
+        buttons.removeFromRight(6);
+        loadButton.setBounds(buttons);
+
         const auto row = assignRow();
         keyButton.setBounds(row.withLeft(row.getX() + 30 + 34 + 4).withWidth(56));
         padButton.setBounds(row.withLeft(row.getX() + padGroupX + 30 + 80 + 4).withRight(row.getRight()));
@@ -1700,6 +2431,29 @@ public:
             g.fillRoundedRectangle(cell, 1.0f);
         }
 
+        if (const auto box = sampleArea(); g.clipRegionIntersects(box))
+        {
+            auto text = box.withTrimmedBottom(30);
+            g.setColour(token::inkMuted);
+            g.setFont(content.style.label());
+            g.drawText(TRANS("Sample").toUpperCase(), text.removeFromTop(14), juce::Justification::centredLeft, false);
+
+            const auto file = content.drums.getSampleFile(shownVoice);
+            const auto missing = content.drums.isSampleMissing(shownVoice);
+            auto well = text.reduced(0, 4).toFloat();
+            g.setColour(token::bg000);
+            g.fillRoundedRectangle(well, token::radiusSm);
+            g.setColour(missing ? token::ledRed : file != juce::File() ? token::bronzeDeep : token::line);
+            g.drawRoundedRectangle(well.reduced(0.5f), token::radiusSm, 1.0f);
+
+            g.setFont(content.style.readout());
+            g.setColour(missing ? token::ledRed : file != juce::File() ? token::ink : token::inkMuted);
+            const auto name = file == juce::File() ? TRANS("None - its own sound")
+                            : missing ? TRANS("Missing: ") + file.getFileName()
+                            : file.getFileNameWithoutExtension();
+            g.drawFittedText(name, well.reduced(6.0f, 2.0f).toNearestInt(), juce::Justification::centredLeft, 2, 0.9f);
+        }
+
         if (const auto row = assignRow(); g.clipRegionIntersects(row))
         {
             const auto& map = dr::InputMap::shared();
@@ -1750,10 +2504,24 @@ private:
     }
 
     static constexpr int padGroupX = 136;
+
+    /** Where the knobs' second row leaves room: beside Tone and Mix. */
+    juce::Rectangle<int> sampleArea() const
+    {
+        auto body = getLocalBounds().withTrimmedTop(headHeight).reduced(16);
+        body.removeFromTop(token::controlHeight + 16);
+        const auto knobHeight = Knob::heightFor(token::knobMd, true, true);
+        const auto column = body.getWidth() / 4;
+        return { body.getX() + 2 * column + 4, body.getY() + knobHeight + 12, body.getRight() - (body.getX() + 2 * column + 4), knobHeight };
+    }
     juce::Rectangle<int> assignRow() const { return { 16, velocityArea().getBottom() + 10, getWidth() - 32, 24 }; }
     juce::Rectangle<int> hintArea() const { return getLocalBounds().reduced(16).removeFromBottom(18); }
 
     Content& content;
+    IconButton loadButton { content.style, IconButton::Kind::text, "Load" };
+    IconButton clearButton { content.style, IconButton::Kind::text, "Clear" };
+    std::unique_ptr<juce::FileChooser> chooser;
+    juce::String shownSample;
     IconButton keyButton { content.style, IconButton::Kind::text, "Set" };
     IconButton padButton { content.style, IconButton::Kind::text, "Learn" };
     juce::String shownAssign;
@@ -2009,12 +2777,24 @@ struct DrumsEditor::Parts
     std::unique_ptr<Knob> master, velocity;
     std::unique_ptr<Readouts> readouts;
     std::unique_ptr<IconButton> settings;
-    std::unique_ptr<TabButton> kitTab, padsTab;
+    std::unique_ptr<TabButton> kitTab, padsTab, customTab;
     std::unique_ptr<Stage> stage;
     std::unique_ptr<PadsPage> pads;
+    std::unique_ptr<CustomPage> custom;
     std::unique_ptr<InstrumentPanel> panel;
     std::vector<std::unique_ptr<MixerStrip>> strips;
 };
+
+void DrumsEditor::CustomPage::kitChanged()
+{
+    content.owner.parts->kitBar->refresh();
+    content.owner.parts->panel->update();
+}
+
+void DrumsEditor::CustomPage::saveKitAs()
+{
+    content.owner.parts->kitBar->saveAs();
+}
 
 //==============================================================================
 DrumsEditor::DrumsEditor(DrumsProcessor& processorToEdit)
@@ -2028,6 +2808,8 @@ DrumsEditor::DrumsEditor(DrumsProcessor& processorToEdit)
 
     auto* c = content.get();
     auto kitBar = std::make_unique<KitBar>(*style, drums);
+    kitBar->onImport = [this] (bool folder) { chooseKitToImport(folder); };
+    kitBar->onImportFile = [this] (const juce::File& source) { dropFile(source, {}); };
     kitBar->setBounds(200, 13, 420, 30);
     c->addAndMakeVisible(*kitBar);
 
@@ -2055,10 +2837,14 @@ DrumsEditor::DrumsEditor(DrumsProcessor& processorToEdit)
     auto padsTab = std::make_unique<TabButton>(*style, "Pads");
     kitTab->setBounds(16, headerHeight, kitTab->getIdealWidth(), tabsHeight);
     padsTab->setBounds(kitTab->getRight() + 24, headerHeight, padsTab->getIdealWidth(), tabsHeight);
+    auto customTab = std::make_unique<TabButton>(*style, "Custom");
+    customTab->setBounds(padsTab->getRight() + 24, headerHeight, customTab->getIdealWidth(), tabsHeight);
     kitTab->onClick = [this] { showView(View::kit); };
     padsTab->onClick = [this] { showView(View::pads); };
+    customTab->onClick = [this] { showView(View::custom); };
     c->addAndMakeVisible(*kitTab);
     c->addAndMakeVisible(*padsTab);
+    c->addAndMakeVisible(*customTab);
 
     auto stage = std::make_unique<Stage>(*c);
     stage->setBounds(stageArea);
@@ -2098,6 +2884,12 @@ DrumsEditor::DrumsEditor(DrumsProcessor& processorToEdit)
     parts->stage = std::move(stage);
     parts->pads = std::move(pads);
     parts->panel = std::move(panel);
+    parts->customTab = std::move(customTab);
+
+    // Made once the kit bar and panel it reaches for are in place.
+    parts->custom = std::make_unique<CustomPage>(*c);
+    parts->custom->setBounds(stageArea);
+    c->addChildComponent(*parts->custom);
     parts->strips = std::move(strips);
 
     showView(View::kit);
@@ -2176,10 +2968,16 @@ void DrumsEditor::showView(View newView)
     view = newView;
     parts->stage->setVisible(view == View::kit);
     parts->pads->setVisible(view == View::pads);
+    parts->custom->setVisible(view == View::custom);
     parts->kitTab->selected = view == View::kit;
     parts->padsTab->selected = view == View::pads;
+    parts->customTab->selected = view == View::custom;
     parts->kitTab->repaint();
     parts->padsTab->repaint();
+    parts->customTab->repaint();
+
+    if (view == View::custom)
+        parts->custom->refresh();
 }
 
 int DrumsEditor::getSelectedVoice() const noexcept
@@ -2253,6 +3051,104 @@ void DrumsEditor::strikePiece(int piece, float velocity)
 bool DrumsEditor::areKeysPlaying() const
 {
     return PluginKeyboard::isInUse() && hasKeyboardFocus(true);
+}
+
+int DrumsEditor::voiceAt(juce::Point<int> position) const
+{
+    const auto inPage = [&] (const juce::Component& page) { return page.getLocalPoint(this, position.toFloat()); };
+
+    if (parts->stage->isVisible())
+    {
+        const auto local = inPage(*parts->stage);
+
+        if (parts->stage->getLocalBounds().toFloat().contains(local))
+            if (const auto piece = pieceAt(kitImageArea(parts->stage->getLocalBounds().toFloat()), local); piece >= 0)
+                return voicePlayedFor(getPieces()[static_cast<size_t>(piece)].voices.front());
+    }
+
+    if (parts->custom->isVisible())
+        if (const auto voice = parts->custom->voiceAt(inPage(*parts->custom).toInt()); voice >= 0)
+            return voice;
+
+    if (parts->pads->isVisible())
+    {
+        const auto local = inPage(*parts->pads);
+
+        if (parts->pads->getLocalBounds().toFloat().contains(local))
+            if (const auto voice = padVoiceAt(parts->pads->getLocalBounds().toFloat(), local); voice >= 0)
+                return voice;
+    }
+
+    return getSelectedVoice();
+}
+
+void DrumsEditor::dropFile(const juce::File& file, juce::Point<int> position)
+{
+    if (dr::canImport(file))
+    {
+        lastSampleFolder() = file.isDirectory() ? file : file.getParentDirectory();
+        tellImport(drums.importKit(file));
+        parts->kitBar->refresh();
+        parts->panel->update();
+        return;
+    }
+
+    if (! isSampleFile(file))
+    {
+        tell(TRANS("DJR Drums"), TRANS("Drop an audio file onto a drum, or a folder, SFZ or SF2 file to make it the kit."), true);
+        return;
+    }
+
+    const auto voice = voiceAt(position);
+
+    if (const auto error = drums.loadSample(voice, file); error.isNotEmpty())
+    {
+        tell(TRANS("Load sample"), error, true);
+        return;
+    }
+
+    lastSampleFolder() = file.getParentDirectory();
+    selectVoice(voice);
+    parts->panel->update();
+}
+
+void DrumsEditor::chooseKitToImport(bool folder)
+{
+    chooser = std::make_unique<juce::FileChooser>(folder ? TRANS("A folder of drum samples") : TRANS("An SFZ or SF2 drum kit"),
+                                                  lastSampleFolder(), folder ? juce::String() : juce::String("*.sfz;*.sf2"));
+    const auto mode = juce::FileBrowserComponent::openMode
+                     | (folder ? juce::FileBrowserComponent::canSelectDirectories : juce::FileBrowserComponent::canSelectFiles);
+
+    juce::Component::SafePointer<DrumsEditor> safe(this);
+    chooser->launchAsync(mode, [safe] (const juce::FileChooser& fc)
+    {
+        if (safe != nullptr && fc.getResult() != juce::File())
+            safe->dropFile(fc.getResult(), {});
+    });
+}
+
+bool DrumsEditor::isInterestedInFileDrag(const juce::StringArray& files)
+{
+    return files.size() == 1;
+}
+
+void DrumsEditor::filesDropped(const juce::StringArray& files, int x, int y)
+{
+    if (files.size() == 1)
+        dropFile(juce::File(files[0]), { x, y });
+}
+
+bool DrumsEditor::isInterestedInDragSource(const SourceDetails& details)
+{
+    return details.description.toString().startsWith(BrowserPanel::fileDragPrefix);
+}
+
+void DrumsEditor::itemDropped(const SourceDetails& details)
+{
+    const auto text = details.description.toString();
+
+    if (text.startsWith(BrowserPanel::fileDragPrefix))
+        dropFile(juce::File(text.fromFirstOccurrenceOf(BrowserPanel::fileDragPrefix, false, false)), details.localPosition);
 }
 
 int DrumsEditor::voicePlayedFor(int voice) const
@@ -2358,6 +3254,18 @@ bool DrumsEditor::keyStateChanged(bool)
 void DrumsEditor::timerCallback()
 {
     content->collectHits();
+
+    // A sample loaded, taken off or imported: the pads mark which have one.
+    if (drums.getSampleVersion() != shownSampleVersion)
+    {
+        shownSampleVersion = drums.getSampleVersion();
+        parts->pads->repaint();
+        parts->kitBar->refresh();
+    }
+
+    // The Custom page follows the kit, the samples and the Mix knobs.
+    if (parts->custom->isVisible())
+        parts->custom->refresh();
 
     // A key given or a pad learned, here or in another kit's panel.
     if (const auto& map = dr::InputMap::shared(); map.getVersion() != shownMapVersion || map.getLearningVoice() != shownLearning)

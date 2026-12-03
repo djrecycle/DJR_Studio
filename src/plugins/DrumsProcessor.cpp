@@ -27,11 +27,24 @@ namespace
             return std::make_unique<juce::AudioParameterFloat>(id, "Kit Volume", juce::NormalisableRange<float>(-60.0f, 6.0f, 0.1f, 2.5f), 0.0f,
                 Attributes().withLabel("dB").withStringFromValueFunction(faderText));
 
+        if (index >= DrumsProcessor::firstBlendParam)
+        {
+            const auto voice = index - DrumsProcessor::firstBlendParam;
+            return std::make_unique<juce::AudioParameterFloat>(id, juce::String(drums::voiceName(voice)) + " Mix",
+                juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 1.0f,
+                Attributes().withStringFromValueFunction([] (float v, int)
+                {
+                    if (v <= 0.0f) return juce::String("Synth");
+                    if (v >= 1.0f) return juce::String("Sample");
+                    return juce::String(juce::roundToInt(v * 100.0f)) + "% smp";
+                }));
+        }
+
         if (index == DrumsProcessor::masterMuteParam)
             return std::make_unique<juce::AudioParameterFloat>(id, "Master Mute", juce::NormalisableRange<float>(0.0f, 1.0f, 1.0f), 0.0f,
                 Attributes().withStringFromValueFunction(switchText));
 
-        if (index >= DrumsProcessor::firstMixParam)
+        if (index >= DrumsProcessor::firstMixParam && index < DrumsProcessor::masterMuteParam)
         {
             const auto channel = (index - DrumsProcessor::firstMixParam) / DrumsProcessor::numMixFields;
             const auto field = (index - DrumsProcessor::firstMixParam) % DrumsProcessor::numMixFields;
@@ -144,6 +157,9 @@ juce::String DrumsProcessor::paramId(int index)
     if (index == masterMuteParam)
         return "masterMute";
 
+    if (index >= firstBlendParam && index < numParams)
+        return juce::String(drums::voiceId(index - firstBlendParam)) + "_blend";
+
     if (index >= firstMixParam && index < masterMuteParam)
     {
         static constexpr std::array<const char*, numMixFields> mixIds { "level", "pan", "mute", "solo" };
@@ -188,6 +204,7 @@ void DrumsProcessor::applySettings(const drums::Settings& settings)
         set(paramIndex(voice, tone), pad.tone);
         set(paramIndex(voice, level), pad.levelDb);
         set(paramIndex(voice, pan), pad.pan);
+        set(blendParam(voice), pad.blend);
     }
 
     set(masterParam, settings.masterDb);
@@ -220,9 +237,12 @@ bool DrumsProcessor::isKitModified() const
         const auto& b = kitSettings.pads[voice];
 
         if (! near(a.tune, b.tune) || ! near(a.decay, b.decay) || ! near(a.tone, b.tone)
-            || ! near(a.levelDb, b.levelDb) || ! near(a.pan, b.pan))
+            || ! near(a.levelDb, b.levelDb) || ! near(a.pan, b.pan) || ! near(a.blend, b.blend))
             return true;
     }
+
+    if (sampleFiles != kitSamples)
+        return true;
 
     return ! near(now.masterDb, kitSettings.masterDb) || ! near(now.velocitySensitivity, kitSettings.velocitySensitivity);
 }
@@ -232,11 +252,13 @@ void DrumsProcessor::loadKit(int index)
     if (! juce::isPositiveAndBelow(index, static_cast<int>(kits.size())))
         return;
 
-    const auto& kit = kits[static_cast<size_t>(index)];
+    const auto kit = kits[static_cast<size_t>(index)];
     applySettings(kit.settings);
+    applySamples(kit.samples);
     currentKit = index;
     kitName = kit.name;
     kitSettings = getSettings();
+    kitSamples = kit.samples;
 }
 
 void DrumsProcessor::stepKit(int direction)
@@ -259,7 +281,7 @@ bool DrumsProcessor::saveKit(const juce::String& name)
         if (! kits[i].isFactory() && static_cast<int>(i) != currentKit && kits[i].name.equalsIgnoreCase(trimmed))
             return false;
 
-    const auto file = drums::saveUserKit(kitFolder, trimmed, getSettings());
+    const auto file = drums::saveUserKit(kitFolder, trimmed, getSettings(), sampleFiles);
 
     if (file == juce::File())
         return false;
@@ -272,6 +294,7 @@ bool DrumsProcessor::saveKit(const juce::String& name)
             currentKit = static_cast<int>(i);
 
     kitSettings = getSettings();
+    kitSamples = sampleFiles;
     return true;
 }
 
@@ -295,6 +318,118 @@ void DrumsProcessor::setKitFolder(const juce::File& folder)
     refreshKits();
 }
 
+juce::String DrumsProcessor::loadSample(int voice, const juce::File& file)
+{
+    if (! juce::isPositiveAndBelow(voice, static_cast<int>(drums::numVoices)))
+        return TRANS("No such pad.");
+
+    juce::String error;
+    auto sample = drums::readSampleFile(file, error);
+
+    if (sample == nullptr)
+        return error;
+
+    sampleFiles[static_cast<size_t>(voice)] = file;
+    setSampleAudio(voice, std::move(sample));
+    return {};
+}
+
+void DrumsProcessor::clearSample(int voice)
+{
+    if (! juce::isPositiveAndBelow(voice, static_cast<int>(drums::numVoices)))
+        return;
+
+    sampleFiles[static_cast<size_t>(voice)] = juce::File();
+    setSampleAudio(voice, nullptr);
+}
+
+juce::File DrumsProcessor::getSampleFile(int voice) const
+{
+    return juce::isPositiveAndBelow(voice, static_cast<int>(drums::numVoices)) ? sampleFiles[static_cast<size_t>(voice)] : juce::File();
+}
+
+bool DrumsProcessor::hasSample(int voice) const noexcept
+{
+    return juce::isPositiveAndBelow(voice, static_cast<int>(drums::numVoices)) && sampleAudio[static_cast<size_t>(voice)] != nullptr;
+}
+
+bool DrumsProcessor::isSampleMissing(int voice) const noexcept
+{
+    return juce::isPositiveAndBelow(voice, static_cast<int>(drums::numVoices))
+        && sampleFiles[static_cast<size_t>(voice)] != juce::File() && sampleAudio[static_cast<size_t>(voice)] == nullptr;
+}
+
+drums::ImportResult DrumsProcessor::importKit(const juce::File& source)
+{
+    auto result = drums::importKit(source, kitFolder.getChildFile("Samples"));
+
+    if (result.countMatched() == 0)
+    {
+        if (result.error.isEmpty())
+            result.error = TRANS("Nothing in it matched a drum.");
+
+        return result;
+    }
+
+    const auto set = [this] (int index, float value)
+    {
+        auto& parameter = *params[static_cast<size_t>(index)];
+        parameter.setValueNotifyingHost(parameter.convertTo0to1(value));
+    };
+
+    for (int voice = 0; voice < drums::numVoices; ++voice)
+    {
+        if (result.samples[static_cast<size_t>(voice)] == juce::File())
+            continue;
+
+        set(blendParam(voice), 1.0f);
+        set(paramIndex(voice, tune), result.tune[static_cast<size_t>(voice)]);
+    }
+
+    applySamples(result.samples);
+
+    // Its own kit now, under the source's name: saved as one when the user says.
+    kitName = result.name;
+    currentKit = -1;
+    kitSettings = getSettings();
+    kitSamples = sampleFiles;
+    return result;
+}
+
+void DrumsProcessor::applySamples(const drums::SampleFiles& files)
+{
+    for (int voice = 0; voice < drums::numVoices; ++voice)
+    {
+        const auto& file = files[static_cast<size_t>(voice)];
+
+        // Read again only what changed, or what could not be read before.
+        if (file == sampleFiles[static_cast<size_t>(voice)] && (file == juce::File() || hasSample(voice)))
+            continue;
+
+        sampleFiles[static_cast<size_t>(voice)] = file;
+        juce::String error;
+        setSampleAudio(voice, file != juce::File() ? drums::readSampleFile(file, error) : nullptr);
+    }
+}
+
+void DrumsProcessor::setSampleAudio(int voice, std::unique_ptr<drums::Sample> sample)
+{
+    auto& slot = sampleAudio[static_cast<size_t>(voice)];
+    std::unique_ptr<drums::Sample> old;
+
+    {
+        const juce::SpinLock::ScopedLockType lock(sampleLock);
+        engine.dropSample(slot.get());
+        old = std::move(slot);
+        slot = std::move(sample);
+        samplePointers[static_cast<size_t>(voice)] = slot.get();
+    }
+
+    // Freed here, with the audio thread no longer able to reach it.
+    old.reset();
+    ++sampleVersion;
+}
+
 juce::AudioParameterFloat& DrumsProcessor::getParam(int index) noexcept
 {
     return *params[static_cast<size_t>(juce::jlimit(0, numParams - 1, index))];
@@ -313,6 +448,7 @@ drums::Settings DrumsProcessor::getSettings() const noexcept
         pad.tone = value(paramIndex(voice, tone));
         pad.levelDb = value(paramIndex(voice, level));
         pad.pan = value(paramIndex(voice, pan));
+        pad.blend = value(blendParam(voice));
     }
 
     settings.masterDb = value(masterParam);
@@ -393,11 +529,23 @@ void DrumsProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         }
     }
 
-    engine.process(buffer, mergedMidi, getSettings());
+    auto settings = getSettings();
+    const juce::SpinLock::ScopedLockType lock(sampleLock);
+    settings.samples = samplePointers;
+    engine.process(buffer, mergedMidi, settings);
 }
 
-// The longest a cymbal rings at its longest decay.
-double DrumsProcessor::getTailLengthSeconds() const { return 12.0; }
+// The longest a cymbal rings at its longest decay, or a sample if longer.
+double DrumsProcessor::getTailLengthSeconds() const
+{
+    auto longest = 12.0;
+
+    for (const auto& sample : sampleAudio)
+        if (sample != nullptr)
+            longest = juce::jmax(longest, sample->lengthSeconds() * 2.0);
+
+    return longest;
+}
 bool DrumsProcessor::acceptsMidi() const { return true; }
 bool DrumsProcessor::producesMidi() const { return false; }
 
@@ -423,7 +571,9 @@ void DrumsProcessor::getStateInformation(juce::MemoryBlock& destination)
     // its sound has been changed since.
     auto reference = drums::settingsToXml(kitSettings);
     reference->setTagName("Reference");
+    reference->addChildElement(drums::samplesToXml(kitSamples).release());
     state.addChildElement(reference.release());
+    state.addChildElement(drums::samplesToXml(sampleFiles).release());
 
     for (int i = 0; i < numParams; ++i)
         state.setAttribute(paramId(i), static_cast<double>(params[static_cast<size_t>(i)]->get()));
@@ -452,8 +602,12 @@ void DrumsProcessor::setStateInformation(const void* data, int sizeInBytes)
     kitName = state->getStringAttribute("kit");
     panelScale = static_cast<float>(state->getDoubleAttribute("panelScale", 0.0));
     refreshKits();
+    // A sample that cannot be read now is kept by name, to be saved again.
+    applySamples(drums::samplesFromXml(state->getChildByName("Samples")));
+
     const auto* reference = state->getChildByName("Reference");
     kitSettings = reference != nullptr ? drums::settingsFromXml(*reference) : getSettings();
+    kitSamples = reference != nullptr ? drums::samplesFromXml(reference->getChildByName("Samples")) : sampleFiles;
 }
 
 } // namespace djr

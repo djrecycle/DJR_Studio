@@ -15,13 +15,16 @@ class DrumsProcessor;
 
 /** DJR Drums' front panel, drawn to the DJR Drum design (see assets/drums).
 
-    Along the top the kit, the master and the output; then two pages - Kit, the
-    drawn drum set where clicking a drum plays it and picks it, and Pads, a
-    grid of every voice - beside the knobs of the drum picked; and along the
+    Along the top the kit, the master and the output; then three pages - Kit,
+    the drawn drum set where clicking a drum plays it and picks it; Pads, a
+    grid of every voice; and Custom, the kit library and each drum's sample -
+    beside the knobs of the drum picked; and along the
     bottom a mixer strip for each drum and the master. Laid out at 1100 by 740
     and drawn larger or smaller as a whole, to suit the screen.
 */
 class DrumsEditor final : public juce::AudioProcessorEditor,
+                          public juce::FileDragAndDropTarget,
+                          public juce::DragAndDropTarget,
                           private juce::Timer
 {
 public:
@@ -36,7 +39,7 @@ public:
     bool keyPressed(const juce::KeyPress& key) override;
     bool keyStateChanged(bool isKeyDown) override;
 
-    enum class View { kit, pads };
+    enum class View { kit, pads, custom };
     void showView(View view);
     View getView() const noexcept { return view; }
 
@@ -116,6 +119,23 @@ public:
     /** Plays one voice as a click on its pad does. */
     void strikeVoice(int voice, float velocity);
 
+    // Samples ------------------------------------------------------------------
+    /** The voice a file dropped at `position` (in the editor's own
+        coordinates) goes to: the drum or pad under it, else the drum shown.
+    */
+    int voiceAt(juce::Point<int> position) const;
+    /** What a drop does: a folder, SFZ or SF2 becomes the kit; an audio file
+        the sample of the drum it lands on. Says so when it cannot.
+    */
+    void dropFile(const juce::File& file, juce::Point<int> position);
+    /** Lets the user pick a folder, or an SFZ or SF2 file, to import as the kit. */
+    void chooseKitToImport(bool folder);
+
+    bool isInterestedInFileDrag(const juce::StringArray& files) override;
+    void filesDropped(const juce::StringArray& files, int x, int y) override;
+    bool isInterestedInDragSource(const SourceDetails& details) override;
+    void itemDropped(const SourceDetails& details) override;
+
     class Knob;
     class Fader;
     struct Style;
@@ -126,6 +146,7 @@ private:
     class TabButton;
     class Stage;
     class PadsPage;
+    class CustomPage;
     class InstrumentPanel;
     class MixerStrip;
     class Readouts;
@@ -147,6 +168,8 @@ private:
     int selectedPiece = snarePiece;
     std::array<int, numPieces> articulation {};
     std::set<int> keysDown;
+    std::unique_ptr<juce::FileChooser> chooser;
+    juce::uint32 shownSampleVersion = 0;
     int keyListenVoice = -1;
     juce::uint32 shownMapVersion = 0;
     int shownLearning = -1;

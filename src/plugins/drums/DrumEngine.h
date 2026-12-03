@@ -57,6 +57,23 @@ struct PadSettings
     float levelDb = 0.0f;
     /** -1 left to 1 right. */
     float pan = 0.0f;
+    /** With a sample loaded: 0 the synthesis alone, 1 the sample alone, and
+        the two together between. Without one the synthesis plays whatever it says.
+    */
+    float blend = 1.0f;
+};
+
+/** A recording a pad plays on top of, or instead of, its synthesis: read once
+    from a file and not changed after, so the audio thread can play it while
+    the panel looks at it.
+*/
+struct Sample
+{
+    /** One or two channels. */
+    juce::AudioBuffer<float> audio;
+    double sampleRate = 44100.0;
+
+    double lengthSeconds() const noexcept { return audio.getNumSamples() / juce::jmax(1.0, sampleRate); }
 };
 
 /** One strip of the mixer. */
@@ -81,6 +98,11 @@ struct Settings
     // The mixer: not part of a kit, so loading one leaves it as it is.
     std::array<ChannelSettings, numChannels> channels {};
     bool masterMute = false;
+
+    /** Each pad's sample, or none. Not owned: whoever fills these keeps them
+        alive while process() runs, and calls dropSample() before letting one go.
+    */
+    std::array<const Sample*, numVoices> samples {};
 };
 
 /** The sound of DJR Drums: every voice made in code, nothing recorded.
@@ -101,6 +123,11 @@ public:
     void reset();
 
     void process(juce::AudioBuffer<float>& buffer, const juce::MidiBuffer& midi, const Settings& settings);
+
+    /** Stops every hit playing `sample`, at once: called before it is freed,
+        never while process() runs.
+    */
+    void dropSample(const Sample* sample) noexcept;
 
     /** How many hits are still ringing, as of the last block. Any thread. */
     int getNumActiveVoices() const noexcept;
@@ -147,6 +174,18 @@ private:
         double phase = 0.0, phase2 = 0.0;
         std::array<double, 6> metalPhases {};
         Biquad filter, filter2;
+
+        /** How much of each it plays: see PadSettings::blend. */
+        float synthShare = 1.0f, sampleShare = 0.0f;
+        bool synthRinging = true;
+        const Sample* sample = nullptr;
+        double samplePosition = 0.0, sampleStep = 1.0;
+        /** The sample's own gain - no kit headroom, so it plays as recorded. */
+        float sampleGain = 0.0f;
+        /** Seconds, or 0 for none: how the decay knob shortens a sample. */
+        float sampleFade = 0.0f;
+        bool toneFiltered = false;
+        Biquad toneLeft, toneRight;
         juce::uint32 noiseState = 1;
 
         float noise() noexcept
@@ -160,8 +199,10 @@ private:
 
     void start(int voice, float velocity, const Settings& settings) noexcept;
     void cut(Slot& slot, float milliseconds) noexcept;
-    /** One sample of one voice, before its gain and pan; false once it is over. */
-    bool render(Slot& slot, float& sample) noexcept;
+    /** One sample of one voice, gain applied but not pan; false once it is over. */
+    bool render(Slot& slot, float& left, float& right) noexcept;
+    /** The synthesis alone, before any gain: false once it has died away. */
+    bool renderSynth(Slot& slot, float& sample) noexcept;
     /** Every ringing voice into its channel's scratch, from `from` to `to` within the chunk. */
     void renderRange(int from, int to) noexcept;
 
