@@ -141,6 +141,22 @@ private:
         Called for every plugin; does nothing for the ones that are not it.
     */
     void prepareBuiltInEditor(juce::AudioPluginInstance& plugin, int trackIndex);
+    /** Plays `note` as the on-screen keyboard would - lit on the piano roll,
+        recorded - when the track `plugin` is on is the one live playing goes
+        to. False, doing nothing, when it is not.
+    */
+    bool playAsLiveNote(const juce::AudioProcessor& plugin, int note, float velocity);
+    /** Which strike each held note belongs to, so an early release does not
+        end a later one.
+    */
+    std::array<juce::uint32, 128> liveStrikeStamps {};
+    /** Keeps the controller's pads playing DJR Drums as mapped: the pad map
+        is applied while a track with the kit takes live playing, and a pad
+        struck while learning becomes the learning drum's. Every tick.
+    */
+    void syncDrumPads();
+    juce::uint32 seenHardwareNotes = 0;
+    juce::int64 appliedPadMap = -1;
     /** The built-in editor already on a track, or nullptr. */
     AudioEditorProcessor* findBuiltInEditor(int trackIndex);
     /** Hands a clip's audio to the editor and brings its window up. */

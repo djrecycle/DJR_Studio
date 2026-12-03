@@ -1,0 +1,454 @@
+#include "DrumsProcessor.h"
+
+#include "ui/DrumsEditor.h"
+
+namespace djr
+{
+
+namespace
+{
+    constexpr std::array<const char*, DrumsProcessor::numFields> fieldIds { "tune", "decay", "tone", "level", "pan" };
+    constexpr std::array<const char*, DrumsProcessor::numFields> fieldNames { "Tune", "Decay", "Tone", "Level", "Pan" };
+
+    juce::String withSign(float value, int decimals)
+    {
+        return (value > 0.0f ? "+" : "") + juce::String(value, decimals);
+    }
+
+    std::unique_ptr<juce::AudioParameterFloat> makeParameter(int index)
+    {
+        using Attributes = juce::AudioParameterFloatAttributes;
+        const auto id = juce::ParameterID { DrumsProcessor::paramId(index), 1 };
+
+        const auto faderText = [] (float v, int) { return v <= -59.9f ? juce::String("-inf dB") : withSign(v, 1) + " dB"; };
+        const auto switchText = [] (float v, int) { return juce::String(v >= 0.5f ? "On" : "Off"); };
+
+        if (index == DrumsProcessor::masterParam)
+            return std::make_unique<juce::AudioParameterFloat>(id, "Kit Volume", juce::NormalisableRange<float>(-60.0f, 6.0f, 0.1f, 2.5f), 0.0f,
+                Attributes().withLabel("dB").withStringFromValueFunction(faderText));
+
+        if (index == DrumsProcessor::masterMuteParam)
+            return std::make_unique<juce::AudioParameterFloat>(id, "Master Mute", juce::NormalisableRange<float>(0.0f, 1.0f, 1.0f), 0.0f,
+                Attributes().withStringFromValueFunction(switchText));
+
+        if (index >= DrumsProcessor::firstMixParam)
+        {
+            const auto channel = (index - DrumsProcessor::firstMixParam) / DrumsProcessor::numMixFields;
+            const auto field = (index - DrumsProcessor::firstMixParam) % DrumsProcessor::numMixFields;
+            const auto strip = juce::String("Mixer ") + drums::channelName(channel);
+
+            switch (field)
+            {
+                case DrumsProcessor::mixLevel:
+                    return std::make_unique<juce::AudioParameterFloat>(id, strip + " Level", juce::NormalisableRange<float>(-60.0f, 6.0f, 0.1f, 2.5f), 0.0f,
+                        Attributes().withLabel("dB").withStringFromValueFunction(faderText));
+                case DrumsProcessor::mixPan:
+                    return std::make_unique<juce::AudioParameterFloat>(id, strip + " Pan", juce::NormalisableRange<float>(-1.0f, 1.0f, 0.01f), 0.0f,
+                        Attributes().withStringFromValueFunction([] (float v, int)
+                        {
+                            const auto amount = juce::roundToInt(std::abs(v) * 100.0f);
+                            return amount == 0 ? juce::String("C") : juce::String(v < 0.0f ? "L" : "R") + juce::String(amount);
+                        }));
+                default:
+                    return std::make_unique<juce::AudioParameterFloat>(id, strip + (field == DrumsProcessor::mixMute ? " Mute" : " Solo"),
+                        juce::NormalisableRange<float>(0.0f, 1.0f, 1.0f), 0.0f, Attributes().withStringFromValueFunction(switchText));
+            }
+        }
+
+        if (index == DrumsProcessor::velocityParam)
+            return std::make_unique<juce::AudioParameterFloat>(id, "Velocity", juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.8f,
+                Attributes().withStringFromValueFunction([] (float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; }));
+
+        const auto voice = index / DrumsProcessor::numFields;
+        const auto field = index % DrumsProcessor::numFields;
+        const auto name = juce::String(drums::voiceName(voice)) + " " + fieldNames[static_cast<size_t>(field)];
+
+        switch (field)
+        {
+            case DrumsProcessor::tune:
+                return std::make_unique<juce::AudioParameterFloat>(id, name, juce::NormalisableRange<float>(-12.0f, 12.0f, 0.1f), 0.0f,
+                    Attributes().withLabel("st").withStringFromValueFunction([] (float v, int) { return withSign(v, 1) + " st"; }));
+            case DrumsProcessor::decay:
+            {
+                // A quarter to four times the voice's own length, at its own in the middle.
+                juce::NormalisableRange<float> range(0.25f, 4.0f, 0.01f);
+                range.setSkewForCentre(1.0f);
+                return std::make_unique<juce::AudioParameterFloat>(id, name, range, 1.0f,
+                    Attributes().withStringFromValueFunction([] (float v, int) { return juce::String(v, 2) + "x"; }));
+            }
+            case DrumsProcessor::tone:
+                return std::make_unique<juce::AudioParameterFloat>(id, name, juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.5f,
+                    Attributes().withStringFromValueFunction([] (float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; }));
+            case DrumsProcessor::level:
+                return std::make_unique<juce::AudioParameterFloat>(id, name, juce::NormalisableRange<float>(-40.0f, 6.0f, 0.1f), 0.0f,
+                    Attributes().withLabel("dB").withStringFromValueFunction([] (float v, int)
+                    {
+                        return v <= -40.0f ? juce::String("Off") : withSign(v, 1) + " dB";
+                    }));
+            default:
+                return std::make_unique<juce::AudioParameterFloat>(id, name, juce::NormalisableRange<float>(-1.0f, 1.0f, 0.01f), 0.0f,
+                    Attributes().withStringFromValueFunction([] (float v, int)
+                    {
+                        const auto amount = juce::roundToInt(std::abs(v) * 100.0f);
+                        return amount == 0 ? juce::String("C") : juce::String(v < 0.0f ? "L" : "R") + juce::String(amount);
+                    }));
+        }
+    }
+}
+
+const char* const DrumsProcessor::identifier = "djr:builtin:drums";
+
+juce::PluginDescription DrumsProcessor::getDescription()
+{
+    juce::PluginDescription description;
+    description.name = "DJR Drums";
+    description.descriptiveName = "Drum kit made in code";
+    description.pluginFormatName = "DJR";
+    description.category = "Built-in";
+    description.manufacturerName = "DJR Studio";
+    description.version = "1.0";
+    description.fileOrIdentifier = identifier;
+    description.isInstrument = true;
+    description.numInputChannels = 0;
+    description.numOutputChannels = 2;
+    // Fixed, because it is written into every project that loads the plugin.
+    description.uniqueId = 0x444A5244; // 'DJRD'
+    description.deprecatedUid = description.uniqueId;
+    return description;
+}
+
+bool DrumsProcessor::matches(const juce::PluginDescription& description)
+{
+    return description.fileOrIdentifier == identifier;
+}
+
+juce::File DrumsProcessor::getDefaultKitFolder()
+{
+    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+        .getChildFile("DJR_Studio").getChildFile("Presets").getChildFile("DJR Drums");
+}
+
+juce::String DrumsProcessor::paramId(int index)
+{
+    if (index == masterParam)
+        return "kitVolume";
+
+    if (index == velocityParam)
+        return "velocity";
+
+    if (index == masterMuteParam)
+        return "masterMute";
+
+    if (index >= firstMixParam && index < masterMuteParam)
+    {
+        static constexpr std::array<const char*, numMixFields> mixIds { "level", "pan", "mute", "solo" };
+        const auto offset = index - firstMixParam;
+        return juce::String("mix_") + drums::channelId(offset / numMixFields) + "_" + mixIds[static_cast<size_t>(offset % numMixFields)];
+    }
+
+    if (! juce::isPositiveAndBelow(index, masterParam))
+        return {};
+
+    return juce::String(drums::voiceId(index / numFields)) + "_" + fieldIds[static_cast<size_t>(index % numFields)];
+}
+
+DrumsProcessor::DrumsProcessor()
+    : juce::AudioPluginInstance(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)),
+      kitFolder(getDefaultKitFolder())
+{
+    for (int i = 0; i < numParams; ++i)
+    {
+        auto parameter = makeParameter(i);
+        params[static_cast<size_t>(i)] = parameter.get();
+        addHostedParameter(std::move(parameter));
+    }
+
+    refreshKits();
+    loadKit(0);
+}
+
+void DrumsProcessor::applySettings(const drums::Settings& settings)
+{
+    const auto set = [this] (int index, float value)
+    {
+        auto& parameter = *params[static_cast<size_t>(index)];
+        parameter.setValueNotifyingHost(parameter.convertTo0to1(value));
+    };
+
+    for (int voice = 0; voice < drums::numVoices; ++voice)
+    {
+        const auto& pad = settings.pads[static_cast<size_t>(voice)];
+        set(paramIndex(voice, tune), pad.tune);
+        set(paramIndex(voice, decay), pad.decay);
+        set(paramIndex(voice, tone), pad.tone);
+        set(paramIndex(voice, level), pad.levelDb);
+        set(paramIndex(voice, pan), pad.pan);
+    }
+
+    set(masterParam, settings.masterDb);
+    set(velocityParam, settings.velocitySensitivity);
+}
+
+void DrumsProcessor::refreshKits()
+{
+    kits = drums::getFactoryKits();
+
+    for (auto& kit : drums::loadUserKits(kitFolder))
+        kits.push_back(std::move(kit));
+
+    currentKit = -1;
+
+    for (size_t i = 0; i < kits.size(); ++i)
+        if (kits[i].name == kitName)
+            currentKit = static_cast<int>(i);
+}
+
+bool DrumsProcessor::isKitModified() const
+{
+    // Read back through the knobs, so the comparison sees what they round to.
+    const auto now = getSettings();
+    const auto near = [] (float a, float b) { return std::abs(a - b) < 0.011f; };
+
+    for (size_t voice = 0; voice < now.pads.size(); ++voice)
+    {
+        const auto& a = now.pads[voice];
+        const auto& b = kitSettings.pads[voice];
+
+        if (! near(a.tune, b.tune) || ! near(a.decay, b.decay) || ! near(a.tone, b.tone)
+            || ! near(a.levelDb, b.levelDb) || ! near(a.pan, b.pan))
+            return true;
+    }
+
+    return ! near(now.masterDb, kitSettings.masterDb) || ! near(now.velocitySensitivity, kitSettings.velocitySensitivity);
+}
+
+void DrumsProcessor::loadKit(int index)
+{
+    if (! juce::isPositiveAndBelow(index, static_cast<int>(kits.size())))
+        return;
+
+    const auto& kit = kits[static_cast<size_t>(index)];
+    applySettings(kit.settings);
+    currentKit = index;
+    kitName = kit.name;
+    kitSettings = getSettings();
+}
+
+void DrumsProcessor::stepKit(int direction)
+{
+    if (kits.empty())
+        return;
+
+    const auto count = static_cast<int>(kits.size());
+    const auto from = currentKit >= 0 ? currentKit : (direction > 0 ? -1 : 0);
+    loadKit(((from + direction) % count + count) % count);
+}
+
+bool DrumsProcessor::saveKit(const juce::String& name)
+{
+    const auto trimmed = name.trim();
+
+    // Saving again under the loaded kit's name updates it; landing on another
+    // of the user's kits by accident must not cost them that kit.
+    for (size_t i = 0; i < kits.size(); ++i)
+        if (! kits[i].isFactory() && static_cast<int>(i) != currentKit && kits[i].name.equalsIgnoreCase(trimmed))
+            return false;
+
+    const auto file = drums::saveUserKit(kitFolder, trimmed, getSettings());
+
+    if (file == juce::File())
+        return false;
+
+    kitName = trimmed;
+    refreshKits();
+
+    for (size_t i = 0; i < kits.size(); ++i)
+        if (kits[i].file == file)
+            currentKit = static_cast<int>(i);
+
+    kitSettings = getSettings();
+    return true;
+}
+
+bool DrumsProcessor::deleteKit(int index)
+{
+    if (! juce::isPositiveAndBelow(index, static_cast<int>(kits.size())) || kits[static_cast<size_t>(index)].isFactory())
+        return false;
+
+    const auto file = kits[static_cast<size_t>(index)].file;
+
+    if (! file.moveToTrash() && ! file.deleteFile())
+        return false;
+
+    refreshKits();
+    return true;
+}
+
+void DrumsProcessor::setKitFolder(const juce::File& folder)
+{
+    kitFolder = folder;
+    refreshKits();
+}
+
+juce::AudioParameterFloat& DrumsProcessor::getParam(int index) noexcept
+{
+    return *params[static_cast<size_t>(juce::jlimit(0, numParams - 1, index))];
+}
+
+drums::Settings DrumsProcessor::getSettings() const noexcept
+{
+    drums::Settings settings;
+    const auto value = [this] (int index) { return params[static_cast<size_t>(index)]->get(); };
+
+    for (int voice = 0; voice < drums::numVoices; ++voice)
+    {
+        auto& pad = settings.pads[static_cast<size_t>(voice)];
+        pad.tune = value(paramIndex(voice, tune));
+        pad.decay = value(paramIndex(voice, decay));
+        pad.tone = value(paramIndex(voice, tone));
+        pad.levelDb = value(paramIndex(voice, level));
+        pad.pan = value(paramIndex(voice, pan));
+    }
+
+    settings.masterDb = value(masterParam);
+    settings.velocitySensitivity = value(velocityParam);
+
+    for (int channel = 0; channel < drums::numChannels; ++channel)
+    {
+        auto& strip = settings.channels[static_cast<size_t>(channel)];
+        strip.levelDb = value(mixParam(channel, mixLevel));
+        strip.pan = value(mixParam(channel, mixPan));
+        strip.mute = value(mixParam(channel, mixMute)) >= 0.5f;
+        strip.solo = value(mixParam(channel, mixSolo)) >= 0.5f;
+    }
+
+    settings.masterMute = value(masterMuteParam) >= 0.5f;
+    return settings;
+}
+
+void DrumsProcessor::fillInPluginDescription(juce::PluginDescription& description) const { description = getDescription(); }
+const juce::String DrumsProcessor::getName() const { return "DJR Drums"; }
+
+void DrumsProcessor::prepareToPlay(double sampleRate, int)
+{
+    engine.prepare(sampleRate);
+    mergedMidi.ensureSize(4096);
+}
+
+void DrumsProcessor::hitPad(int voice, float velocity) noexcept
+{
+    if (juce::isPositiveAndBelow(voice, static_cast<int>(drums::numVoices)))
+        pendingHits[static_cast<size_t>(voice)].store(juce::jlimit(0.01f, 1.0f, velocity), std::memory_order_release);
+}
+
+void DrumsProcessor::strikeFromPanel(int voice, float velocity)
+{
+    if (onPanelStrike)
+        onPanelStrike(voice, velocity);
+    else
+        hitPad(voice, velocity);
+}
+
+juce::uint32 DrumsProcessor::getHitCount(int voice) const noexcept
+{
+    return juce::isPositiveAndBelow(voice, static_cast<int>(drums::numVoices))
+               ? hitCounts[static_cast<size_t>(voice)].load(std::memory_order_acquire) : 0u;
+}
+
+float DrumsProcessor::getLastHitVelocity(int voice) const noexcept
+{
+    return juce::isPositiveAndBelow(voice, static_cast<int>(drums::numVoices))
+               ? hitVelocities[static_cast<size_t>(voice)].load(std::memory_order_relaxed) : 0.0f;
+}
+
+void DrumsProcessor::releaseResources() { engine.reset(); }
+void DrumsProcessor::reset() { engine.reset(); }
+
+void DrumsProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    mergedMidi.clear();
+    mergedMidi.addEvents(midi, 0, -1, 0);
+
+    for (int voice = 0; voice < drums::numVoices; ++voice)
+        if (const auto velocity = pendingHits[static_cast<size_t>(voice)].exchange(0.0f, std::memory_order_acquire); velocity > 0.0f)
+            mergedMidi.addEvent(juce::MidiMessage::noteOn(10, drums::noteForVoice(voice), velocity), 0);
+
+    // Told to the panel as they are played, whatever played them.
+    for (const auto metadata : mergedMidi)
+    {
+        const auto message = metadata.getMessage();
+
+        if (! message.isNoteOn())
+            continue;
+
+        if (const auto voice = drums::voiceForNote(message.getNoteNumber()); voice >= 0)
+        {
+            hitVelocities[static_cast<size_t>(voice)].store(message.getFloatVelocity(), std::memory_order_relaxed);
+            hitCounts[static_cast<size_t>(voice)].fetch_add(1, std::memory_order_release);
+        }
+    }
+
+    engine.process(buffer, mergedMidi, getSettings());
+}
+
+// The longest a cymbal rings at its longest decay.
+double DrumsProcessor::getTailLengthSeconds() const { return 12.0; }
+bool DrumsProcessor::acceptsMidi() const { return true; }
+bool DrumsProcessor::producesMidi() const { return false; }
+
+juce::AudioProcessorEditor* DrumsProcessor::createEditor() { return new DrumsEditor(*this); }
+bool DrumsProcessor::hasEditor() const { return true; }
+
+int DrumsProcessor::getNumPrograms() { return 1; }
+int DrumsProcessor::getCurrentProgram() { return 0; }
+void DrumsProcessor::setCurrentProgram(int) {}
+const juce::String DrumsProcessor::getProgramName(int) { return {}; }
+void DrumsProcessor::changeProgramName(int, const juce::String&) {}
+
+void DrumsProcessor::getStateInformation(juce::MemoryBlock& destination)
+{
+    juce::XmlElement state("DJRDrums");
+    state.setAttribute("version", 1);
+    state.setAttribute("kit", kitName);
+
+    if (panelScale > 0.0f)
+        state.setAttribute("panelScale", static_cast<double>(panelScale));
+
+    // The kit as it was loaded too, so a reopened project still knows whether
+    // its sound has been changed since.
+    auto reference = drums::settingsToXml(kitSettings);
+    reference->setTagName("Reference");
+    state.addChildElement(reference.release());
+
+    for (int i = 0; i < numParams; ++i)
+        state.setAttribute(paramId(i), static_cast<double>(params[static_cast<size_t>(i)]->get()));
+
+    copyXmlToBinary(state, destination);
+}
+
+void DrumsProcessor::setStateInformation(const void* data, int sizeInBytes)
+{
+    const auto state = getXmlFromBinary(data, sizeInBytes);
+
+    if (state == nullptr || ! state->hasTagName("DJRDrums"))
+        return;
+
+    // A knob this version does not know is skipped; one the state does not
+    // mention keeps its default, so a newer kit's settings still open here.
+    for (int i = 0; i < numParams; ++i)
+    {
+        auto& parameter = *params[static_cast<size_t>(i)];
+        const auto id = paramId(i);
+        const auto value = state->hasAttribute(id) ? static_cast<float>(state->getDoubleAttribute(id))
+                                                   : parameter.convertFrom0to1(static_cast<const juce::AudioProcessorParameter&>(parameter).getDefaultValue());
+        parameter.setValueNotifyingHost(parameter.convertTo0to1(value));
+    }
+
+    kitName = state->getStringAttribute("kit");
+    panelScale = static_cast<float>(state->getDoubleAttribute("panelScale", 0.0));
+    refreshKits();
+    const auto* reference = state->getChildByName("Reference");
+    kitSettings = reference != nullptr ? drums::settingsFromXml(*reference) : getSettings();
+}
+
+} // namespace djr

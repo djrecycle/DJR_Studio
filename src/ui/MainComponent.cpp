@@ -6,6 +6,8 @@
 #include "PanelLayoutMigration.h"
 #include "Theme.h"
 #include "audio/BusTrack.h"
+#include "plugins/DrumsProcessor.h"
+#include "plugins/drums/DrumInputMap.h"
 #include "plugins/MidiSamplerProcessor.h"
 #include "plugins/StarterKitSamples.h"
 #include "project/ProjectTrackLayout.h"
@@ -1334,6 +1336,7 @@ void MainComponent::timerCallback()
         beginRecording();
     }
 
+    syncDrumPads();
     collectRecordedNotes();
     updateSettledState();
     runAutoSave();
@@ -2826,6 +2829,20 @@ void MainComponent::openTrackPlugin(int trackIndex, PluginSlot slot, int insertI
 
 void MainComponent::prepareBuiltInEditor(juce::AudioPluginInstance& plugin, int trackIndex)
 {
+    if (auto* drums = dynamic_cast<DrumsProcessor*>(&plugin))
+    {
+        // A drum struck on its panel is played like a key: the piano roll
+        // shows it and recording keeps it - on its own track, that is. With
+        // another track taking the keyboard it just sounds, so a kick never
+        // lands in the bass line.
+        drums->onPanelStrike = [safe = juce::Component::SafePointer<MainComponent>(this), drums] (int voice, float velocity)
+        {
+            if (safe == nullptr || ! safe->playAsLiveNote(*drums, drums::noteForVoice(voice), velocity))
+                drums->hitPad(voice, velocity);
+        };
+        return;
+    }
+
     if (auto* sampler = dynamic_cast<MidiSamplerProcessor*>(&plugin))
     {
         // Same folder as the audio editor below: a starter sound this
@@ -4064,6 +4081,78 @@ void MainComponent::applyProjectToSession()
 Track* MainComponent::getTrack(int index) noexcept
 {
     return audioEngine.getMixer().getTrack(index);
+}
+
+void MainComponent::syncDrumPads()
+{
+    auto& map = drums::InputMap::shared();
+
+    // Only a pad struck after learning began: the count moves on every tick.
+    if (const auto count = midiEngine.getHardwareNoteCount(); count != seenHardwareNotes)
+    {
+        seenHardwareNotes = count;
+        map.learnFrom(midiEngine.getLastHardwareSource());
+    }
+
+    // The pads play the kit only while it is what live playing reaches: on
+    // any other track a pad is just the note it sends, as before.
+    auto& mixer = audioEngine.getMixer();
+    bool kitLive = false;
+
+    for (int i = 0; i < mixer.getNumTracks() && ! kitLive; ++i)
+        if (auto* track = mixer.getTrack(i))
+            if (auto* kit = dynamic_cast<DrumsProcessor*>(track->getInstrument()))
+                kitLive = mixer.liveTrackFor(*kit) >= 0;
+
+    const auto wanted = kitLive ? static_cast<juce::int64>(map.getVersion()) : -2;
+
+    if (wanted == appliedPadMap)
+        return;
+
+    appliedPadMap = wanted;
+
+    if (! kitLive)
+    {
+        midiEngine.clearHardwareNoteMap();
+        return;
+    }
+
+    std::array<int, MidiEngine::numNoteSources> table;
+    table.fill(-1);
+
+    for (int voice = 0; voice < drums::numVoices; ++voice)
+        if (const auto source = map.getPad(voice); juce::isPositiveAndBelow(source, MidiEngine::numNoteSources))
+            table[static_cast<size_t>(source)] = drums::noteForVoice(voice);
+
+    midiEngine.setHardwareNoteMap(table);
+}
+
+bool MainComponent::playAsLiveNote(const juce::AudioProcessor& plugin, int note, float velocity)
+{
+    if (! juce::isPositiveAndBelow(note, 128))
+        return false;
+
+    if (audioEngine.getMixer().liveTrackFor(plugin) < 0)
+        return false;
+
+    auto& keys = editorPanel.getKeyboardState();
+
+    if (keys.isNoteOn(1, note))
+        keys.noteOff(1, note, 0.0f);
+
+    keys.noteOn(1, note, juce::jlimit(0.01f, 1.0f, velocity));
+    editorPanel.ensureKeyVisible(note);
+
+    // A drum has no release: let go a moment later, so the piano roll's key
+    // goes dark again and a recorded hit is a short note.
+    const auto stamp = ++liveStrikeStamps[static_cast<size_t>(note)];
+    juce::Timer::callAfterDelay(120, [safe = juce::Component::SafePointer<MainComponent>(this), note, stamp]
+    {
+        if (safe != nullptr && safe->liveStrikeStamps[static_cast<size_t>(note)] == stamp)
+            safe->editorPanel.getKeyboardState().noteOff(1, note, 0.0f);
+    });
+
+    return true;
 }
 
 } // namespace djr

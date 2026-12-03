@@ -97,6 +97,11 @@ public:
     /** Track that receives live MIDI when nothing is record-armed. */
     void setLiveMidiTarget(int trackIndex) noexcept;
     int getLiveMidiTarget() const noexcept;
+    /** The track `plugin` sits on - as its instrument or one of its inserts -
+        when live playing goes to that track: it is armed, or with nothing
+        armed it is the live target. -1 otherwise. Message thread.
+    */
+    int liveTrackFor(const juce::AudioProcessor& plugin) noexcept;
 
     // Routing ----------------------------------------------------------------
     /** Whether `trackIndex` may feed `destination`.

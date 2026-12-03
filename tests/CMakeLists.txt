@@ -39,7 +39,9 @@ target_sources(djr_studio_engine_tests PRIVATE
     # DJR Synth: the engine is plain arithmetic (in DJR_ENGINE_SOURCES), and the
     # plugin round it - presets, saved state, the panel - needs no window.
     ${CMAKE_SOURCE_DIR}/src/plugins/SynthProcessor.cpp
+    ${CMAKE_SOURCE_DIR}/src/plugins/DrumsProcessor.cpp
     ${CMAKE_SOURCE_DIR}/src/ui/SynthEditor.cpp
+    ${CMAKE_SOURCE_DIR}/src/ui/DrumsEditor.cpp
     # Which dialog to bring back is a plain decision; only the thread around
     # it needs an X server.
     ${CMAKE_SOURCE_DIR}/src/plugins/PluginDialogGuard.cpp
@@ -80,6 +82,7 @@ target_sources(djr_studio_engine_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/src/audio/ExternalAppBridge.cpp)
 
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/plugins/synth/SynthEngine.cpp
+    ${CMAKE_SOURCE_DIR}/src/plugins/drums/DrumEngine.cpp
     TARGET_DIRECTORY djr_studio_engine_tests
     PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang>:-O2>")
 
@@ -125,7 +128,8 @@ target_link_libraries(djr_studio_engine_tests
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags
         PkgConfig::ALSA
-        PkgConfig::XCB)
+        PkgConfig::XCB
+        djr_drums_binary_data)
 
 # An LV2 plugin of our own, built into a bundle beside the test binary, so the
 # LV2 host is checked against a real plugin without one being installed.
