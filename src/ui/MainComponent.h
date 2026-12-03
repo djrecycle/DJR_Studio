@@ -170,7 +170,8 @@ private:
         already has one - "New MIDI track" hands this the track it just
         created, and it also runs once at startup over every MIDI track the
         mixer already has, so a fresh project never has a track that
-        answers with nothing but the tonal preview voice.
+        answers with nothing but the tonal preview voice. A track named
+        Drums gets DJR Drums instead (DrumsProcessor::isStarterFor).
     */
     void autoAddMidiSamplerToTrack(int trackIndex);
     /** Loads a starter sound onto pad 0 (kit-appropriate pads for a track

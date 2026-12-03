@@ -24,6 +24,10 @@ public:
     static const char* const identifier;
 
     static juce::PluginDescription getDescription();
+    /** Whether a new MIDI track called `trackName` starts with this kit rather
+        than the sampler: the Drums track every new project has, by name.
+    */
+    static bool isStarterFor(const juce::String& trackName);
     static bool matches(const juce::PluginDescription& description);
     /** Where the user's own kits live. */
     static juce::File getDefaultKitFolder();

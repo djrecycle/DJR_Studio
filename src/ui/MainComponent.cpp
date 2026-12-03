@@ -3618,7 +3618,12 @@ void MainComponent::autoAddMidiSamplerToTrack(int trackIndex)
 
     ++autoLoadsPending;
 
-    pluginManager.createPluginAsync(MidiSamplerProcessor::getDescription(),
+    // The Drums track gets the drum kit; every other one the sampler, with a
+    // starter sound after its name.
+    const auto description = DrumsProcessor::isStarterFor(track->getName()) ? DrumsProcessor::getDescription()
+                                                                              : MidiSamplerProcessor::getDescription();
+
+    pluginManager.createPluginAsync(description,
                                     audioEngine.getCurrentSampleRate(),
                                     audioEngine.getCurrentBufferSize(),
         [this, trackIndex, generation = projectGeneration]
@@ -3632,7 +3637,7 @@ void MainComponent::autoAddMidiSamplerToTrack(int trackIndex)
 
             if (instance == nullptr)
             {
-                setStatusMessage(error.isNotEmpty() ? error : TRANS("The MIDI sampler could not be created."));
+                setStatusMessage(error.isNotEmpty() ? error : TRANS("The track's instrument could not be created."));
                 return;
             }
 

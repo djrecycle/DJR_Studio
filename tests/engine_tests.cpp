@@ -6444,6 +6444,25 @@ int main()
         check(drums.getParameters().size() == djr::DrumsProcessor::numParams && djr::DrumsProcessor::numParams == 13 * 5 + 2 + 10 * 4 + 1,
               "drums plugin: five knobs for each of thirteen pads, the kit's two, four per mixer strip and the master's mute");
 
+    {
+        // What a new project puts on its tracks: the kit on Drums, and only there.
+        djr::Mixer fresh;
+        int starters = 0;
+        bool onMidi = true;
+
+        for (int i = 0; i < fresh.getNumTracks(); ++i)
+            if (auto* track = fresh.getTrack(i); track != nullptr && djr::DrumsProcessor::isStarterFor(track->getName()))
+            {
+                ++starters;
+                onMidi = onMidi && track->getKind() == djr::TrackKind::midi;
+            }
+
+        check(starters == 1 && onMidi, "drums plugin: a new project's own Drums track is the one that starts with the kit");
+        check(djr::DrumsProcessor::isStarterFor("drums ") && ! djr::DrumsProcessor::isStarterFor("Bass")
+                  && ! djr::DrumsProcessor::isStarterFor("Drums 2") && ! djr::DrumsProcessor::isStarterFor("MIDI 4"),
+              "drums plugin: other MIDI tracks keep the sampler and its starter sound");
+    }
+
         juce::StringArray ids;
 
         for (int i = 0; i < djr::DrumsProcessor::numParams; ++i)
