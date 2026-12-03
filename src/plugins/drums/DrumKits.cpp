@@ -223,6 +223,12 @@ std::unique_ptr<Sample> readSampleFile(const juce::File& file, juce::String& err
     formats.registerBasicFormats();
     std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
 
+    // By what is in it, when its name says otherwise: some kits carry AIFF
+    // files called .wav.
+    if (reader == nullptr)
+        if (auto stream = file.createInputStream())
+            reader.reset(formats.createReaderFor(std::unique_ptr<juce::InputStream>(std::move(stream))));
+
     if (reader == nullptr || reader->sampleRate <= 0.0 || reader->numChannels == 0 || reader->lengthInSamples <= 1)
     {
         error = TRANS("Not an audio file this can read: ") + file.getFileName();

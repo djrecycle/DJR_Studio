@@ -21,6 +21,26 @@ public:
     void setEnabled(bool shouldBeEnabled) noexcept;
     bool isEnabled() const noexcept;
 
+    /** What the click sounds like. All synthesised, like the original beep. */
+    enum class Sound { beep, wood, stick, cowbell };
+    static constexpr int numSounds = 4;
+    static juce::String getSoundName(Sound sound);
+
+    void setSound(Sound newSound) noexcept;
+    Sound getSound() const noexcept;
+
+    /** How loud, as a gain on the click: 1 is as loud as it always was, 0
+        silent, up to maxVolume.
+    */
+    static constexpr float maxVolume = 2.0f;
+    void setVolume(float newVolume) noexcept;
+    float getVolume() const noexcept;
+
+    /** One click now, on or off and playing or not, to hear the sound and the
+        level while choosing them.
+    */
+    void preview(bool accented) noexcept;
+
     /** Adds clicks for every beat that falls inside this block.
 
         `startBeat` and `endBeat` bound the block on the timeline, and
@@ -55,6 +75,10 @@ private:
     bool processCountIn(juce::AudioBuffer<float>& output) noexcept;
 
     std::atomic<bool> enabled { false };
+    std::atomic<int> sound { 0 };
+    std::atomic<float> volume { 1.0f };
+    /** 0 none, 1 a beat, 2 a downbeat. */
+    std::atomic<int> pendingPreview { 0 };
     double preparedSampleRate = 44100.0;
 
     // Count-in handshake: the message thread posts a request, the audio thread
@@ -74,6 +98,14 @@ private:
     // Voice state, touched only by the audio thread.
     double phase = 0.0;
     double phaseDelta = 0.0;
+    double phase2 = 0.0;
+    double phase2Delta = 0.0;
+    float partialLevel = 0.0f;
+    float noiseLevel = 0.0f;
+    float voiceGain = 0.0f;
+    bool squareish = false;
+    float lastNoise = 0.0f;
+    juce::uint32 noiseState = 0x9e3779b9u;
     double envelope = 0.0;
     double envelopeDecay = 0.0;
     int remainingSamples = 0;

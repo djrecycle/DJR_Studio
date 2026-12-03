@@ -23,6 +23,7 @@ enum class AppCommand
     redo,
 
     toggleMetronome,
+    metronomeSettings,
     countInOff,
     countInOneBar,
     countInTwoBars,

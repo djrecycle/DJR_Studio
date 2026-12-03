@@ -353,6 +353,33 @@ MainComponent::MainComponent(const UserPreferences& startWith)
     // Driving the on-screen keyboard's state rather than the engine directly:
     // the keys light up and the live MIDI path is the same one the mouse and a
     // hardware controller already use, so there is only ever one route in.
+    // The step sequencer has a row for every drum of the kit on the track:
+    // DJR Drums' thirteen, or the four General MIDI ones for anything else.
+    // Rows arranged by hand - with its + and x - are the track's own and are
+    // saved with it.
+    editorPanel.getStepSequencer().setLanesProvider([this]
+    {
+        auto& steps = editorPanel.getStepSequencer();
+        auto* track = dynamic_cast<MidiTrack*>(getTrack(sessionState.getSelectedTrack()));
+        const auto kit = track != nullptr && dynamic_cast<DrumsProcessor*>(track->getInstrument()) != nullptr;
+        steps.setKitNames(kit);
+
+        if (track != nullptr)
+            if (auto own = StepSequencerView::lanesFromVar(track->getStepRows(), kit); ! own.empty())
+                return own;
+
+        return kit ? StepSequencerView::drumKitLanes() : StepSequencerView::defaultLanes();
+    });
+    editorPanel.getStepSequencer().onLanesEdited = [this] (const std::vector<StepSequencerView::Lane>& rows)
+    {
+        if (auto* track = dynamic_cast<MidiTrack*>(getTrack(sessionState.getSelectedTrack())))
+        {
+            track->setStepRows(rows.empty() ? juce::var() : StepSequencerView::lanesToVar(rows));
+            markDirty();
+        }
+    };
+    editorPanel.getStepSequencer().onAudition = [this] (int pitch) { strikeLiveNote(pitch, 0.85f); };
+
     typingKeyboard.onNoteOn = [this] (int note, float velocity)
     {
         editorPanel.getKeyboardState().noteOn(1, note, velocity);
@@ -765,6 +792,7 @@ void MainComponent::handleCommand(AppCommand command)
             break;
 
         case AppCommand::toggleMetronome: toggleMetronome(); break;
+        case AppCommand::metronomeSettings: transportBar.showMetronomeSettings(); break;
         case AppCommand::countInOff:     setCountInBars(0); break;
         case AppCommand::countInOneBar:  setCountInBars(1); break;
         case AppCommand::countInTwoBars: setCountInBars(2); break;
@@ -1645,6 +1673,8 @@ juce::StringPairArray MainComponent::captureSessionSettings()
     // The count-in borrows the metronome; whether it is on is what it was.
     setFlag("metronome", waitingForCountIn ? metronomeWasEnabled : audioEngine.getMetronome().isEnabled());
     values.set("countInBars", juce::String(countInBars));
+    values.set("metronomeVolume", juce::String(audioEngine.getMetronome().getVolume(), 3));
+    values.set("metronomeSound", juce::String(static_cast<int>(audioEngine.getMetronome().getSound())));
     values.set("snap", getSnapUnitLabel(transportBar.getSnapUnit()));
     setFlag("velocityLane", editorPanel.isVelocityLaneVisible());
     values.set("velocityLaneHeight", juce::String(editorPanel.getVelocityLaneHeight()));
@@ -1676,6 +1706,12 @@ void MainComponent::applySessionSettings(const juce::StringPairArray& settings)
     audioEngine.getMetronome().setEnabled(metronomeOn);
     transportBar.setMetronomeActive(metronomeOn);
     countInBars = juce::jlimit(0, 8, settings.getValue("countInBars", juce::String(countInBars)).getIntValue());
+
+    if (const auto level = settings.getValue("metronomeVolume", {}); level.isNotEmpty())
+        audioEngine.getMetronome().setVolume(level.getFloatValue());
+
+    if (const auto sound = settings.getValue("metronomeSound", {}); sound.isNotEmpty())
+        audioEngine.getMetronome().setSound(static_cast<Metronome::Sound>(juce::jlimit(0, Metronome::numSounds - 1, sound.getIntValue())));
 
     auto count = 0;
     const auto* units = getSnapMenuOrder(count);
@@ -3399,6 +3435,9 @@ void MainComponent::synchroniseProjectState()
         // should that change, instead of keeping today's number.
         state.laneHeight = arrangementView.hasCustomRowHeight(i) ? arrangementView.getRowHeight(i) : 0;
 
+        if (const auto* midi = dynamic_cast<const MidiTrack*>(track))
+            state.stepRows = midi->getStepRows();
+
         auto* editableTrack = audioEngine.getMixer().getTrack(i);
 
         if (editableTrack != nullptr)
@@ -4011,6 +4050,9 @@ void MainComponent::applyProjectToSession()
         constexpr int formerDefaultRowHeight = 30;
         arrangementView.setRowHeight(i, projectTrack.laneHeight == formerDefaultRowHeight ? 0 : projectTrack.laneHeight);
 
+        if (auto* midi = dynamic_cast<MidiTrack*>(runtimeTrack))
+            midi->setStepRows(projectTrack.stepRows);
+
         if (auto* midiTrack = dynamic_cast<MidiTrack*>(runtimeTrack))
         {
             if (! projectTrack.patterns.isEmpty())
@@ -4109,6 +4151,19 @@ void MainComponent::syncDrumPads()
             if (auto* kit = dynamic_cast<DrumsProcessor*>(track->getInstrument()))
                 kitLive = mixer.liveTrackFor(*kit) >= 0;
 
+    // The computer's keys likewise: on the kit's track they are its drum keys
+    // wherever the focus is - the piano roll, the playlist - not only while
+    // its panel has it. (With the panel focused it reads them itself and the
+    // typing keyboard stands aside, see PluginKeyboard.)
+    juce::Array<TypingKeyboard::DrumKey> drumKeys;
+
+    if (kitLive)
+        for (int voice = 0; voice < drums::numVoices; ++voice)
+            if (const auto key = map.getKey(voice); key != drums::InputMap::noKey)
+                drumKeys.add({ key, drums::noteForVoice(voice) });
+
+    typingKeyboard.setDrumKeys(drumKeys);
+
     const auto wanted = kitLive ? static_cast<juce::int64>(map.getVersion()) : -2;
 
     if (wanted == appliedPadMap)
@@ -4140,6 +4195,15 @@ bool MainComponent::playAsLiveNote(const juce::AudioProcessor& plugin, int note,
     if (audioEngine.getMixer().liveTrackFor(plugin) < 0)
         return false;
 
+    strikeLiveNote(note, velocity);
+    return true;
+}
+
+void MainComponent::strikeLiveNote(int note, float velocity)
+{
+    if (! juce::isPositiveAndBelow(note, 128))
+        return;
+
     auto& keys = editorPanel.getKeyboardState();
 
     if (keys.isNoteOn(1, note))
@@ -4156,8 +4220,6 @@ bool MainComponent::playAsLiveNote(const juce::AudioProcessor& plugin, int note,
         if (safe != nullptr && safe->liveStrikeStamps[static_cast<size_t>(note)] == stamp)
             safe->editorPanel.getKeyboardState().noteOff(1, note, 0.0f);
     });
-
-    return true;
 }
 
 } // namespace djr

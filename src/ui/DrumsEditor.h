@@ -12,6 +12,7 @@ namespace djr
 {
 
 class DrumsProcessor;
+namespace drums { struct ImportResult; }
 
 /** DJR Drums' front panel, drawn to the DJR Drum design (see assets/drums).
 
@@ -131,6 +132,26 @@ public:
     /** Lets the user pick a folder, or an SFZ or SF2 file, to import as the kit. */
     void chooseKitToImport(bool folder);
 
+    // Notices ------------------------------------------------------------------
+    /** A message drawn on the panel itself, over everything until closed, in
+        place of the system's message boxes. `kicker` is the small line over
+        `heading`; `command`, when given, sits in a box with a Copy button
+        between `message` and `after`.
+    */
+    struct Message
+    {
+        juce::String kicker, heading, message, command, after;
+        bool problem = false;
+    };
+    void showMessage(const Message& message);
+    /** What importing `source` did: every drum and the file it plays now,
+        what could not be read, what was left out, and a way to keep it.
+    */
+    void showImport(const drums::ImportResult& result, const juce::File& source);
+    /** Asks for a name on the panel and keeps the kit as one of the user's. */
+    void askKitName();
+    bool isShowingNotice() const;
+
     bool isInterestedInFileDrag(const juce::StringArray& files) override;
     void filesDropped(const juce::StringArray& files, int x, int y) override;
     bool isInterestedInDragSource(const SourceDetails& details) override;
@@ -151,6 +172,7 @@ private:
     class MixerStrip;
     class Readouts;
     class IconButton;
+    class Notice;
     struct Parts;
 
     void timerCallback() override;
@@ -162,6 +184,7 @@ private:
     std::unique_ptr<Style> style;
     std::unique_ptr<Content> content;
     std::unique_ptr<Parts> parts;
+    std::unique_ptr<Notice> notice;
     View view = View::kit;
     float scale = 1.0f;
 

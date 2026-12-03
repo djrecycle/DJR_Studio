@@ -206,6 +206,7 @@ void MenuBarView::showMenuFor(int menuIndex, juce::Button& source)
 
         case 3: // Tools
             menu.addItem(42, "Metronome", true, viewState.metronomeOn);
+            menu.addItem(46, TRANS("Metronome volume & sound..."), true, false);
             menu.addSeparator();
             menu.addSectionHeader(TRANS("Count-in before recording"));
             menu.addItem(43, TRANS("Off"), true, viewState.countInBars == 0);
@@ -249,6 +250,7 @@ void MenuBarView::showMenuFor(int menuIndex, juce::Button& source)
                 case 25: invoke(AppCommand::cycleBrowserDock); break;
                 case 12: invoke(AppCommand::undo); break;
                 case 42: invoke(AppCommand::toggleMetronome); break;
+                case 46: invoke(AppCommand::metronomeSettings); break;
                 case 43: invoke(AppCommand::countInOff); break;
                 case 44: invoke(AppCommand::countInOneBar); break;
                 case 45: invoke(AppCommand::countInTwoBars); break;

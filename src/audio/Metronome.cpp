@@ -30,6 +30,44 @@ bool Metronome::isEnabled() const noexcept
     return enabled.load(std::memory_order_acquire);
 }
 
+juce::String Metronome::getSoundName(Sound which)
+{
+    switch (which)
+    {
+        case Sound::beep:    return "Beep";
+        case Sound::wood:    return "Wood block";
+        case Sound::stick:   return "Stick";
+        case Sound::cowbell: return "Cowbell";
+    }
+
+    return {};
+}
+
+void Metronome::setSound(Sound newSound) noexcept
+{
+    sound.store(juce::jlimit(0, numSounds - 1, static_cast<int>(newSound)), std::memory_order_release);
+}
+
+Metronome::Sound Metronome::getSound() const noexcept
+{
+    return static_cast<Sound>(sound.load(std::memory_order_acquire));
+}
+
+void Metronome::setVolume(float newVolume) noexcept
+{
+    volume.store(juce::jlimit(0.0f, maxVolume, std::isfinite(newVolume) ? newVolume : 1.0f), std::memory_order_release);
+}
+
+float Metronome::getVolume() const noexcept
+{
+    return volume.load(std::memory_order_acquire);
+}
+
+void Metronome::preview(bool accented) noexcept
+{
+    pendingPreview.store(accented ? 2 : 1, std::memory_order_release);
+}
+
 void Metronome::reset() noexcept
 {
     remainingSamples = 0;
@@ -39,12 +77,58 @@ void Metronome::reset() noexcept
 
 void Metronome::trigger(bool accented) noexcept
 {
+    // Each sound: a tone, an optional second partial, some noise, a length.
+    auto hz = accented ? accentHz : beatHz;
+    auto secondRatio = 0.0;
+    auto seconds = clickSeconds;
+    partialLevel = 0.0f;
+    noiseLevel = 0.0f;
+    squareish = false;
+    voiceGain = 1.0f;
+
+    switch (getSound())
+    {
+        case Sound::beep:
+            break;
+
+        case Sound::wood:
+            // A struck block: a high tone with an inharmonic overtone, gone fast.
+            hz = accented ? 1450.0 : 1150.0;
+            secondRatio = 2.76;
+            partialLevel = 0.35f;
+            noiseLevel = 0.12f;
+            seconds = 0.035;
+            voiceGain = 1.25f;
+            break;
+
+        case Sound::stick:
+            // Sticks clicked together: mostly bright noise, the downbeat with a ring.
+            hz = 2600.0;
+            partialLevel = 0.0f;
+            noiseLevel = 1.0f;
+            seconds = accented ? 0.022 : 0.014;
+            voiceGain = accented ? 1.3f : 0.95f;
+            break;
+
+        case Sound::cowbell:
+            // The drum machine cowbell: two square-ish tones a fifth-ish apart.
+            hz = accented ? 800.0 * 1.12 : 800.0;
+            secondRatio = 540.0 / 800.0;
+            partialLevel = 0.8f;
+            squareish = true;
+            seconds = 0.11;
+            voiceGain = 0.55f;
+            break;
+    }
+
     phase = 0.0;
-    phaseDelta = juce::MathConstants<double>::twoPi * (accented ? accentHz : beatHz) / preparedSampleRate;
+    phase2 = 0.0;
+    phaseDelta = juce::MathConstants<double>::twoPi * hz / preparedSampleRate;
+    phase2Delta = phaseDelta * secondRatio;
     envelope = 1.0;
 
     // Exponential decay that reaches near silence by the end of the click.
-    const auto lengthSamples = juce::jmax(1, juce::roundToInt(clickSeconds * preparedSampleRate));
+    const auto lengthSamples = juce::jmax(1, juce::roundToInt(seconds * preparedSampleRate));
     envelopeDecay = std::pow(0.0005, 1.0 / static_cast<double>(lengthSamples));
     remainingSamples = lengthSamples;
 }
@@ -55,10 +139,34 @@ void Metronome::renderInto(juce::AudioBuffer<float>& output, int startSample, in
         return;
 
     const auto count = juce::jmin(numSamples, remainingSamples);
+    const auto gain = clickGain * voiceGain * volume.load(std::memory_order_relaxed);
 
     for (int i = 0; i < count; ++i)
     {
-        const auto value = static_cast<float>(std::sin(phase) * envelope) * clickGain;
+        auto tone = static_cast<float>(std::sin(phase));
+        auto second = partialLevel > 0.0f ? static_cast<float>(std::sin(phase2)) : 0.0f;
+
+        if (squareish)
+        {
+            tone = std::tanh(3.0f * tone);
+            second = std::tanh(3.0f * second);
+        }
+
+        auto noise = 0.0f;
+
+        if (noiseLevel > 0.0f)
+        {
+            // White noise, differentiated so it is all top end.
+            noiseState = noiseState * 1664525u + 1013904223u;
+            const auto white = static_cast<float>(noiseState >> 8) / 8388608.0f - 1.0f;
+            noise = (white - lastNoise) * 0.5f;
+            lastNoise = white;
+        }
+
+        const auto toneLevel = noiseLevel >= 1.0f ? 0.25f : 1.0f;
+        const auto value = (tone * toneLevel + second * partialLevel + noise * noiseLevel)
+                         * static_cast<float>(envelope) * gain;
+        phase2 += phase2Delta;
 
         for (int channel = 0; channel < output.getNumChannels(); ++channel)
             output.addSample(channel, startSample + i, value);
@@ -157,9 +265,13 @@ void Metronome::process(juce::AudioBuffer<float>& output,
     if (processCountIn(output))
         return;
 
+    if (const auto asked = pendingPreview.exchange(0, std::memory_order_acq_rel); asked > 0)
+        trigger(asked == 2);
+
     if (! isEnabled())
     {
-        reset();
+        // Only a preview rings while it is off.
+        renderInto(output, 0, numSamples);
         return;
     }
 

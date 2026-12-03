@@ -32,6 +32,7 @@ public:
 
     void showPianoRoll();
     void showStepSequencer();
+    StepSequencerView& getStepSequencer() noexcept { return stepSequencer; }
     bool isPianoRollVisible() const noexcept;
     /** Quick quantize on the roll; the window's Ctrl+Q lands here when the
         roll itself does not have keyboard focus.

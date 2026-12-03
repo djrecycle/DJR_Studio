@@ -30,13 +30,15 @@ namespace
         if (index >= DrumsProcessor::firstBlendParam)
         {
             const auto voice = index - DrumsProcessor::firstBlendParam;
+            // How much synthesis goes in with the sample: none at first, so a
+            // sample is heard as it was recorded.
             return std::make_unique<juce::AudioParameterFloat>(id, juce::String(drums::voiceName(voice)) + " Mix",
-                juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 1.0f,
+                juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.0f,
                 Attributes().withStringFromValueFunction([] (float v, int)
                 {
-                    if (v <= 0.0f) return juce::String("Synth");
-                    if (v >= 1.0f) return juce::String("Sample");
-                    return juce::String(juce::roundToInt(v * 100.0f)) + "% smp";
+                    if (v <= 0.0f) return juce::String("Sample");
+                    if (v >= 1.0f) return juce::String("Synth");
+                    return juce::String(juce::roundToInt(v * 100.0f)) + "% synth";
                 }));
         }
 
@@ -158,7 +160,7 @@ juce::String DrumsProcessor::paramId(int index)
         return "masterMute";
 
     if (index >= firstBlendParam && index < numParams)
-        return juce::String(drums::voiceId(index - firstBlendParam)) + "_blend";
+        return juce::String(drums::voiceId(index - firstBlendParam)) + "_synth";
 
     if (index >= firstMixParam && index < masterMuteParam)
     {
@@ -204,7 +206,7 @@ void DrumsProcessor::applySettings(const drums::Settings& settings)
         set(paramIndex(voice, tone), pad.tone);
         set(paramIndex(voice, level), pad.levelDb);
         set(paramIndex(voice, pan), pad.pan);
-        set(blendParam(voice), pad.blend);
+        set(blendParam(voice), 1.0f - pad.blend);
     }
 
     set(masterParam, settings.masterDb);
@@ -377,16 +379,47 @@ drums::ImportResult DrumsProcessor::importKit(const juce::File& source)
         parameter.setValueNotifyingHost(parameter.convertTo0to1(value));
     };
 
+    // Every file read first: one that is not audio after all leaves its drum
+    // its own sound, and nothing changes when none of them is.
+    std::array<std::unique_ptr<drums::Sample>, drums::numVoices> loaded;
+
+    for (int voice = 0; voice < drums::numVoices; ++voice)
+    {
+        auto& file = result.samples[static_cast<size_t>(voice)];
+
+        if (file == juce::File())
+            continue;
+
+        juce::String error;
+        loaded[static_cast<size_t>(voice)] = drums::readSampleFile(file, error);
+
+        if (loaded[static_cast<size_t>(voice)] == nullptr)
+        {
+            result.unreadable.add(juce::String(drums::voiceName(voice)) + ": " + file.getFileName());
+            file = juce::File();
+        }
+    }
+
+    if (result.countMatched() == 0)
+    {
+        result.error = TRANS("None of its files is audio DJR Drums can read.");
+        return result;
+    }
+
     for (int voice = 0; voice < drums::numVoices; ++voice)
     {
         if (result.samples[static_cast<size_t>(voice)] == juce::File())
             continue;
 
-        set(blendParam(voice), 1.0f);
+        set(blendParam(voice), 0.0f);
         set(paramIndex(voice, tune), result.tune[static_cast<size_t>(voice)]);
     }
 
-    applySamples(result.samples);
+    for (int voice = 0; voice < drums::numVoices; ++voice)
+    {
+        sampleFiles[static_cast<size_t>(voice)] = result.samples[static_cast<size_t>(voice)];
+        setSampleAudio(voice, std::move(loaded[static_cast<size_t>(voice)]));
+    }
 
     // Its own kit now, under the source's name: saved as one when the user says.
     kitName = result.name;
@@ -394,6 +427,42 @@ drums::ImportResult DrumsProcessor::importKit(const juce::File& source)
     kitSettings = getSettings();
     kitSamples = sampleFiles;
     return result;
+}
+
+juce::String DrumsProcessor::setImportedDrum(int voice, const juce::File& file, float tuneValue)
+{
+    if (! juce::isPositiveAndBelow(voice, static_cast<int>(drums::numVoices)))
+        return TRANS("No such pad.");
+
+    const auto wasUnchanged = currentKit < 0 && ! isKitModified();
+
+    if (file == juce::File())
+    {
+        clearSample(voice);
+    }
+    else
+    {
+        if (const auto error = loadSample(voice, file); error.isNotEmpty())
+            return error;
+
+        const auto set = [this] (int index, float value)
+        {
+            auto& parameter = *params[static_cast<size_t>(index)];
+            parameter.setValueNotifyingHost(parameter.convertTo0to1(value));
+        };
+
+        set(blendParam(voice), 0.0f);
+        set(paramIndex(voice, tune), tuneValue);
+    }
+
+    // Still the kit as imported, only chosen differently.
+    if (wasUnchanged)
+    {
+        kitSettings = getSettings();
+        kitSamples = sampleFiles;
+    }
+
+    return {};
 }
 
 void DrumsProcessor::applySamples(const drums::SampleFiles& files)
@@ -448,7 +517,7 @@ drums::Settings DrumsProcessor::getSettings() const noexcept
         pad.tone = value(paramIndex(voice, tone));
         pad.levelDb = value(paramIndex(voice, level));
         pad.pan = value(paramIndex(voice, pan));
-        pad.blend = value(blendParam(voice));
+        pad.blend = 1.0f - value(blendParam(voice));
     }
 
     settings.masterDb = value(masterParam);
@@ -594,8 +663,14 @@ void DrumsProcessor::setStateInformation(const void* data, int sizeInBytes)
     {
         auto& parameter = *params[static_cast<size_t>(i)];
         const auto id = paramId(i);
-        const auto value = state->hasAttribute(id) ? static_cast<float>(state->getDoubleAttribute(id))
-                                                   : parameter.convertFrom0to1(static_cast<const juce::AudioProcessorParameter&>(parameter).getDefaultValue());
+        auto value = state->hasAttribute(id) ? static_cast<float>(state->getDoubleAttribute(id))
+                                             : parameter.convertFrom0to1(static_cast<const juce::AudioProcessorParameter&>(parameter).getDefaultValue());
+
+        // Saved before the Mix knob turned round: it was the sample's share then.
+        if (i >= firstBlendParam && ! state->hasAttribute(id))
+            if (const auto old = juce::String(drums::voiceId(i - firstBlendParam)) + "_blend"; state->hasAttribute(old))
+                value = 1.0f - static_cast<float>(state->getDoubleAttribute(old));
+
         parameter.setValueNotifyingHost(parameter.convertTo0to1(value));
     }
 

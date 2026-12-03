@@ -59,6 +59,13 @@ public:
     void setPreviewDrumKit(bool shouldUseDrums);
     bool isPreviewDrumKit() const noexcept;
 
+    /** The step sequencer's rows as the user arranged them - an array of
+        { name, pitch } - or void for the ones its instrument comes with.
+        Message thread only; the audio never reads it.
+    */
+    void setStepRows(const juce::var& rows) { stepRows = rows; }
+    const juce::var& getStepRows() const noexcept { return stepRows; }
+
     /** The preview instrument itself, so the channel window can shape it and a
         project can save what it was shaped into.
     */
@@ -66,6 +73,9 @@ public:
     const SimpleSynth& getPreviewSynth() const noexcept;
 
     void prepare(double sampleRate, int blockSize) override;
+
+private:
+    juce::var stepRows;
 
 protected:
     void renderAudio(juce::AudioBuffer<float>& buffer,
