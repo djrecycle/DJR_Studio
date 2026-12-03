@@ -127,6 +127,11 @@ PluginKeyboard::Step PluginKeyboard::nextStep(bool inWindow, bool inPlugin, bool
     return inWindow && ! typingHere ? Step::giveToPlugin : Step::nothing;
 }
 
+bool PluginKeyboard::ownPanelHasKeys(bool panelFocused, bool typingHere) noexcept
+{
+    return panelFocused && ! typingHere;
+}
+
 void PluginKeyboard::setInUse(bool nowInUse)
 {
     if (nowInUse != inUse)
@@ -186,7 +191,17 @@ void PluginKeyboard::timerCallback()
     const auto plugin = connection->pluginWindowIn(top, top);
     const auto inPlugin = plugin != XCB_NONE && connection->contains(plugin, focused);
     const auto typingHere = dynamic_cast<juce::TextEditor*>(juce::Component::getCurrentlyFocusedComponent()) != nullptr;
-    const auto step = plugin != XCB_NONE ? nextStep(inWindow, inPlugin, typingHere) : Step::nothing;
+
+    // A panel this app draws itself - a built-in instrument's - has no window
+    // of its own to hand the keys to: it reads them as any component does,
+    // while it has the focus.
+    if (plugin == XCB_NONE)
+    {
+        setInUse(ownPanelHasKeys(editor->hasKeyboardFocus(true), typingHere));
+        return;
+    }
+
+    const auto step = nextStep(inWindow, inPlugin, typingHere);
 
     if (step == Step::giveToPlugin)
         connection->focus(plugin);

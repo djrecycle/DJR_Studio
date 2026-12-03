@@ -17,6 +17,7 @@ MidiEngine::MidiEngine(juce::AudioDeviceManager& manager, Transport& transportTo
     noteStartBeats.fill(0.0);
     noteVelocities.fill(0.0f);
     noteHeld.fill(false);
+    clearHardwareNoteMap();
 
     // An empty identifier means "every enabled input": the device manager opens
     // whatever is ticked in Preferences -> MIDI, but without a callback the
@@ -105,9 +106,57 @@ void MidiEngine::discardRecordedNotes()
     noteHeld.fill(false);
 }
 
+void MidiEngine::setHardwareNoteMap(const std::array<int, numNoteSources>& map) noexcept
+{
+    for (size_t i = 0; i < map.size(); ++i)
+        hardwareNoteMap[i].store(juce::isPositiveAndBelow(map[i], 128) ? map[i] : -1, std::memory_order_relaxed);
+}
+
+void MidiEngine::clearHardwareNoteMap() noexcept
+{
+    for (auto& entry : hardwareNoteMap)
+        entry.store(-1, std::memory_order_relaxed);
+}
+
+int MidiEngine::getLastHardwareSource() const noexcept
+{
+    return lastHardwareSource.load(std::memory_order_acquire);
+}
+
+juce::uint32 MidiEngine::getHardwareNoteCount() const noexcept
+{
+    return hardwareNoteCount.load(std::memory_order_acquire);
+}
+
 void MidiEngine::handleIncomingMidiMessage(juce::MidiInput* source, const juce::MidiMessage& message)
 {
     juce::ignoreUnused(source);
+    receiveHardwareMessage(message);
+}
+
+void MidiEngine::receiveHardwareMessage(const juce::MidiMessage& incoming)
+{
+    auto message = incoming;
+
+    if (message.isNoteOnOrOff())
+    {
+        const auto source = (message.getChannel() - 1) * 128 + message.getNoteNumber();
+
+        if (juce::isPositiveAndBelow(source, numNoteSources))
+        {
+            if (message.isNoteOn())
+            {
+                lastHardwareSource.store(source, std::memory_order_release);
+                hardwareNoteCount.fetch_add(1, std::memory_order_acq_rel);
+            }
+
+            const auto mapped = hardwareNoteMap[static_cast<size_t>(source)].load(std::memory_order_relaxed);
+
+            if (mapped >= 0)
+                message.setNoteNumber(mapped);
+        }
+    }
+
     handleMessage(message);
 
     // The engine hears the controller, but the keyboards on screen did not:

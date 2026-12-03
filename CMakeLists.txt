@@ -119,6 +119,9 @@ set(DJR_ENGINE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/synth/SynthParameters.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/synth/SynthEngine.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/synth/SynthPresets.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/drums/DrumEngine.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/drums/DrumKits.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/drums/DrumInputMap.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/project/Project.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/project/ProjectTrackLayout.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/recording/Recorder.cpp
@@ -146,6 +149,7 @@ set(DJR_STUDIO_SOURCES
     src/plugins/AudioEditorProcessor.cpp
     src/plugins/MidiSamplerProcessor.cpp
     src/plugins/SynthProcessor.cpp
+    src/plugins/DrumsProcessor.cpp
     src/plugins/PluginScanner.cpp
     src/plugins/PluginDialogGuard.cpp
     src/plugins/PluginKeyboard.cpp
@@ -158,6 +162,7 @@ set(DJR_STUDIO_SOURCES
     src/ui/ParameterPanel.cpp
     src/ui/ParameterKnob.cpp
     src/ui/SynthEditor.cpp
+    src/ui/DrumsEditor.cpp
     src/ui/ZoomScrollBar.cpp
     src/ui/MainComponent.cpp
     src/ui/MenuBarView.cpp
@@ -202,6 +207,22 @@ juce_add_binary_data(djr_studio_binary_data
         docs/branding/splash.png
         packaging/icons/djr_studio.png)
 
+# DJR Drums' panel: its kit picture and the fonts of its design, so it looks
+# the same on every machine whatever fonts are installed. Kept apart from the
+# app's own so the tests, which build the panel too, link it without the rest.
+juce_add_binary_data(djr_drums_binary_data
+    HEADER_NAME DrumsBinaryData.h
+    NAMESPACE DrumsBinaryData
+    SOURCES
+        assets/drums/drum-kit.png
+        assets/drums/fonts/BarlowCondensed-Medium.ttf
+        assets/drums/fonts/BarlowCondensed-SemiBold.ttf
+        assets/drums/fonts/BarlowCondensed-Bold.ttf
+        assets/drums/fonts/Barlow-Regular.ttf
+        assets/drums/fonts/Barlow-Medium.ttf
+        assets/drums/fonts/Barlow-SemiBold.ttf
+        assets/drums/fonts/JetBrainsMono-Medium.ttf)
+
 juce_add_gui_app(djr_studio
     PRODUCT_NAME "DJR_Studio"
     VERSION ${PROJECT_VERSION}
@@ -219,6 +240,7 @@ target_include_directories(djr_studio PRIVATE src)
 # magnitude slower - enough for a debug build to drop out on a chord - so this
 # one file is compiled for speed whatever the build type.
 set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/synth/SynthEngine.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/drums/DrumEngine.cpp
     TARGET_DIRECTORY djr_studio
     PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang>:-O2>")
 
@@ -262,6 +284,7 @@ target_compile_options(djr_studio PRIVATE
 target_link_libraries(djr_studio
     PRIVATE
         djr_studio_binary_data
+        djr_drums_binary_data
         juce::juce_core
         juce::juce_data_structures
         juce::juce_events

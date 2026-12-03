@@ -1,0 +1,2406 @@
+#include "DrumsEditor.h"
+
+#include "DrumsBinaryData.h"
+#include "plugins/DrumsProcessor.h"
+#include "plugins/drums/DrumInputMap.h"
+#include "plugins/PluginKeyboard.h"
+
+#include <cmath>
+
+namespace djr
+{
+
+namespace dr = drums;
+
+namespace
+{
+    /** The DJR Drum design's colours (its tokens.json): nothing in this file
+        writes a colour of its own.
+    */
+    namespace token
+    {
+        const juce::Colour bg000 { 0xff0e0c0b }, bg100 { 0xff171412 }, bg200 { 0xff221e1b }, bg300 { 0xff2e2925 };
+        const juce::Colour line { 0xff3b342e }, lineStrong { 0xff7b6f62 };
+        const juce::Colour ink { 0xffefe7db }, inkMuted { 0xffa69c8f }, inkFaint { 0xff6f665c };
+        const juce::Colour bronze { 0xffd19a45 }, bronzeDeep { 0xff8a5f24 }, teak { 0xff6b3f22 }, onAccent { 0xff120e0a };
+        const juce::Colour ledGreen { 0xff5bd47e }, ledAmber { 0xfff0b43c }, ledRed { 0xfff0524a };
+        const juce::Colour mute { 0xffef6a3a }, solo { 0xff4fc6d6 };
+
+        constexpr float radiusSm = 3.0f, radiusMd = 6.0f;
+        constexpr int knobMd = 44, knobSm = 28;
+        constexpr int controlHeight = 24;
+    }
+
+    // Where everything goes, on the design's 1100 x 740.
+    constexpr int headerHeight = 56, tabsHeight = 38, gap = 12;
+    const juce::Rectangle<int> stageArea { gap, headerHeight + tabsHeight + gap, 724, 400 };
+    const juce::Rectangle<int> panelArea { stageArea.getRight() + gap, stageArea.getY(), 340, 400 };
+    constexpr int stripWidth = 76, stripGap = 8;
+    const juce::Rectangle<int> mixerArea { gap, stageArea.getBottom() + gap, DrumsEditor::designWidth - 2 * gap,
+                                           DrumsEditor::designHeight - stageArea.getBottom() - 2 * gap };
+
+    /** A pad's flash, and how long a struck drum glows. */
+    constexpr double flashMs = 140.0;
+
+    juce::String utf8(const char* text) { return juce::String::fromUTF8(text); }
+
+    juce::String formatDb(float db, float off)
+    {
+        if (db <= off + 0.05f)
+            return "-inf dB";
+
+        return (db > 0.05f ? "+" : "") + juce::String(db, 1) + " dB";
+    }
+
+    juce::String formatPan(float pan)
+    {
+        const auto amount = juce::roundToInt(std::abs(pan) * 100.0f);
+        return amount == 0 ? juce::String("C") : juce::String(pan < 0.0f ? "L" : "R") + juce::String(amount);
+    }
+
+    juce::String formatPercent(float value) { return juce::String(juce::roundToInt(value * 100.0f)) + "%"; }
+
+    juce::String formatSemitones(float value)
+    {
+        return (value > 0.05f ? "+" : "") + juce::String(value, 1) + " st";
+    }
+
+    /** A level meter's reach, in the design's scale: -44 dB at the bottom,
+        -12 where amber starts (64%), 0 where red starts (88%), +6 at the top.
+    */
+    float meterLevel(float linear)
+    {
+        if (linear <= 1.0e-6f)
+            return 0.0f;
+
+        return juce::jlimit(0.0f, 1.0f, (juce::Decibels::gainToDecibels(linear) + 44.0f) / 50.0f);
+    }
+
+    // The design's three shadows ------------------------------------------------
+    // Layers of plain fills rather than a blurred image: the panel repaints
+    // its meters thirty times a second, and a blur per knob made that crawl.
+    void raisedShadow(juce::Graphics& g, juce::Rectangle<float> area, float radius)
+    {
+        g.setColour(juce::Colours::black.withAlpha(0.16f));
+
+        for (float spread = 3.0f; spread >= 1.0f; spread -= 1.0f)
+            g.fillRoundedRectangle(area.translated(0.0f, 2.0f).expanded(spread), radius + spread);
+    }
+
+    void raisedHighlight(juce::Graphics& g, juce::Rectangle<float> area, float radius)
+    {
+        g.setColour(juce::Colours::white.withAlpha(0.06f));
+        g.fillRect(area.getX() + radius, area.getY() + 1.0f, area.getWidth() - 2.0f * radius, 1.0f);
+    }
+
+    void wellShadow(juce::Graphics& g, juce::Rectangle<float> area, float radius)
+    {
+        juce::Graphics::ScopedSaveState saved(g);
+        juce::Path shape;
+        shape.addRoundedRectangle(area, radius);
+        g.reduceClipRegion(shape);
+        g.setGradientFill(juce::ColourGradient(juce::Colours::black.withAlpha(0.7f), 0.0f, area.getY(),
+                                               juce::Colours::transparentBlack, 0.0f, area.getY() + 5.0f, false));
+        g.fillRect(area.withHeight(6.0f));
+    }
+
+    /** A bronze ring with its halo, outside `shape` only: the drum stays as drawn. */
+    void glow(juce::Graphics& g, const juce::Path& shape)
+    {
+        {
+            juce::Graphics::ScopedSaveState saved(g);
+            juce::Path outside;
+            outside.addRectangle(shape.getBounds().expanded(40.0f));
+            outside.addPath(shape);
+            outside.setUsingNonZeroWinding(false);
+            g.reduceClipRegion(outside);
+
+            // The halo: widening strokes, fainter as they go out.
+            for (const auto width : { 28.0f, 16.0f, 7.0f })
+            {
+                g.setColour(token::bronze.withAlpha(0.13f));
+                g.strokePath(shape, juce::PathStrokeType(width));
+            }
+        }
+
+        g.setColour(token::bronze);
+        g.strokePath(shape, juce::PathStrokeType(2.0f));
+    }
+
+    void drawMeter(juce::Graphics& g, juce::Rectangle<float> area, float level, bool vertical)
+    {
+        g.setColour(token::bg000);
+        g.fillRoundedRectangle(area, 2.0f);
+        const auto length = vertical ? area.getHeight() : area.getWidth();
+        const auto lit = length * juce::jlimit(0.0f, 1.0f, level);
+
+        // Three lit pixels and one dark, from the bottom (or the left) up.
+        for (float at = 0.0f; at < lit; at += 4.0f)
+        {
+            const auto where = at / length;
+            g.setColour(where < 0.64f ? token::ledGreen : where < 0.88f ? token::ledAmber : token::ledRed);
+            const auto size = juce::jmin(3.0f, lit - at);
+
+            if (vertical)
+                g.fillRect(area.getX(), area.getBottom() - at - size, area.getWidth(), size);
+            else
+                g.fillRect(area.getX() + at, area.getY(), size, area.getHeight());
+        }
+
+        // The sunken top edge, without the clipping a rounded well needs.
+        g.setGradientFill(juce::ColourGradient(juce::Colours::black.withAlpha(0.6f), area.getX(), area.getY(),
+                                               juce::Colours::transparentBlack, vertical ? area.getX() : area.getX(),
+                                               area.getY() + 4.0f, false));
+        g.fillRect(area.withHeight(juce::jmin(4.0f, area.getHeight())));
+    }
+
+    juce::Path chevron(juce::Rectangle<float> box, int direction)
+    {
+        // The design's 16 x 16 icons, at the box's size.
+        juce::Path path;
+
+        if (direction < 0)      { path.startNewSubPath(10.0f, 3.5f); path.lineTo(5.5f, 8.0f); path.lineTo(10.0f, 12.5f); }
+        else if (direction > 0) { path.startNewSubPath(6.0f, 3.5f); path.lineTo(10.5f, 8.0f); path.lineTo(6.0f, 12.5f); }
+        else                    { path.startNewSubPath(4.5f, 6.5f); path.lineTo(8.0f, 10.0f); path.lineTo(11.5f, 6.5f); }
+
+        path.applyTransform(juce::AffineTransform::scale(box.getWidth() / 16.0f, box.getHeight() / 16.0f).translated(box.getX(), box.getY()));
+        return path;
+    }
+
+    juce::Path saveIcon(juce::Rectangle<float> box)
+    {
+        juce::Path path;
+        path.startNewSubPath(3.0f, 2.5f); path.lineTo(11.0f, 2.5f); path.lineTo(13.0f, 4.5f); path.lineTo(13.0f, 13.5f);
+        path.lineTo(3.0f, 13.5f); path.closeSubPath();
+        path.startNewSubPath(5.5f, 2.5f); path.lineTo(5.5f, 5.5f); path.lineTo(9.5f, 5.5f); path.lineTo(9.5f, 2.5f);
+        path.startNewSubPath(5.0f, 13.5f); path.lineTo(5.0f, 9.5f); path.lineTo(11.0f, 9.5f); path.lineTo(11.0f, 13.5f);
+        path.applyTransform(juce::AffineTransform::scale(box.getWidth() / 16.0f, box.getHeight() / 16.0f).translated(box.getX(), box.getY()));
+        return path;
+    }
+
+    juce::Path slidersIcon(juce::Rectangle<float> box)
+    {
+        juce::Path path;
+        path.startNewSubPath(2.5f, 4.5f); path.lineTo(13.5f, 4.5f);
+        path.startNewSubPath(2.5f, 8.0f); path.lineTo(13.5f, 8.0f);
+        path.startNewSubPath(2.5f, 11.5f); path.lineTo(13.5f, 11.5f);
+        path.addEllipse(3.6f, 3.1f, 2.8f, 2.8f);
+        path.addEllipse(9.1f, 6.6f, 2.8f, 2.8f);
+        path.addEllipse(5.6f, 10.1f, 2.8f, 2.8f);
+        path.applyTransform(juce::AffineTransform::scale(box.getWidth() / 16.0f, box.getHeight() / 16.0f).translated(box.getX(), box.getY()));
+        return path;
+    }
+
+    void strokeIcon(juce::Graphics& g, const juce::Path& icon)
+    {
+        g.strokePath(icon, juce::PathStrokeType(1.75f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+
+    /** Short enough for a pad: eight letters at most. */
+    juce::String padName(int voice)
+    {
+        switch (voice)
+        {
+            case dr::kick:       return "Kick";
+            case dr::rim:        return "Rim";
+            case dr::snare:      return "Snare";
+            case dr::clap:       return "Clap";
+            case dr::closedHat:  return "Hi-Hat C";
+            case dr::openHat:    return "Hi-Hat O";
+            case dr::tomLow:     return "Floor";
+            case dr::tomMid:     return "Tom 2";
+            case dr::tomHigh:    return "Tom 1";
+            case dr::crash:      return "Crash 1";
+            case dr::ride:       return "Ride";
+            case dr::percussion: return "Perc";
+            case dr::crash2:     return "Crash 2";
+            default:             return {};
+        }
+    }
+
+    juce::String noteName(int note)
+    {
+        return juce::MidiMessage::getMidiNoteName(note, true, true, 3);
+    }
+}
+
+//==============================================================================
+/** A level meter on its own, painted over a flat background so the meters can
+    move thirty times a second without the strip or header under them being
+    drawn again each time.
+*/
+class DrumsMeter final : public juce::Component
+{
+public:
+    explicit DrumsMeter(bool isVertical) : vertical(isVertical) { setOpaque(true); }
+
+    void setBackground(juce::Colour colour)
+    {
+        if (colour != background)
+        {
+            background = colour;
+            repaint();
+        }
+    }
+
+    /** Falls by 1.3 of the scale a second at most, as the design's do. */
+    void push(float peak)
+    {
+        const auto next = juce::jmax(0.0f, juce::jmax(meterLevel(peak), level - 1.3f / 30.0f));
+
+        if (! juce::approximatelyEqual(next, level))
+        {
+            level = next;
+            repaint();
+        }
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        g.fillAll(background);
+        drawMeter(g, getLocalBounds().toFloat(), level, vertical);
+    }
+
+private:
+    bool vertical;
+    juce::Colour background = token::bg100;
+    float level = 0.0f;
+};
+
+//==============================================================================
+/** The design's three typefaces, loaded from the app itself once per panel. */
+struct DrumsEditor::Style
+{
+    static juce::Typeface::Ptr load(const char* data, int size)
+    {
+        return juce::Typeface::createSystemTypefaceFor(data, static_cast<size_t>(size));
+    }
+
+    juce::Typeface::Ptr condensedMedium = load(DrumsBinaryData::BarlowCondensedMedium_ttf, DrumsBinaryData::BarlowCondensedMedium_ttfSize);
+    juce::Typeface::Ptr condensedSemiBold = load(DrumsBinaryData::BarlowCondensedSemiBold_ttf, DrumsBinaryData::BarlowCondensedSemiBold_ttfSize);
+    juce::Typeface::Ptr condensedBold = load(DrumsBinaryData::BarlowCondensedBold_ttf, DrumsBinaryData::BarlowCondensedBold_ttfSize);
+    juce::Typeface::Ptr regular = load(DrumsBinaryData::BarlowRegular_ttf, DrumsBinaryData::BarlowRegular_ttfSize);
+    juce::Typeface::Ptr medium = load(DrumsBinaryData::BarlowMedium_ttf, DrumsBinaryData::BarlowMedium_ttfSize);
+    juce::Typeface::Ptr semiBold = load(DrumsBinaryData::BarlowSemiBold_ttf, DrumsBinaryData::BarlowSemiBold_ttfSize);
+    juce::Typeface::Ptr mono = load(DrumsBinaryData::JetBrainsMonoMedium_ttf, DrumsBinaryData::JetBrainsMonoMedium_ttfSize);
+
+    juce::Image kit = juce::ImageCache::getFromMemory(DrumsBinaryData::drumkit_png, DrumsBinaryData::drumkit_pngSize);
+
+    /** `px` as CSS means it, the em; `tracking` in ems too. */
+    static juce::Font font(const juce::Typeface::Ptr& face, float px, float tracking = 0.0f)
+    {
+        // JUCE spaces letters by a share of the line height, about 1.2 ems here.
+        return juce::Font(juce::FontOptions(face).withPointHeight(px).withKerningFactor(tracking / 1.2f));
+    }
+
+    juce::Font wordmark() const     { return font(condensedBold, 26.0f, 0.14f); }
+    juce::Font brandSub() const     { return font(condensedMedium, 10.0f, 0.3f); }
+    juce::Font panelTitle() const   { return font(condensedSemiBold, 16.0f, 0.08f); }
+    juce::Font tab() const          { return font(condensedSemiBold, 14.0f, 0.12f); }
+    juce::Font channel() const      { return font(condensedSemiBold, 12.0f, 0.08f); }
+    juce::Font button(float px = 12.0f) const { return font(condensedSemiBold, px, 0.08f); }
+    juce::Font label() const        { return font(semiBold, 11.0f, 0.06f); }
+    juce::Font body() const         { return font(regular, 13.0f); }
+    juce::Font preset() const       { return font(medium, 14.0f); }
+    juce::Font readout() const      { return font(mono, 11.0f); }
+
+    /** The picture at `width` by `height` pixels, shrunk in halves first so a
+        small panel still shows it smooth.
+    */
+    juce::Image kitAt(int width, int height)
+    {
+        if (width <= 0 || height <= 0)
+            return {};
+
+        if (scaledKit.getWidth() == width && scaledKit.getHeight() == height)
+            return scaledKit;
+
+        auto image = kit;
+
+        while (image.getWidth() >= width * 2 && image.getHeight() >= height * 2)
+            image = image.rescaled(image.getWidth() / 2, image.getHeight() / 2, juce::Graphics::highResamplingQuality);
+
+        scaledKit = image.rescaled(width, height, juce::Graphics::highResamplingQuality);
+        return scaledKit;
+    }
+
+private:
+    juce::Image scaledKit;
+};
+
+//==============================================================================
+// What the panel is made of.
+
+const std::array<DrumsEditor::Piece, DrumsEditor::numPieces>& DrumsEditor::getPieces()
+{
+    // Positions are the design's hotspots on its kit picture, in percent.
+    static const std::array<Piece, numPieces> pieces { {
+        { "Kick",    "Kick \xc2\xb7 22\xc3\x97" "18 Teak",      { dr::kick },                    {},                        37.0f, 48.2f, 26.0f, 42.0f, true },
+        { "Snare",   "Snare \xc2\xb7 14\xc3\x97" "6.5 Steel",   { dr::snare, dr::rim },          { "Center", "Sidestick" }, 20.2f, 52.5f, 17.0f, 18.5f, false },
+        { "Hi-Hat",  "Hi-Hat \xc2\xb7 14\"",                    { dr::closedHat, dr::openHat },  { "Closed", "Open" },      5.5f,  42.5f, 17.0f, 10.0f, true },
+        { "Tom 1",   "Tom 1 \xc2\xb7 12\xc3\x97" "8",           { dr::tomHigh },                 {},                        35.8f, 29.0f, 13.2f, 19.5f, false },
+        { "Tom 2",   "Tom 2 \xc2\xb7 13\xc3\x97" "9",           { dr::tomMid },                  {},                        50.8f, 27.5f, 14.4f, 21.0f, false },
+        { "Floor",   "Floor Tom \xc2\xb7 16\xc3\x97" "16",      { dr::tomLow },                  {},                        64.6f, 49.0f, 19.2f, 37.5f, false },
+        { "Crash 1", "Crash 1 \xc2\xb7 16\"",                   { dr::crash },                   {},                        17.0f, 18.0f, 20.0f, 13.0f, true },
+        { "Crash 2", "Crash 2 \xc2\xb7 18\"",                   { dr::crash2 },                  {},                        53.5f, 14.0f, 22.0f, 10.5f, true },
+        { "Ride",    "Ride \xc2\xb7 20\"",                      { dr::ride },                    {},                        68.5f, 26.0f, 26.0f, 12.5f, true },
+        { "Clap",    "Clap",                                      { dr::clap },                    {},                        0.0f,  0.0f,  0.0f,  0.0f,  false },
+        { "Perc",    "Perc \xc2\xb7 Cowbell",                     { dr::percussion },              {},                        0.0f,  0.0f,  0.0f,  0.0f,  false },
+    } };
+
+    return pieces;
+}
+
+int DrumsEditor::pieceForVoice(int voice)
+{
+    for (int piece = 0; piece < numPieces; ++piece)
+        for (auto v : getPieces()[static_cast<size_t>(piece)].voices)
+            if (v == voice)
+                return piece;
+
+    return -1;
+}
+
+juce::Rectangle<float> DrumsEditor::kitImageArea(juce::Rectangle<float> stage)
+{
+    const auto height = juce::jmin(stage.getHeight(), stage.getWidth() * 620.0f / 1000.0f);
+    return stage.withSizeKeepingCentre(height * 1000.0f / 620.0f, height);
+}
+
+juce::Rectangle<float> DrumsEditor::pieceBounds(juce::Rectangle<float> image, int piece)
+{
+    if (! juce::isPositiveAndBelow(piece, static_cast<int>(numPieces)))
+        return {};
+
+    const auto& p = getPieces()[static_cast<size_t>(piece)];
+    return { image.getX() + image.getWidth() * p.left / 100.0f, image.getY() + image.getHeight() * p.top / 100.0f,
+             image.getWidth() * p.width / 100.0f, image.getHeight() * p.height / 100.0f };
+}
+
+namespace
+{
+    juce::Path pieceShape(juce::Rectangle<float> bounds, bool round)
+    {
+        juce::Path shape;
+
+        if (round)
+            shape.addEllipse(bounds);
+        else
+            shape.addRoundedRectangle(bounds, juce::jmin(bounds.getWidth(), bounds.getHeight()) * 0.22f);
+
+        return shape;
+    }
+}
+
+int DrumsEditor::pieceAt(juce::Rectangle<float> image, juce::Point<float> point)
+{
+    // Front to back, as they are drawn: the kick in front of the toms.
+    static constexpr std::array<int, 9> order { hatPiece, snarePiece, kickPiece, floorPiece, tom1Piece, tom2Piece,
+                                                crash1Piece, crash2Piece, ridePiece };
+
+    for (auto piece : order)
+        if (pieceShape(pieceBounds(image, piece), getPieces()[static_cast<size_t>(piece)].round).contains(point))
+            return piece;
+
+    return -1;
+}
+
+const std::array<int, DrumsEditor::padColumns * DrumsEditor::padRows>& DrumsEditor::getPadOrder()
+{
+    // Cymbals along the top, toms below, the kick and snare at the bottom
+    // where a thumb finds them.
+    static const std::array<int, padColumns * padRows> order {
+        dr::crash, dr::crash2, dr::ride, dr::openHat, dr::percussion,
+        dr::tomHigh, dr::tomMid, dr::tomLow, dr::closedHat, dr::clap,
+        dr::kick, dr::snare, dr::rim, -1, -1,
+    };
+
+    return order;
+}
+
+juce::Rectangle<float> DrumsEditor::padBounds(juce::Rectangle<float> area, int cell)
+{
+    const auto inner = area.reduced(16.0f);
+    constexpr float spacing = 12.0f;
+    const auto width = (inner.getWidth() - spacing * (padColumns - 1)) / padColumns;
+    const auto height = (inner.getHeight() - spacing * (padRows - 1)) / padRows;
+    const auto column = cell % padColumns, row = cell / padColumns;
+    return { inner.getX() + static_cast<float>(column) * (width + spacing), inner.getY() + static_cast<float>(row) * (height + spacing),
+             width, height };
+}
+
+int DrumsEditor::padVoiceAt(juce::Rectangle<float> area, juce::Point<float> point)
+{
+    for (int cell = 0; cell < padColumns * padRows; ++cell)
+        if (padBounds(area, cell).contains(point))
+            return getPadOrder()[static_cast<size_t>(cell)];
+
+    return -1;
+}
+
+const std::array<float, 6>& DrumsEditor::getScaleChoices()
+{
+    static constexpr std::array<float, 6> choices { 0.75f, 0.8f, 0.9f, 1.0f, 1.25f, 1.5f };
+    return choices;
+}
+
+float DrumsEditor::fitScale(int screenHeight)
+{
+    // The plugin window's title bar and its strip of controls above the panel.
+    constexpr int windowChrome = 100;
+    auto best = getScaleChoices().front();
+
+    for (auto choice : getScaleChoices())
+        if (choice <= 1.0f && static_cast<float>(designHeight) * choice + windowChrome <= static_cast<float>(screenHeight))
+            best = choice;
+
+    return best;
+}
+
+//==============================================================================
+/** A knob as the design draws it: a bronze arc on a dark track around a cap,
+    its label and its value underneath. Drag up and down, Shift for fine,
+    double-click for its default, or the wheel.
+*/
+class DrumsEditor::Knob final : public juce::Component
+{
+public:
+    using Format = std::function<juce::String(float)>;
+
+    Knob(Style& styleToUse, int dialSize, juce::String labelText, bool showsValue, bool isBipolar)
+        : style(styleToUse), dial(dialSize), label(std::move(labelText)), showValue(showsValue), bipolar(isBipolar)
+    {
+    }
+
+    void setParameter(juce::RangedAudioParameter* parameterToUse, Format formatToUse)
+    {
+        parameter = parameterToUse;
+        format = std::move(formatToUse);
+        shown = -1.0f;
+        refresh();
+    }
+
+    static int heightFor(int dialSize, bool hasLabel, bool hasValue)
+    {
+        return dialSize + (hasLabel ? 18 : 0) + (hasValue ? 18 : 0);
+    }
+
+    void refresh()
+    {
+        if (parameter != nullptr && ! juce::approximatelyEqual(normalised(), shown))
+        {
+            shown = normalised();
+            repaint();
+        }
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto box = dialBounds();
+        const auto centre = box.getCentre();
+        const auto value = parameter != nullptr ? normalised() : 0.0f;
+        const auto radius = box.getWidth() * 0.44f;
+        const auto thickness = box.getWidth() * 0.07f;
+        constexpr auto start = -juce::MathConstants<float>::pi * 0.75f;
+        constexpr auto sweep = juce::MathConstants<float>::pi * 1.5f;
+
+        juce::Path track;
+        track.addCentredArc(centre.x, centre.y, radius, radius, 0.0f, start, start + sweep, true);
+        const juce::PathStrokeType stroke(thickness, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+        g.setColour(token::bg300);
+        g.strokePath(track, stroke);
+
+        const auto from = bipolar ? 0.0f : start;
+        const auto to = start + sweep * value;
+
+        if (std::abs(to - from) > 0.01f)
+        {
+            juce::Path fill;
+            fill.addCentredArc(centre.x, centre.y, radius, radius, 0.0f, juce::jmin(from, to), juce::jmax(from, to), true);
+            g.setColour(token::bronze);
+            g.strokePath(fill, stroke);
+        }
+
+        const auto cap = box.reduced(box.getWidth() * (dial <= token::knobSm ? 0.15f : 0.17f));
+        raisedShadow(g, cap, cap.getWidth() * 0.5f);
+        g.setGradientFill(juce::ColourGradient(token::bg300, cap.getX() + cap.getWidth() * 0.35f, cap.getY() + cap.getHeight() * 0.28f,
+                                               token::bg000, cap.getRight(), cap.getBottom(), true));
+        g.fillEllipse(cap);
+        g.setColour(isMouseOverOrDragging() ? token::lineStrong : token::line);
+        g.drawEllipse(cap, 1.0f);
+
+        const auto pointer = juce::Rectangle<float>(2.0f, cap.getHeight() * 0.34f)
+                                 .withCentre({ centre.x, cap.getY() + cap.getHeight() * (0.09f + 0.17f) });
+        g.setColour(token::ink);
+        juce::Path needle;
+        needle.addRoundedRectangle(pointer, 1.0f);
+        g.fillPath(needle, juce::AffineTransform::rotation(start + sweep * value, centre.x, centre.y));
+
+        auto text = getLocalBounds().withTop(static_cast<int>(box.getBottom()) + 4);
+
+        if (label.isNotEmpty())
+        {
+            g.setColour(token::inkMuted);
+            g.setFont(style.label());
+            g.drawText(label.toUpperCase(), text.removeFromTop(14), juce::Justification::centred, false);
+            text.removeFromTop(4);
+        }
+
+        if (showValue && parameter != nullptr && format)
+        {
+            g.setColour(token::ink);
+            g.setFont(style.readout());
+            g.drawText(format(parameter->convertFrom0to1(value)), text.removeFromTop(14), juce::Justification::centred, false);
+        }
+    }
+
+    void mouseEnter(const juce::MouseEvent&) override { repaint(); }
+    void mouseExit(const juce::MouseEvent&) override { repaint(); }
+
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        if (parameter == nullptr)
+            return;
+
+        dragFrom = normalised();
+        dragY = e.position.y;
+        parameter->beginChangeGesture();
+        dragging = true;
+    }
+
+    void mouseDrag(const juce::MouseEvent& e) override
+    {
+        if (! dragging)
+            return;
+
+        const auto perPixel = e.mods.isShiftDown() ? 0.001f : 0.006f;
+        parameter->setValueNotifyingHost(juce::jlimit(0.0f, 1.0f, dragFrom + (dragY - e.position.y) * perPixel));
+        refresh();
+    }
+
+    void mouseUp(const juce::MouseEvent&) override
+    {
+        if (dragging)
+            parameter->endChangeGesture();
+
+        dragging = false;
+    }
+
+    void mouseDoubleClick(const juce::MouseEvent&) override
+    {
+        if (parameter == nullptr)
+            return;
+
+        set(static_cast<juce::AudioProcessorParameter&>(*parameter).getDefaultValue());
+    }
+
+    void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails& wheel) override
+    {
+        if (parameter != nullptr && ! juce::approximatelyEqual(wheel.deltaY, 0.0f))
+            set(juce::jlimit(0.0f, 1.0f, normalised() + (wheel.deltaY > 0.0f ? 0.02f : -0.02f)));
+    }
+
+private:
+    float normalised() const { return static_cast<juce::AudioProcessorParameter&>(*parameter).getValue(); }
+
+    void set(float value)
+    {
+        parameter->beginChangeGesture();
+        parameter->setValueNotifyingHost(value);
+        parameter->endChangeGesture();
+        refresh();
+    }
+
+    juce::Rectangle<float> dialBounds() const
+    {
+        return juce::Rectangle<float>(static_cast<float>(dial), static_cast<float>(dial))
+            .withCentre({ getWidth() * 0.5f, dial * 0.5f });
+    }
+
+    Style& style;
+    int dial;
+    juce::String label;
+    bool showValue, bipolar;
+    juce::RangedAudioParameter* parameter = nullptr;
+    Format format;
+    float shown = -1.0f, dragFrom = 0.0f, dragY = 0.0f;
+    bool dragging = false;
+};
+
+//==============================================================================
+/** A mixer fader: the design's law, with 0 dB a little over half way and the
+    last fifth of the travel for everything below -12.
+*/
+class DrumsEditor::Fader final : public juce::Component
+{
+public:
+    explicit Fader(juce::RangedAudioParameter& parameterToUse) : parameter(parameterToUse) {}
+
+    static float toNormal(float db) { return db >= -12.0f ? 0.55f + (db + 12.0f) / 18.0f * 0.45f : juce::jmax(0.0f, 0.55f * (db + 60.0f) / 48.0f); }
+    static float toDb(float n) { return n >= 0.55f ? -12.0f + (n - 0.55f) / 0.45f * 18.0f : -60.0f + n / 0.55f * 48.0f; }
+
+    void refresh()
+    {
+        if (! juce::approximatelyEqual(db(), shown))
+        {
+            shown = db();
+            repaint();
+        }
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat();
+        const auto span = area.getHeight() - 2.0f * pad;
+        const auto yFor = [&] (float d) { return pad + (1.0f - toNormal(d)) * span; };
+        const auto track = juce::Rectangle<float>(4.0f, area.getHeight()).withCentre(area.getCentre());
+
+        g.setColour(token::bg000);
+        g.fillRoundedRectangle(track, 2.0f);
+        wellShadow(g, track, 2.0f);
+        g.setColour(token::bronzeDeep);
+        g.fillRoundedRectangle(track.withTop(yFor(db())), 2.0f);
+        g.setColour(token::inkFaint);
+        g.fillRect(0.0f, yFor(0.0f), area.getWidth(), 1.0f);
+
+        const auto thumb = juce::Rectangle<float>(area.getWidth(), 12.0f).withCentre({ area.getCentreX(), yFor(db()) });
+        raisedShadow(g, thumb, 2.0f);
+        g.setGradientFill(juce::ColourGradient::vertical(token::bg300, thumb.getY(), token::bg300, thumb.getBottom()));
+        g.fillRoundedRectangle(thumb, 2.0f);
+        g.setColour(token::bg000);
+        g.fillRect(thumb.withSizeKeepingCentre(thumb.getWidth() - 2.0f, 1.5f));
+        g.setColour(token::lineStrong);
+        g.drawRoundedRectangle(thumb.reduced(0.5f), 2.0f, 1.0f);
+        g.setColour(token::ink);
+        g.fillRoundedRectangle(thumb.withSizeKeepingCentre(thumb.getWidth() - 6.0f, 2.0f), 1.0f);
+    }
+
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        parameter.beginChangeGesture();
+        setFrom(e.position.y);
+    }
+
+    void mouseDrag(const juce::MouseEvent& e) override { setFrom(e.position.y); }
+    void mouseUp(const juce::MouseEvent&) override { parameter.endChangeGesture(); }
+    void mouseDoubleClick(const juce::MouseEvent&) override { set(0.0f); }
+
+    void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails& wheel) override
+    {
+        if (! juce::approximatelyEqual(wheel.deltaY, 0.0f))
+            set(db() + (wheel.deltaY > 0.0f ? 0.5f : -0.5f));
+    }
+
+private:
+    float db() const { return parameter.convertFrom0to1(static_cast<juce::AudioProcessorParameter&>(parameter).getValue()); }
+
+    void setFrom(float y)
+    {
+        const auto span = static_cast<float>(getHeight()) - 2.0f * pad;
+        const auto n = juce::jlimit(0.0f, 1.0f, 1.0f - (y - pad) / span);
+        apply(toDb(n));
+    }
+
+    void set(float value)
+    {
+        parameter.beginChangeGesture();
+        apply(value);
+        parameter.endChangeGesture();
+    }
+
+    void apply(float value)
+    {
+        const auto range = parameter.getNormalisableRange();
+        parameter.setValueNotifyingHost(parameter.convertTo0to1(juce::jlimit(range.start, range.end, value)));
+        refresh();
+    }
+
+    static constexpr float pad = 6.0f;
+    juce::RangedAudioParameter& parameter;
+    float shown = 1000.0f;
+};
+
+//==============================================================================
+/** The design's small square-cornered button: an icon, a letter, or a word. */
+class DrumsEditor::IconButton final : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    enum class Kind { previous, next, save, settings, text };
+
+    IconButton(Style& styleToUse, Kind kindToUse, juce::String textToUse = {})
+        : style(styleToUse), kind(kindToUse), text(std::move(textToUse))
+    {
+    }
+
+    std::function<void()> onClick;
+    std::function<bool()> isOn;
+    juce::Colour onColour = token::bronze;
+    float fontSize = 12.0f;
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced(0.5f);
+        const auto on = isOn != nullptr && isOn();
+
+        if (on)
+        {
+            g.setColour(onColour);
+            g.fillRoundedRectangle(area, token::radiusSm);
+        }
+        else
+        {
+            raisedShadow(g, area, token::radiusSm);
+            g.setColour(isMouseOver() ? token::bg300 : token::bg200);
+            g.fillRoundedRectangle(area, token::radiusSm);
+            raisedHighlight(g, area, token::radiusSm);
+            g.setColour(token::lineStrong);
+            g.drawRoundedRectangle(area, token::radiusSm, 1.0f);
+        }
+
+        const auto ink = on ? token::onAccent : isMouseOver() ? token::ink : token::inkMuted;
+        g.setColour(ink);
+        const auto icon = area.withSizeKeepingCentre(14.0f, 14.0f);
+
+        switch (kind)
+        {
+            case Kind::previous: strokeIcon(g, chevron(icon, -1)); break;
+            case Kind::next:     strokeIcon(g, chevron(icon, 1)); break;
+            case Kind::save:     strokeIcon(g, saveIcon(icon)); break;
+            case Kind::settings: strokeIcon(g, slidersIcon(icon)); break;
+            case Kind::text:
+                g.setFont(style.button(fontSize));
+                g.drawText(text.toUpperCase(), getLocalBounds(), juce::Justification::centred, false);
+                break;
+        }
+    }
+
+    void mouseEnter(const juce::MouseEvent&) override { repaint(); }
+    void mouseExit(const juce::MouseEvent&) override { repaint(); }
+
+    void mouseUp(const juce::MouseEvent& e) override
+    {
+        if (e.mouseWasClicked() && getLocalBounds().contains(e.getPosition()) && onClick)
+            onClick();
+
+        repaint();
+    }
+
+    void refresh()
+    {
+        const auto on = isOn != nullptr && isOn();
+
+        if (on != shownOn)
+        {
+            shownOn = on;
+            repaint();
+        }
+    }
+
+    void setText(const juce::String& newText)
+    {
+        if (newText != text)
+        {
+            text = newText;
+            repaint();
+        }
+    }
+
+private:
+    Style& style;
+    Kind kind;
+    juce::String text;
+    bool shownOn = false;
+};
+
+//==============================================================================
+/** The kit in use, in the design's preset box: arrows either side, the name to
+    pick another or to save and delete the user's own, and a dot once a knob
+    has moved.
+*/
+class DrumsEditor::KitBar final : public juce::Component
+{
+public:
+    KitBar(Style& styleToUse, DrumsProcessor& drumsToUse) : style(styleToUse), drums(drumsToUse)
+    {
+        previous.setTooltip(TRANS("Previous kit"));
+        next.setTooltip(TRANS("Next kit"));
+        save.setTooltip(TRANS("Save kit as..."));
+        previous.onClick = [this] { drums.stepKit(-1); refresh(); };
+        next.onClick = [this] { drums.stepKit(1); refresh(); };
+        save.onClick = [this] { askForName(); };
+
+        for (auto* button : { &previous, &next, &save })
+            addAndMakeVisible(*button);
+    }
+
+    void refresh()
+    {
+        const auto name = drums.getKitName();
+        const auto modified = drums.isKitModified();
+
+        if (name != shownName || modified != shownModified)
+        {
+            shownName = name;
+            shownModified = modified;
+            repaint();
+        }
+    }
+
+    void resized() override
+    {
+        auto area = getLocalBounds();
+        const auto button = [] (juce::Rectangle<int> r) { return r.withSizeKeepingCentre(token::controlHeight, token::controlHeight); };
+        save.setBounds(button(area.removeFromRight(token::controlHeight)));
+        area.removeFromRight(4);
+        next.setBounds(button(area.removeFromRight(token::controlHeight)));
+        area.removeFromRight(4);
+        previous.setBounds(button(area.removeFromLeft(token::controlHeight)));
+        area.removeFromLeft(4);
+        box = area.withSizeKeepingCentre(area.getWidth(), 30);
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = box.toFloat().reduced(0.5f);
+        g.setColour(token::bg000);
+        g.fillRoundedRectangle(area, token::radiusMd);
+        wellShadow(g, area, token::radiusMd);
+        g.setColour(boxHover ? token::bronze : token::lineStrong);
+        g.drawRoundedRectangle(area, token::radiusMd, 1.0f);
+
+        auto inner = box.reduced(12, 0);
+        const auto current = drums.getCurrentKit();
+        const auto isFactory = current >= 0 && drums.getKits()[static_cast<size_t>(current)].isFactory();
+        const auto category = current < 0 ? TRANS("Custom") : isFactory ? TRANS("Factory") : TRANS("User");
+
+        g.setColour(token::bronze);
+        g.setFont(style.button(11.0f));
+        const auto categoryWidth = juce::roundToInt(juce::GlyphArrangement::getStringWidth(style.button(11.0f), category.toUpperCase())) + 4;
+        g.drawText(category.toUpperCase(), inner.removeFromLeft(categoryWidth), juce::Justification::centredLeft, false);
+        inner.removeFromLeft(8);
+
+        auto caret = inner.removeFromRight(14);
+        g.setColour(token::inkMuted);
+        strokeIcon(g, chevron(caret.toFloat().withSizeKeepingCentre(14.0f, 14.0f), 0));
+
+        if (shownModified)
+        {
+            inner.removeFromRight(6);
+            g.setColour(token::bronze);
+            g.fillEllipse(inner.removeFromRight(7).toFloat().withSizeKeepingCentre(7.0f, 7.0f));
+        }
+
+        inner.removeFromRight(6);
+        g.setColour(token::ink);
+        g.setFont(style.preset());
+        g.drawText(shownName.isNotEmpty() ? shownName : TRANS("(no kit)"), inner, juce::Justification::centredLeft, true);
+    }
+
+    void mouseMove(const juce::MouseEvent& e) override
+    {
+        const auto over = box.contains(e.getPosition());
+
+        if (over != boxHover)
+        {
+            boxHover = over;
+            repaint();
+        }
+    }
+
+    void mouseExit(const juce::MouseEvent&) override
+    {
+        boxHover = false;
+        repaint();
+    }
+
+    void mouseUp(const juce::MouseEvent& e) override
+    {
+        if (e.mouseWasClicked() && box.contains(e.getPosition()))
+            showMenu();
+    }
+
+private:
+    void showMenu()
+    {
+        juce::PopupMenu menu;
+        const auto& kits = drums.getKits();
+        bool userHeading = false;
+        menu.addSectionHeader(TRANS("Factory kits"));
+
+        for (size_t i = 0; i < kits.size(); ++i)
+        {
+            if (! kits[i].isFactory() && ! userHeading)
+            {
+                menu.addSectionHeader(TRANS("Your kits"));
+                userHeading = true;
+            }
+
+            menu.addItem(static_cast<int>(i) + 1, kits[i].name, true, static_cast<int>(i) == drums.getCurrentKit());
+        }
+
+        menu.addSeparator();
+        menu.addItem(saveId, TRANS("Save kit as..."));
+        const auto current = drums.getCurrentKit();
+        const auto deletable = current >= 0 && ! kits[static_cast<size_t>(current)].isFactory();
+        menu.addItem(deleteId, TRANS("Delete this kit"), deletable);
+
+        juce::Component::SafePointer<KitBar> safe(this);
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(localAreaToGlobal(box)),
+                           [safe] (int chosen)
+        {
+            if (safe == nullptr || chosen == 0)
+                return;
+
+            if (chosen == saveId)
+                safe->askForName();
+            else if (chosen == deleteId)
+                safe->drums.deleteKit(safe->drums.getCurrentKit());
+            else
+                safe->drums.loadKit(chosen - 1);
+
+            safe->refresh();
+        });
+    }
+
+    void askForName()
+    {
+        auto* window = new juce::AlertWindow(TRANS("Save kit"), TRANS("A name for this kit:"), juce::MessageBoxIconType::NoIcon, this);
+        const auto current = drums.getCurrentKit();
+        const auto suggestion = current >= 0 && ! drums.getKits()[static_cast<size_t>(current)].isFactory() ? drums.getKitName()
+                                                                                                          : juce::String();
+        window->addTextEditor("name", suggestion);
+        window->addButton(TRANS("Save"), 1, juce::KeyPress(juce::KeyPress::returnKey));
+        window->addButton(TRANS("Cancel"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+
+        juce::Component::SafePointer<KitBar> safe(this);
+        window->enterModalState(true, juce::ModalCallbackFunction::create([safe, window] (int result)
+        {
+            if (safe == nullptr || result != 1)
+                return;
+
+            if (! safe->drums.saveKit(window->getTextEditorContents("name")))
+                juce::AlertWindow::showAsync(juce::MessageBoxOptions::makeOptionsOk(juce::MessageBoxIconType::WarningIcon, TRANS("Save kit"),
+                    TRANS("The kit could not be saved. Use a name that none of your other kits has.")), nullptr);
+
+            safe->refresh();
+        }), true);
+    }
+
+    static constexpr int saveId = 10000;
+    static constexpr int deleteId = 10001;
+
+    Style& style;
+    DrumsProcessor& drums;
+    IconButton previous { style, IconButton::Kind::previous }, next { style, IconButton::Kind::next }, save { style, IconButton::Kind::save };
+    juce::Rectangle<int> box;
+    juce::String shownName;
+    bool shownModified = false, boxHover = false;
+};
+
+//==============================================================================
+class DrumsEditor::TabButton final : public juce::Component
+{
+public:
+    TabButton(Style& styleToUse, juce::String textToUse) : style(styleToUse), text(std::move(textToUse)) {}
+
+    std::function<void()> onClick;
+    bool selected = false;
+
+    int getIdealWidth() const
+    {
+        return juce::roundToInt(juce::GlyphArrangement::getStringWidth(style.tab(), text.toUpperCase())) + 4;
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        g.setColour(selected || isMouseOver() ? token::ink : token::inkMuted);
+        g.setFont(style.tab());
+        g.drawText(text.toUpperCase(), getLocalBounds(), juce::Justification::centred, false);
+
+        if (selected)
+        {
+            g.setColour(token::bronze);
+            g.fillRect(getLocalBounds().removeFromBottom(2));
+        }
+    }
+
+    void mouseEnter(const juce::MouseEvent&) override { repaint(); }
+    void mouseExit(const juce::MouseEvent&) override { repaint(); }
+
+    void mouseUp(const juce::MouseEvent& e) override
+    {
+        if (e.mouseWasClicked() && onClick)
+            onClick();
+    }
+
+private:
+    Style& style;
+    juce::String text;
+};
+
+//==============================================================================
+/** The 1100 x 740 the design lays out; the editor scales it as a whole. Keeps
+    what every part shares: which drums are lit, and how bright the meters are.
+*/
+class DrumsEditor::Content final : public juce::Component
+{
+public:
+    Content(DrumsEditor& ownerToUse, DrumsProcessor& drumsToUse, Style& styleToUse)
+        : owner(ownerToUse), drums(drumsToUse), style(styleToUse)
+    {
+        for (int voice = 0; voice < dr::numVoices; ++voice)
+            seenHits[static_cast<size_t>(voice)] = drums.getHitCount(voice);
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        g.fillAll(token::bg000);
+
+        // Header.
+        auto header = juce::Rectangle<int>(0, 0, designWidth, headerHeight).toFloat();
+        g.setColour(token::bg200);
+        g.fillRect(header);
+        g.setColour(token::line);
+        g.fillRect(header.removeFromBottom(1.0f));
+
+        const auto mark = juce::Rectangle<float>(16.0f, 13.0f, 30.0f, 30.0f);
+        const auto centre = mark.getCentre();
+        g.setColour(token::bg000);
+        g.fillEllipse(mark.withSizeKeepingCentre(26.0f, 26.0f));
+        g.setColour(token::bronze);
+        g.drawEllipse(mark.withSizeKeepingCentre(26.0f, 26.0f), 2.0f);
+        g.setColour(token::bronze.withAlpha(0.6f));
+        g.drawEllipse(juce::Rectangle<float>(18.0f, 18.0f).withCentre(centre), 1.0f);
+        g.setColour(token::bronze);
+        g.drawEllipse(juce::Rectangle<float>(6.4f, 6.4f).withCentre(centre), 2.0f);
+
+        g.setFont(style.wordmark());
+        g.drawText("DJR", 54, 8, 120, 28, juce::Justification::centredLeft, false);
+        g.setColour(token::inkMuted);
+        g.setFont(style.brandSub());
+        g.drawText("DRUM", 55, 35, 120, 12, juce::Justification::centredLeft, false);
+
+        // Tabs.
+        const auto tabs = juce::Rectangle<int>(0, headerHeight, designWidth, tabsHeight).toFloat();
+        g.setColour(token::bg100);
+        g.fillRect(tabs);
+        g.setColour(token::line);
+        g.fillRect(tabs.withTop(tabs.getBottom() - 1.0f));
+    }
+
+    // Hits -----------------------------------------------------------------------
+    /** Picks up every strike since the last look; true when one is new. */
+    bool collectHits()
+    {
+        bool any = false;
+        const auto now = juce::Time::getMillisecondCounterHiRes();
+
+        for (int voice = 0; voice < dr::numVoices; ++voice)
+        {
+            const auto count = drums.getHitCount(voice);
+            auto& seen = seenHits[static_cast<size_t>(voice)];
+
+            if (count != seen)
+            {
+                seen = count;
+                flashUntil[static_cast<size_t>(voice)] = now + flashMs;
+                any = true;
+            }
+        }
+
+        return any;
+    }
+
+    bool isFlashing(int voice) const
+    {
+        return juce::isPositiveAndBelow(voice, static_cast<int>(dr::numVoices))
+               && flashUntil[static_cast<size_t>(voice)] > juce::Time::getMillisecondCounterHiRes();
+    }
+
+    /** The voices whose flash has just started or run out, so whoever
+        shows them redraws just those.
+    */
+    std::vector<int> flashesChanged()
+    {
+        std::vector<int> changed;
+
+        for (int voice = 0; voice < dr::numVoices; ++voice)
+        {
+            const auto lit = isFlashing(voice);
+
+            if (lit != wasLit[static_cast<size_t>(voice)])
+            {
+                wasLit[static_cast<size_t>(voice)] = lit;
+                changed.push_back(voice);
+            }
+        }
+
+        return changed;
+    }
+
+    DrumsEditor& owner;
+    DrumsProcessor& drums;
+    Style& style;
+
+private:
+    std::array<juce::uint32, dr::numVoices> seenHits {};
+    std::array<double, dr::numVoices> flashUntil {};
+    std::array<bool, dr::numVoices> wasLit {};
+};
+
+//==============================================================================
+/** The Kit page: the design's picture of the kit on its stage, every drum and
+    cymbal in it clickable.
+*/
+class DrumsEditor::Stage final : public juce::Component
+{
+public:
+    explicit Stage(Content& contentToUse) : content(contentToUse) {}
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat();
+        juce::Path frame;
+        frame.addRoundedRectangle(area, token::radiusMd);
+
+        {
+            juce::Graphics::ScopedSaveState saved(g);
+            g.reduceClipRegion(frame);
+
+            const auto pixels = juce::Component::getApproximateScaleFactorForComponent(this);
+            g.drawImage(backgroundAt(juce::roundToInt(area.getWidth() * pixels), juce::roundToInt(area.getHeight() * pixels)), area);
+
+            const auto image = kitImageArea(area);
+
+            for (int piece = 0; piece < numPieces; ++piece)
+                if (getPieces()[static_cast<size_t>(piece)].width > 0.0f && g.clipRegionIntersects(pieceArea(piece)))
+                    paintPiece(g, image, piece);
+
+            if (g.clipRegionIntersects(hintArea()))
+            {
+                g.setColour(token::inkMuted);
+                g.setFont(content.style.body());
+                g.drawText(content.owner.areKeysPlaying() ? TRANS(utf8("Your keys play the kit (the letter on each drum) \xc2\xb7 Shift for a soft hit"))
+                                                      : TRANS(utf8("Click a drum \xc2\xb7 turn on the keyboard button above to play it with your keys")),
+                           hintArea().toFloat(), juce::Justification::bottomLeft, true);
+            }
+        }
+
+        g.setColour(token::line);
+        g.drawRoundedRectangle(area.reduced(0.5f), token::radiusMd, 1.0f);
+    }
+
+    /** All a piece draws: its glow and the tag above it. */
+    juce::Rectangle<int> pieceArea(int piece) const
+    {
+        const auto bounds = pieceBounds(kitImageArea(getLocalBounds().toFloat()), piece);
+        return bounds.expanded(18.0f).withTop(bounds.getY() - 30.0f).getSmallestIntegerContainer()
+            .withLeft(juce::roundToInt(bounds.getCentreX() - 80.0f)).withRight(juce::roundToInt(bounds.getCentreX() + 80.0f))
+            .getUnion(bounds.expanded(18.0f).getSmallestIntegerContainer());
+    }
+
+    juce::Rectangle<int> hintArea() const { return getLocalBounds().reduced(16, 12).removeFromBottom(20); }
+
+    void repaintPiece(int piece)
+    {
+        if (juce::isPositiveAndBelow(piece, static_cast<int>(numPieces)) && getPieces()[static_cast<size_t>(piece)].width > 0.0f)
+            repaint(pieceArea(piece));
+    }
+
+    void repaintHint() { repaint(hintArea()); }
+
+    /** The wall, the light, the floor and the kit: all that never changes,
+        drawn once at the size it is shown.
+    */
+    juce::Image backgroundAt(int width, int height)
+    {
+        if (background.getWidth() == width && background.getHeight() == height)
+            return background;
+
+        background = juce::Image(juce::Image::ARGB, width, height, true);
+        juce::Graphics g(background);
+        const auto area = juce::Rectangle<float>(static_cast<float>(width), static_cast<float>(height));
+        {
+            juce::ColourGradient wall(token::bg100, 0.0f, area.getY(), token::bg100, 0.0f, area.getBottom(), false);
+            wall.addColour(0.78, token::bg000);
+            g.setGradientFill(wall);
+            g.fillRect(area);
+
+            // The warm light on the wall behind the kit: an ellipse 70% by 55%.
+            {
+                juce::Graphics::ScopedSaveState light(g);
+                const juce::Point<float> centre(area.getCentreX(), area.getY() + area.getHeight() * 0.38f);
+                const auto rx = area.getWidth() * 0.7f, ry = area.getHeight() * 0.55f;
+                g.addTransform(juce::AffineTransform::scale(1.0f, ry / rx, centre.x, centre.y));
+                juce::ColourGradient warm(token::teak, centre.x, centre.y, token::teak.withAlpha(0.0f), centre.x + rx * 0.7f, centre.y, true);
+                g.setGradientFill(warm);
+                g.fillEllipse(juce::Rectangle<float>(rx * 2.0f, rx * 2.0f).withCentre(centre));
+            }
+
+            // The floor.
+            const auto floor = area.withTop(area.getBottom() - area.getHeight() * 0.16f);
+            g.setGradientFill(juce::ColourGradient::vertical(token::bg100, floor.getY(), token::bg000, floor.getBottom()));
+            g.fillRect(floor);
+            g.setColour(token::line);
+            g.fillRect(floor.withHeight(1.0f));
+
+            const auto image = kitImageArea(area);
+            const auto kit = content.style.kitAt(juce::roundToInt(image.getWidth()), juce::roundToInt(image.getHeight()));
+            g.drawImageAt(kit, juce::roundToInt(image.getX()), juce::roundToInt(image.getY()));
+        }
+
+        return background;
+    }
+
+    void mouseMove(const juce::MouseEvent& e) override { setHover(pieceAt(kitImageArea(getLocalBounds().toFloat()), e.position)); }
+    void mouseExit(const juce::MouseEvent&) override { setHover(-1); }
+
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        const auto piece = pieceAt(kitImageArea(getLocalBounds().toFloat()), e.position);
+
+        if (piece < 0)
+            return;
+
+        content.owner.choosePiece(piece);
+        content.owner.strikePiece(piece, e.mods.isShiftDown() ? 0.5f : 0.9f);
+    }
+
+private:
+    void setHover(int piece)
+    {
+        if (piece != hover)
+        {
+            repaintPiece(hover);
+            hover = piece;
+            repaintPiece(hover);
+            setMouseCursor(piece >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+        }
+    }
+
+    void paintPiece(juce::Graphics& g, juce::Rectangle<float> image, int piece)
+    {
+        const auto& p = getPieces()[static_cast<size_t>(piece)];
+        const auto bounds = pieceBounds(image, piece);
+        const auto shape = pieceShape(bounds, p.round);
+        const auto selected = content.owner.selectedPiece == piece;
+        bool struck = false;
+
+        for (auto voice : p.voices)
+            struck = struck || content.isFlashing(voice);
+
+        if (selected || struck)
+            glow(g, shape);
+        else if (hover == piece)
+        {
+            g.setColour(token::lineStrong);
+            g.strokePath(shape, juce::PathStrokeType(2.0f));
+        }
+
+        if (selected || hover == piece)
+        {
+            const auto key = content.owner.keyPlaying(p.voices[static_cast<size_t>(content.owner.articulation[static_cast<size_t>(piece)])]);
+            const auto text = juce::String(p.name).toUpperCase()
+                            + (key != 0 ? utf8(" \xc2\xb7 ") + dr::InputMap::keyName(key) : juce::String());
+            const auto font = content.style.button(11.0f);
+            const auto width = juce::GlyphArrangement::getStringWidth(font, text) + 14.0f;
+            const auto tag = juce::Rectangle<float>(width, 19.0f).withCentre({ bounds.getCentreX(), bounds.getY() - 4.0f - 9.5f });
+            g.setColour(token::bg000);
+            g.fillRoundedRectangle(tag, token::radiusSm);
+            g.setColour(token::lineStrong);
+            g.drawRoundedRectangle(tag.reduced(0.5f), token::radiusSm, 1.0f);
+            g.setColour(token::ink);
+            g.setFont(font);
+            g.drawText(text, tag, juce::Justification::centred, false);
+        }
+    }
+
+    Content& content;
+    juce::Image background;
+    int hover = -1;
+};
+
+//==============================================================================
+/** The Pads page: every voice on a pad of its own, struck harder towards the
+    top of it.
+*/
+class DrumsEditor::PadsPage final : public juce::Component
+{
+public:
+    explicit PadsPage(Content& contentToUse) : content(contentToUse) {}
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat();
+        g.setColour(token::bg100);
+        g.fillRoundedRectangle(area, token::radiusMd);
+        g.setColour(token::line);
+        g.drawRoundedRectangle(area.reduced(0.5f), token::radiusMd, 1.0f);
+
+        const auto selectedVoice = content.owner.getSelectedVoice();
+
+        for (int cell = 0; cell < padColumns * padRows; ++cell)
+        {
+            const auto voice = getPadOrder()[static_cast<size_t>(cell)];
+            const auto pad = padBounds(area, cell);
+
+            if (! g.clipRegionIntersects(pad.expanded(20.0f).getSmallestIntegerContainer()))
+                continue;
+
+            if (voice < 0)
+            {
+                g.setColour(token::bg000);
+                g.fillRoundedRectangle(pad, token::radiusMd);
+                wellShadow(g, pad, token::radiusMd);
+                g.setColour(token::line);
+                g.drawRoundedRectangle(pad.reduced(0.5f), token::radiusMd, 1.0f);
+                continue;
+            }
+
+            const auto struck = content.isFlashing(voice);
+
+            if (struck)
+            {
+                juce::Path shape;
+                shape.addRoundedRectangle(pad, token::radiusMd);
+                g.setColour(token::bronzeDeep);
+                g.fillPath(shape);
+                glow(g, shape);
+            }
+            else
+            {
+                raisedShadow(g, pad, token::radiusMd);
+                g.setGradientFill(juce::ColourGradient::vertical(token::bg300, pad.getY(), token::bg200, pad.getBottom()));
+                g.fillRoundedRectangle(pad, token::radiusMd);
+                raisedHighlight(g, pad, token::radiusMd);
+                g.setColour(voice == selectedVoice || hover == voice ? token::bronze : token::lineStrong);
+                g.drawRoundedRectangle(pad.reduced(0.5f), token::radiusMd, voice == selectedVoice ? 2.0f : 1.0f);
+            }
+
+            const auto inner = pad.reduced(10.0f, 8.0f);
+
+            // How hard it was last struck.
+            const auto bar = juce::Rectangle<float>(inner.getX(), inner.getY() + 2.0f, 30.0f, 3.0f);
+            g.setColour(token::bg000);
+            g.fillRoundedRectangle(bar, 1.5f);
+            g.setColour(token::bronze);
+            g.fillRoundedRectangle(bar.withWidth(30.0f * content.drums.getLastHitVelocity(voice)), 1.5f);
+
+            if (const auto key = content.owner.keyPlaying(voice); key != 0)
+            {
+                g.setColour(token::inkMuted);
+                g.setFont(content.style.readout());
+                g.drawText(dr::InputMap::keyName(key), inner.withHeight(14.0f), juce::Justification::topRight, false);
+            }
+
+            g.setColour(token::inkMuted);
+            g.setFont(content.style.readout());
+            g.drawText(noteName(dr::noteForVoice(voice)) + "  " + juce::String(dr::noteForVoice(voice)),
+                       inner.withTop(inner.getBottom() - 32.0f).withHeight(14.0f), juce::Justification::bottomLeft, false);
+            g.setColour(token::ink);
+            g.setFont(content.style.channel());
+            g.drawText(padName(voice).toUpperCase(), inner.withTop(inner.getBottom() - 16.0f), juce::Justification::bottomLeft, false);
+        }
+    }
+
+    void mouseMove(const juce::MouseEvent& e) override { setHover(padVoiceAt(getLocalBounds().toFloat(), e.position)); }
+    void mouseExit(const juce::MouseEvent&) override { setHover(-1); }
+
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        const auto area = getLocalBounds().toFloat();
+        const auto voice = padVoiceAt(area, e.position);
+
+        if (voice < 0)
+            return;
+
+        for (int cell = 0; cell < padColumns * padRows; ++cell)
+        {
+            if (getPadOrder()[static_cast<size_t>(cell)] != voice)
+                continue;
+
+            const auto pad = padBounds(area, cell);
+            const auto height = juce::jlimit(0.0f, 1.0f, 1.0f - (e.position.y - pad.getY()) / pad.getHeight());
+            content.owner.selectVoice(voice);
+            content.drums.strikeFromPanel(voice, 0.35f + 0.65f * height);
+        }
+    }
+
+private:
+    void setHover(int voice)
+    {
+        if (voice != hover)
+        {
+            repaintVoice(hover);
+            hover = voice;
+            repaintVoice(hover);
+            setMouseCursor(voice >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+        }
+    }
+
+public:
+    void repaintVoice(int voice)
+    {
+        if (voice < 0)
+            return;
+
+        for (int cell = 0; cell < padColumns * padRows; ++cell)
+            if (getPadOrder()[static_cast<size_t>(cell)] == voice)
+                repaint(padBounds(getLocalBounds().toFloat(), cell).expanded(20.0f).getSmallestIntegerContainer());
+    }
+
+private:
+    Content& content;
+    int hover = -1;
+};
+
+//==============================================================================
+/** The drum picked: its name, its articulations, its knobs, and how hard it
+    was last played.
+*/
+class DrumsEditor::InstrumentPanel final : public juce::Component
+{
+public:
+    explicit InstrumentPanel(Content& contentToUse) : content(contentToUse)
+    {
+        const std::array<std::pair<const char*, bool>, 5> layout { {
+            { "Volume", false }, { "Pan", true }, { "Tune", true }, { "Decay", false }, { "Tone", false },
+        } };
+
+        for (const auto& [label, bipolar] : layout)
+        {
+            auto knob = std::make_unique<Knob>(content.style, token::knobMd, label, true, bipolar);
+            addAndMakeVisible(*knob);
+            knobs.push_back(std::move(knob));
+        }
+
+        // The key and the pad that play the drum shown.
+        keyButton.onColour = padButton.onColour = token::bronzeDeep;
+        keyButton.fontSize = padButton.fontSize = 11.0f;
+        keyButton.isOn = [this] { return content.owner.getKeyListenVoice() >= 0; };
+        padButton.isOn = [this] { return dr::InputMap::shared().getLearningVoice() >= 0; };
+        keyButton.onClick = [this]
+        {
+            content.owner.listenForKey(content.owner.getKeyListenVoice() >= 0 ? -1 : shownVoice);
+        };
+        padButton.onClick = [this]
+        {
+            auto& map = dr::InputMap::shared();
+
+            if (map.getLearningVoice() >= 0)
+                map.stopLearning();
+            else
+            {
+                content.owner.listenForKey(-1);
+                map.startLearning(shownVoice);
+            }
+
+            update();
+        };
+        keyButton.setTooltip(TRANS("Give this drum a key of your own"));
+        padButton.setTooltip(TRANS("Then strike a pad on your controller: it plays this drum"));
+        addAndMakeVisible(keyButton);
+        addAndMakeVisible(padButton);
+    }
+
+    /** What the KEY and PAD boxes show: right-click or click either for more. */
+    juce::Rectangle<int> keyValueArea() const { auto row = assignRow(); return row.withLeft(row.getX() + 30).withWidth(34); }
+    juce::Rectangle<int> padValueArea() const { auto row = assignRow(); return row.withLeft(row.getX() + padGroupX + 30).withWidth(80); }
+
+    void mouseUp(const juce::MouseEvent& e) override
+    {
+        if (! e.mouseWasClicked())
+            return;
+
+        const auto onKey = keyValueArea().contains(e.getPosition());
+        const auto onPad = padValueArea().contains(e.getPosition());
+
+        if (! onKey && ! onPad)
+            return;
+
+        auto& map = dr::InputMap::shared();
+        juce::PopupMenu menu;
+        menu.addItem(1, TRANS("Clear this drum's key"), map.getKey(shownVoice) != dr::InputMap::noKey);
+        menu.addItem(2, TRANS("Clear this drum's pad"), map.getPad(shownVoice) != dr::InputMap::noPad);
+        menu.addSeparator();
+        menu.addItem(3, TRANS("Reset every key and pad"), ! map.isDefault());
+
+        juce::Component::SafePointer<InstrumentPanel> safe(this);
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(localAreaToGlobal(onKey ? keyValueArea() : padValueArea())),
+                           [safe] (int chosen)
+        {
+            if (safe == nullptr)
+                return;
+
+            auto& m = dr::InputMap::shared();
+
+            if (chosen == 1)
+                m.setKey(safe->shownVoice, dr::InputMap::noKey);
+            else if (chosen == 2)
+                m.setPad(safe->shownVoice, dr::InputMap::noPad);
+            else if (chosen == 3)
+                m.resetToDefaults();
+        });
+    }
+
+    void update()
+    {
+        const auto piece = content.owner.selectedPiece;
+        const auto& p = getPieces()[static_cast<size_t>(piece)];
+        const auto voice = content.owner.getSelectedVoice();
+
+        if (piece != shownPiece)
+        {
+            shownPiece = piece;
+            segments.clear();
+
+            if (p.articulations.size() > 1)
+            {
+                for (size_t i = 0; i < p.articulations.size(); ++i)
+                {
+                    auto segment = std::make_unique<IconButton>(content.style, IconButton::Kind::text, p.articulations[i]);
+                    segment->onColour = token::bronzeDeep;
+                    segment->isOn = [this, i] { return content.owner.articulation[static_cast<size_t>(shownPiece)] == static_cast<int>(i); };
+                    segment->onClick = [this, i] { content.owner.setArticulation(shownPiece, static_cast<int>(i)); };
+                    addAndMakeVisible(*segment);
+                    segments.push_back(std::move(segment));
+                }
+            }
+
+            resized();
+            repaint();
+        }
+
+        if (voice != shownVoice)
+        {
+            shownVoice = voice;
+            using P = DrumsProcessor;
+            const auto param = [this] (int field) { return &content.drums.getParam(P::paramIndex(shownVoice, field)); };
+            knobs[0]->setParameter(param(P::level), [] (float v) { return formatDb(v, -40.0f); });
+            knobs[1]->setParameter(param(P::pan), formatPan);
+            knobs[2]->setParameter(param(P::tune), formatSemitones);
+            knobs[3]->setParameter(param(P::decay), formatPercent);
+            knobs[4]->setParameter(param(P::tone), formatPercent);
+            repaint();
+        }
+
+        for (auto& knob : knobs)
+            knob->refresh();
+
+        for (auto& segment : segments)
+            segment->refresh();
+
+        // The key and pad row, and the hint under it, which says what to do
+        // while a key or pad is awaited.
+        const auto& map = dr::InputMap::shared();
+        const auto listening = content.owner.getKeyListenVoice();
+        const auto assignState = juce::String(content.owner.keyPlaying(voice)) + "/" + juce::String(map.getPad(voice))
+                               + "/" + juce::String(listening) + "/" + juce::String(map.getLearningVoice());
+
+        if (assignState != shownAssign)
+        {
+            shownAssign = assignState;
+            keyButton.setText(listening >= 0 ? TRANS("Cancel") : TRANS("Set"));
+            padButton.setText(map.getLearningVoice() >= 0 ? TRANS("Cancel") : TRANS("Learn"));
+            keyButton.refresh();
+            padButton.refresh();
+            repaint(assignRow().getUnion(hintArea()));
+        }
+
+        // The velocity row: lit as hard as the pad was last struck.
+        const auto velocity = content.drums.getLastHitVelocity(voice);
+        const auto flashing = content.isFlashing(voice);
+
+        if (! juce::approximatelyEqual(velocity, shownVelocity) || flashing != shownFlash)
+        {
+            shownVelocity = velocity;
+            shownFlash = flashing;
+            repaint(velocityArea());
+        }
+    }
+
+    void resized() override
+    {
+        auto body = getLocalBounds().withTrimmedTop(headHeight).reduced(16);
+        auto segmentRow = body.removeFromTop(token::controlHeight);
+
+        if (! segments.empty())
+        {
+            const auto width = 92;
+
+            for (auto& segment : segments)
+                segment->setBounds(segmentRow.removeFromLeft(width));
+        }
+
+        body.removeFromTop(16);
+        const auto knobHeight = Knob::heightFor(token::knobMd, true, true);
+        const auto column = body.getWidth() / 4;
+
+        for (size_t i = 0; i < knobs.size(); ++i)
+        {
+            const auto row = static_cast<int>(i) / 4, col = static_cast<int>(i) % 4;
+            knobs[i]->setBounds(body.getX() + col * column, body.getY() + row * (knobHeight + 12), column, knobHeight);
+        }
+
+        const auto row = assignRow();
+        keyButton.setBounds(row.withLeft(row.getX() + 30 + 34 + 4).withWidth(56));
+        padButton.setBounds(row.withLeft(row.getX() + padGroupX + 30 + 80 + 4).withRight(row.getRight()));
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat();
+        g.setColour(token::bg100);
+        g.fillRoundedRectangle(area, token::radiusMd);
+        g.setColour(token::line);
+        g.drawRoundedRectangle(area.reduced(0.5f), token::radiusMd, 1.0f);
+        g.fillRect(0.0f, static_cast<float>(headHeight), area.getWidth(), 1.0f);
+
+        const auto& p = getPieces()[static_cast<size_t>(shownPiece)];
+        auto head = getLocalBounds().removeFromTop(headHeight).reduced(16, 0);
+
+        // Only what the repaint reaches: the velocity row lights on every hit.
+        if (g.clipRegionIntersects(head))
+        {
+            const auto note = dr::noteForVoice(shownVoice);
+            g.setColour(token::inkMuted);
+            g.setFont(content.style.readout());
+            g.drawText("NOTE " + juce::String(note) + "  " + noteName(note), head, juce::Justification::centredRight, false);
+            g.setColour(token::ink);
+            g.setFont(content.style.panelTitle());
+            g.drawText(utf8(p.title).toUpperCase(), head, juce::Justification::centredLeft, true);
+        }
+
+        if (segments.empty() && g.clipRegionIntersects(getLocalBounds().withTrimmedTop(headHeight).reduced(16).removeFromTop(token::controlHeight)))
+        {
+            g.setColour(token::inkMuted);
+            g.setFont(content.style.body());
+            g.drawText(TRANS("One articulation"), getLocalBounds().withTrimmedTop(headHeight).reduced(16).removeFromTop(token::controlHeight),
+                       juce::Justification::centredLeft, false);
+        }
+
+        // Velocity: sixteen steps, lit up to the last hit, its top one bright as it lands.
+        auto rows = velocityArea();
+        auto top = rows.removeFromTop(14);
+        g.setColour(token::inkMuted);
+        g.setFont(content.style.label());
+        g.drawText(TRANS("Last velocity").toUpperCase(), top, juce::Justification::centredLeft, false);
+        g.setFont(content.style.readout());
+        g.drawText(juce::String(juce::roundToInt(shownVelocity * 127.0f)) + " / 127", top, juce::Justification::centredRight, false);
+        rows.removeFromTop(6);
+
+        const auto cells = rows.removeFromTop(22).toFloat();
+        const auto width = (cells.getWidth() - 2.0f * 15.0f) / 16.0f;
+        const auto lit = shownVelocity > 0.0f ? juce::jlimit(1, 16, static_cast<int>(std::ceil(shownVelocity * 16.0f))) : 0;
+
+        for (int i = 0; i < 16; ++i)
+        {
+            const auto cell = juce::Rectangle<float>(cells.getX() + static_cast<float>(i) * (width + 2.0f), cells.getY(), width, cells.getHeight());
+            g.setColour(i + 1 == lit && shownFlash ? token::bronze : i < lit ? token::bronzeDeep : token::bg300);
+            g.fillRoundedRectangle(cell, 1.0f);
+        }
+
+        if (const auto row = assignRow(); g.clipRegionIntersects(row))
+        {
+            const auto& map = dr::InputMap::shared();
+            const auto drawBox = [&] (const char* label, juce::Rectangle<int> labelArea, juce::Rectangle<int> box, const juce::String& value, bool waiting)
+            {
+                g.setColour(token::inkMuted);
+                g.setFont(content.style.label());
+                g.drawText(label, labelArea, juce::Justification::centredLeft, false);
+                g.setColour(token::bg000);
+                g.fillRoundedRectangle(box.toFloat(), token::radiusSm);
+                g.setColour(waiting ? token::bronze : token::line);
+                g.drawRoundedRectangle(box.toFloat().reduced(0.5f), token::radiusSm, 1.0f);
+                g.setColour(waiting ? token::bronze : token::ink);
+                g.setFont(content.style.readout());
+                g.drawText(value, box.reduced(4, 0), juce::Justification::centred, true);
+            };
+
+            const auto keyWaiting = content.owner.getKeyListenVoice() >= 0;
+            const auto padWaiting = map.getLearningVoice() >= 0;
+            const auto key = content.owner.keyPlaying(shownVoice);
+            drawBox("KEY", row.withWidth(30), keyValueArea(), keyWaiting ? juce::String("?") : dr::InputMap::keyName(key), keyWaiting);
+            drawBox("PAD", row.withLeft(row.getX() + padGroupX).withWidth(30), padValueArea(),
+                    padWaiting ? juce::String("?") : dr::InputMap::padName(map.getPad(shownVoice)), padWaiting);
+        }
+
+        if (const auto hint = hintArea(); g.clipRegionIntersects(hint))
+        {
+            const auto& map = dr::InputMap::shared();
+            const auto name = juce::String(getPieces()[static_cast<size_t>(shownPiece)].name);
+            g.setColour(content.owner.getKeyListenVoice() >= 0 || map.getLearningVoice() >= 0 ? token::bronze : token::inkMuted);
+            g.setFont(content.style.body());
+            g.drawText(content.owner.getKeyListenVoice() >= 0
+                           ? TRANS(utf8("Press a key for ")) + name + TRANS(utf8(" \xc2\xb7 Backspace clears \xc2\xb7 Esc cancels"))
+                           : map.getLearningVoice() >= 0
+                               ? TRANS(utf8("Strike a pad on your controller for ")) + name
+                               : TRANS(utf8("Double-click to reset \xc2\xb7 Shift-drag for fine steps")),
+                       hint, juce::Justification::bottomLeft, true);
+        }
+    }
+
+private:
+    static constexpr int headHeight = 44;
+
+    juce::Rectangle<int> velocityArea() const
+    {
+        const auto knobsBottom = headHeight + 16 + token::controlHeight + 16 + 2 * Knob::heightFor(token::knobMd, true, true) + 12;
+        return { 16, knobsBottom + 16, getWidth() - 32, 42 };
+    }
+
+    static constexpr int padGroupX = 136;
+    juce::Rectangle<int> assignRow() const { return { 16, velocityArea().getBottom() + 10, getWidth() - 32, 24 }; }
+    juce::Rectangle<int> hintArea() const { return getLocalBounds().reduced(16).removeFromBottom(18); }
+
+    Content& content;
+    IconButton keyButton { content.style, IconButton::Kind::text, "Set" };
+    IconButton padButton { content.style, IconButton::Kind::text, "Learn" };
+    juce::String shownAssign;
+    std::vector<std::unique_ptr<Knob>> knobs;
+    std::vector<std::unique_ptr<IconButton>> segments;
+    int shownPiece = -1, shownVoice = -1;
+    float shownVelocity = -1.0f;
+    bool shownFlash = false;
+};
+
+//==============================================================================
+/** One strip of the mixer: name, pan, mute and solo, fader and meter, level.
+    The master's has no pan or solo.
+*/
+class DrumsEditor::MixerStrip final : public juce::Component
+{
+public:
+    MixerStrip(Content& contentToUse, int channelToShow)
+        : content(contentToUse), channel(channelToShow),
+          fader(content.drums.getParam(isMaster() ? DrumsProcessor::masterParam : DrumsProcessor::mixParam(channel, DrumsProcessor::mixLevel)))
+    {
+        using P = DrumsProcessor;
+        addAndMakeVisible(fader);
+        addAndMakeVisible(meter);
+
+        const auto toggle = [this] (int index)
+        {
+            auto& parameter = content.drums.getParam(index);
+            parameter.beginChangeGesture();
+            parameter.setValueNotifyingHost(parameter.get() >= 0.5f ? 0.0f : 1.0f);
+            parameter.endChangeGesture();
+        };
+
+        const auto muteIndex = isMaster() ? P::masterMuteParam : P::mixParam(channel, P::mixMute);
+        mute.onColour = token::mute;
+        mute.fontSize = 11.0f;
+        mute.isOn = [this, muteIndex] { return content.drums.getParam(muteIndex).get() >= 0.5f; };
+        mute.onClick = [toggle, muteIndex] { toggle(muteIndex); };
+        mute.setTooltip(TRANS("Mute"));
+        addAndMakeVisible(mute);
+
+        if (! isMaster())
+        {
+            const auto soloIndex = P::mixParam(channel, P::mixSolo);
+            solo.onColour = token::solo;
+            solo.fontSize = 11.0f;
+            solo.isOn = [this, soloIndex] { return content.drums.getParam(soloIndex).get() >= 0.5f; };
+            solo.onClick = [toggle, soloIndex] { toggle(soloIndex); };
+            solo.setTooltip(TRANS("Solo"));
+            addAndMakeVisible(solo);
+
+            pan.setParameter(&content.drums.getParam(P::mixParam(channel, P::mixPan)), formatPan);
+            addAndMakeVisible(pan);
+        }
+    }
+
+    bool isMaster() const noexcept { return channel < 0; }
+
+    void update(float peak, bool isCurrent)
+    {
+        fader.refresh();
+        pan.refresh();
+        mute.refresh();
+        solo.refresh();
+        meter.push(peak);
+        const auto db = content.drums.getParam(faderIndex()).get();
+
+        if (isCurrent != current || ! juce::approximatelyEqual(db, shownDb))
+        {
+            current = isCurrent;
+            shownDb = db;
+            meter.setBackground(current ? token::bg200 : token::bg100);
+            repaint();
+        }
+    }
+
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced(4, 6);
+        area.removeFromTop(20 + 6);
+        pan.setBounds(area.removeFromTop(token::knobSm).withSizeKeepingCentre(token::knobSm + 8, token::knobSm));
+        area.removeFromTop(6);
+        auto buttons = area.removeFromTop(20);
+
+        if (isMaster())
+        {
+            mute.setBounds(buttons.withSizeKeepingCentre(26, 20));
+        }
+        else
+        {
+            buttons = buttons.withSizeKeepingCentre(26 * 2 + 4, 20);
+            mute.setBounds(buttons.removeFromLeft(26));
+            solo.setBounds(buttons.removeFromRight(26));
+        }
+
+        area.removeFromTop(6);
+        area.removeFromBottom(14 + 6);
+        const auto body = area.withSizeKeepingCentre(22 + 8 + 6, juce::jmin(area.getHeight(), 92));
+        fader.setBounds(body.withWidth(22));
+        meter.setBounds(body.withLeft(body.getRight() - 6));
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced(0.5f);
+        g.setColour(current ? token::bg200 : token::bg100);
+        g.fillRoundedRectangle(area, token::radiusMd);
+        g.setColour(current || isMaster() ? token::lineStrong : token::line);
+        g.drawRoundedRectangle(area, token::radiusMd, 1.0f);
+
+        auto name = getLocalBounds().reduced(4, 6).removeFromTop(20);
+        g.setColour(current ? token::bronze : token::line);
+        g.fillRect(name.removeFromBottom(2));
+        g.setColour(current ? token::bronze : token::ink);
+        g.setFont(content.style.channel());
+        g.drawText(juce::String(isMaster() ? "Master" : dr::channelName(channel)).toUpperCase(), name, juce::Justification::centredTop, true);
+
+        auto value = getLocalBounds().reduced(4, 6).removeFromBottom(14);
+        const auto text = shownDb <= -59.95f ? juce::String("-inf") : (shownDb > 0.05f ? "+" : "") + juce::String(shownDb, 1);
+        const auto font = content.style.readout();
+        const auto numberWidth = juce::GlyphArrangement::getStringWidth(font, text);
+        const auto unitWidth = juce::GlyphArrangement::getStringWidth(font, " dB");
+        const auto left = value.getCentreX() - juce::roundToInt((numberWidth + unitWidth) * 0.5f);
+        g.setFont(font);
+        g.setColour(token::ink);
+        g.drawText(text, left, value.getY(), juce::roundToInt(numberWidth) + 1, value.getHeight(), juce::Justification::centredLeft, false);
+        g.setColour(token::inkMuted);
+        g.drawText(" dB", left + juce::roundToInt(numberWidth), value.getY(), juce::roundToInt(unitWidth) + 2, value.getHeight(),
+                   juce::Justification::centredLeft, false);
+    }
+
+    void mouseUp(const juce::MouseEvent& e) override
+    {
+        // Clicking a channel's name picks its drum.
+        if (! isMaster() && e.mouseWasClicked() && e.y < 30)
+            for (int voice = 0; voice < dr::numVoices; ++voice)
+                if (dr::channelForVoice(voice) == channel)
+                {
+                    content.owner.selectVoice(voice);
+                    break;
+                }
+    }
+
+private:
+    int faderIndex() const { return isMaster() ? DrumsProcessor::masterParam : DrumsProcessor::mixParam(channel, DrumsProcessor::mixLevel); }
+
+    Content& content;
+    int channel;
+    Fader fader;
+    Knob pan { content.style, token::knobSm, {}, false, true };
+    IconButton mute { content.style, IconButton::Kind::text, "M" }, solo { content.style, IconButton::Kind::text, "S" };
+    DrumsMeter meter { true };
+    float shownDb = 1000.0f;
+    bool current = false;
+};
+
+//==============================================================================
+/** The header's right side: the output's two meters with its peak, and how
+    many hits ring and whether the keys play.
+*/
+class DrumsEditor::Readouts final : public juce::Component
+{
+public:
+    explicit Readouts(Content& contentToUse) : content(contentToUse)
+    {
+        for (auto* meter : { &left, &right })
+        {
+            meter->setBackground(token::bg200);
+            addAndMakeVisible(*meter);
+        }
+    }
+
+    void update(float leftPeak, float rightPeak)
+    {
+        left.push(leftPeak);
+        right.push(rightPeak);
+        latest = juce::jmax(leftPeak, rightPeak);
+
+        // The peak readout holds the loudest of the last second and a half.
+        const auto now = juce::Time::getMillisecondCounterHiRes();
+
+        if (latest > heldPeak || now > heldUntil)
+        {
+            heldPeak = latest;
+            heldUntil = now + 1500.0;
+        }
+
+        const auto voices = content.drums.getNumActiveVoices();
+        const auto keys = content.owner.areKeysPlaying();
+        const auto peakText = heldPeak > 1.0e-6f ? juce::Decibels::gainToDecibels(heldPeak) : -1000.0f;
+
+        if (voices != shownVoices || keys != shownKeys || std::abs(peakText - shownPeakDb) >= 0.05f)
+        {
+            shownVoices = voices;
+            shownKeys = keys;
+            shownPeakDb = peakText;
+            repaint();
+        }
+    }
+
+    /** The output's peak as last read, for the master strip's meter. */
+    float lastPeak() const noexcept { return latest; }
+
+    void resized() override
+    {
+        auto out = getLocalBounds().removeFromLeft(120).withSizeKeepingCentre(120, 14 + 3 + 6 + 3 + 6);
+        out.removeFromTop(14 + 3);
+        left.setBounds(out.removeFromTop(6));
+        out.removeFromTop(3);
+        right.setBounds(out.removeFromTop(6));
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        auto area = getLocalBounds();
+        const auto row = area.removeFromLeft(120).withSizeKeepingCentre(120, 14 + 3 + 6 + 3 + 6).removeFromTop(14);
+        g.setFont(content.style.readout());
+        g.setColour(token::inkMuted);
+        g.drawText("OUT", row, juce::Justification::centredLeft, false);
+        g.setColour(shownPeakDb > 0.0f ? token::ledRed : token::ink);
+        g.drawText(shownPeakDb < -99.0f ? juce::String("-inf") : (shownPeakDb > 0.05f ? "+" : "") + juce::String(shownPeakDb, 1) + " dB",
+                   row, juce::Justification::centredRight, false);
+
+        area.removeFromLeft(16);
+        auto lines = area.withSizeKeepingCentre(area.getWidth(), 30);
+        const auto top = lines.removeFromTop(15);
+        g.setColour(token::inkMuted);
+        g.drawText("VOICES", top, juce::Justification::centredLeft, false);
+        g.setColour(token::ink);
+        g.drawText(juce::String(shownVoices), top, juce::Justification::centredRight, false);
+        g.setColour(token::inkMuted);
+        g.drawText("KEYS", lines, juce::Justification::centredLeft, false);
+        g.setColour(shownKeys ? token::bronze : token::ink);
+        g.drawText(shownKeys ? "ON" : "OFF", lines, juce::Justification::centredRight, false);
+    }
+
+private:
+    Content& content;
+    DrumsMeter left { false }, right { false };
+    float latest = 0.0f, heldPeak = 0.0f, shownPeakDb = 1000.0f;
+    double heldUntil = 0.0;
+    int shownVoices = -1;
+    bool shownKeys = false;
+};
+
+//==============================================================================
+/** The editor's parts, kept where the timer reaches them. All are children of
+    the content.
+*/
+struct DrumsEditor::Parts
+{
+    std::unique_ptr<KitBar> kitBar;
+    std::unique_ptr<Knob> master, velocity;
+    std::unique_ptr<Readouts> readouts;
+    std::unique_ptr<IconButton> settings;
+    std::unique_ptr<TabButton> kitTab, padsTab;
+    std::unique_ptr<Stage> stage;
+    std::unique_ptr<PadsPage> pads;
+    std::unique_ptr<InstrumentPanel> panel;
+    std::vector<std::unique_ptr<MixerStrip>> strips;
+};
+
+//==============================================================================
+DrumsEditor::DrumsEditor(DrumsProcessor& processorToEdit)
+    : juce::AudioProcessorEditor(processorToEdit),
+      drums(processorToEdit),
+      style(std::make_unique<Style>())
+{
+    content = std::make_unique<Content>(*this, drums, *style);
+    addAndMakeVisible(*content);
+    setWantsKeyboardFocus(true);
+
+    auto* c = content.get();
+    auto kitBar = std::make_unique<KitBar>(*style, drums);
+    kitBar->setBounds(200, 13, 420, 30);
+    c->addAndMakeVisible(*kitBar);
+
+    auto master = std::make_unique<Knob>(*style, token::knobSm, "Master", false, false);
+    master->setParameter(&drums.getParam(DrumsProcessor::masterParam), {});
+    master->setBounds(692, 5, 56, Knob::heightFor(token::knobSm, true, false));
+    c->addAndMakeVisible(*master);
+
+    auto velocity = std::make_unique<Knob>(*style, token::knobSm, "Vel Sens", false, false);
+    velocity->setParameter(&drums.getParam(DrumsProcessor::velocityParam), {});
+    velocity->setBounds(752, 5, 60, Knob::heightFor(token::knobSm, true, false));
+    c->addAndMakeVisible(*velocity);
+
+    auto readouts = std::make_unique<Readouts>(*c);
+    readouts->setBounds(828, 0, 120 + 16 + 72, headerHeight);
+    c->addAndMakeVisible(*readouts);
+
+    auto settings = std::make_unique<IconButton>(*style, IconButton::Kind::settings);
+    settings->setTooltip(TRANS("Panel size"));
+    settings->onClick = [this] { showSizeMenu(); };
+    settings->setBounds(designWidth - 16 - token::controlHeight, (headerHeight - token::controlHeight) / 2, token::controlHeight, token::controlHeight);
+    c->addAndMakeVisible(*settings);
+
+    auto kitTab = std::make_unique<TabButton>(*style, "Kit");
+    auto padsTab = std::make_unique<TabButton>(*style, "Pads");
+    kitTab->setBounds(16, headerHeight, kitTab->getIdealWidth(), tabsHeight);
+    padsTab->setBounds(kitTab->getRight() + 24, headerHeight, padsTab->getIdealWidth(), tabsHeight);
+    kitTab->onClick = [this] { showView(View::kit); };
+    padsTab->onClick = [this] { showView(View::pads); };
+    c->addAndMakeVisible(*kitTab);
+    c->addAndMakeVisible(*padsTab);
+
+    auto stage = std::make_unique<Stage>(*c);
+    stage->setBounds(stageArea);
+    c->addAndMakeVisible(*stage);
+
+    auto pads = std::make_unique<PadsPage>(*c);
+    pads->setBounds(stageArea);
+    c->addChildComponent(*pads);
+
+    auto panel = std::make_unique<InstrumentPanel>(*c);
+    panel->setBounds(panelArea);
+    c->addAndMakeVisible(*panel);
+
+    std::vector<std::unique_ptr<MixerStrip>> strips;
+
+    for (int channel = 0; channel < dr::numChannels; ++channel)
+    {
+        auto strip = std::make_unique<MixerStrip>(*c, channel);
+        strip->setBounds(mixerArea.getX() + channel * (stripWidth + stripGap), mixerArea.getY(), stripWidth, mixerArea.getHeight());
+        c->addAndMakeVisible(*strip);
+        strips.push_back(std::move(strip));
+    }
+
+    auto masterStrip = std::make_unique<MixerStrip>(*c, -1);
+    masterStrip->setBounds(mixerArea.getRight() - stripWidth, mixerArea.getY(), stripWidth, mixerArea.getHeight());
+    c->addAndMakeVisible(*masterStrip);
+    strips.push_back(std::move(masterStrip));
+
+    parts = std::make_unique<Parts>();
+    parts->kitBar = std::move(kitBar);
+    parts->master = std::move(master);
+    parts->velocity = std::move(velocity);
+    parts->readouts = std::move(readouts);
+    parts->settings = std::move(settings);
+    parts->kitTab = std::move(kitTab);
+    parts->padsTab = std::move(padsTab);
+    parts->stage = std::move(stage);
+    parts->pads = std::move(pads);
+    parts->panel = std::move(panel);
+    parts->strips = std::move(strips);
+
+    showView(View::kit);
+    choosePiece(snarePiece);
+
+    const auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
+    const auto saved = drums.getPanelScale();
+    setScale(saved > 0.0f ? saved : display != nullptr ? fitScale(display->userArea.getHeight()) : 1.0f);
+
+    startTimerHz(30);
+}
+
+DrumsEditor::~DrumsEditor()
+{
+    stopTimer();
+    // Nothing left on screen would say a pad is awaited.
+    dr::InputMap::shared().stopLearning();
+    parts = nullptr;
+    content = nullptr;
+}
+
+void DrumsEditor::paint(juce::Graphics& g)
+{
+    g.fillAll(token::bg000);
+}
+
+void DrumsEditor::resized()
+{
+    content->setBounds(0, 0, designWidth, designHeight);
+    content->setTransform(juce::AffineTransform::scale(scale));
+}
+
+void DrumsEditor::setScale(float newScale)
+{
+    scale = juce::jlimit(0.5f, 2.0f, newScale);
+    setSize(juce::roundToInt(designWidth * scale), juce::roundToInt(designHeight * scale));
+    resized();
+}
+
+void DrumsEditor::showSizeMenu()
+{
+    juce::PopupMenu menu;
+    menu.addSectionHeader(TRANS("Panel size"));
+    menu.addItem(1, TRANS("Fit the screen"), true, drums.getPanelScale() <= 0.0f);
+
+    for (size_t i = 0; i < getScaleChoices().size(); ++i)
+    {
+        const auto choice = getScaleChoices()[i];
+        menu.addItem(static_cast<int>(i) + 2, juce::String(juce::roundToInt(choice * 100.0f)) + "%", true,
+                     drums.getPanelScale() > 0.0f && juce::approximatelyEqual(choice, scale));
+    }
+
+    juce::Component::SafePointer<DrumsEditor> safe(this);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(parts->settings.get()), [safe] (int chosen)
+    {
+        if (safe == nullptr || chosen == 0)
+            return;
+
+        if (chosen == 1)
+        {
+            const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect(safe->getScreenBounds());
+            safe->drums.setPanelScale(0.0f);
+            safe->setScale(display != nullptr ? fitScale(display->userArea.getHeight()) : 1.0f);
+        }
+        else
+        {
+            const auto choice = getScaleChoices()[static_cast<size_t>(chosen - 2)];
+            safe->drums.setPanelScale(choice);
+            safe->setScale(choice);
+        }
+    });
+}
+
+void DrumsEditor::showView(View newView)
+{
+    view = newView;
+    parts->stage->setVisible(view == View::kit);
+    parts->pads->setVisible(view == View::pads);
+    parts->kitTab->selected = view == View::kit;
+    parts->padsTab->selected = view == View::pads;
+    parts->kitTab->repaint();
+    parts->padsTab->repaint();
+}
+
+int DrumsEditor::getSelectedVoice() const noexcept
+{
+    const auto& piece = getPieces()[static_cast<size_t>(selectedPiece)];
+    return piece.voices[static_cast<size_t>(juce::jlimit(0, static_cast<int>(piece.voices.size()) - 1, articulation[static_cast<size_t>(selectedPiece)]))];
+}
+
+void DrumsEditor::choosePiece(int piece)
+{
+    if (! juce::isPositiveAndBelow(piece, static_cast<int>(numPieces)))
+        return;
+
+    const auto before = selectedPiece;
+    const auto beforeVoice = getSelectedVoice();
+    selectedPiece = piece;
+
+    // Awaiting a key or a pad is for the drum on show: it follows the pick.
+    if (keyListenVoice >= 0)
+        keyListenVoice = getSelectedVoice();
+
+    if (auto& map = dr::InputMap::shared(); map.getLearningVoice() >= 0 && map.getLearningVoice() != getSelectedVoice())
+        map.startLearning(getSelectedVoice());
+
+    parts->panel->update();
+    parts->stage->repaintPiece(before);
+    parts->stage->repaintPiece(piece);
+    parts->pads->repaintVoice(beforeVoice);
+    parts->pads->repaintVoice(getSelectedVoice());
+
+    // The key letters on the pads follow the articulation.
+    for (auto voice : getPieces()[static_cast<size_t>(piece)].voices)
+        parts->pads->repaintVoice(voice);
+}
+
+void DrumsEditor::setArticulation(int piece, int index)
+{
+    if (! juce::isPositiveAndBelow(piece, static_cast<int>(numPieces))
+        || ! juce::isPositiveAndBelow(index, static_cast<int>(getPieces()[static_cast<size_t>(piece)].voices.size())))
+        return;
+
+    articulation[static_cast<size_t>(piece)] = index;
+    choosePiece(piece);
+}
+
+void DrumsEditor::selectVoice(int voice)
+{
+    const auto piece = pieceForVoice(voice);
+
+    if (piece < 0)
+        return;
+
+    const auto& voices = getPieces()[static_cast<size_t>(piece)].voices;
+
+    for (size_t i = 0; i < voices.size(); ++i)
+        if (voices[i] == voice)
+            articulation[static_cast<size_t>(piece)] = static_cast<int>(i);
+
+    choosePiece(piece);
+}
+
+void DrumsEditor::strikePiece(int piece, float velocity)
+{
+    if (! juce::isPositiveAndBelow(piece, static_cast<int>(numPieces)))
+        return;
+
+    const auto& voices = getPieces()[static_cast<size_t>(piece)].voices;
+    drums.strikeFromPanel(voices[static_cast<size_t>(juce::jlimit(0, static_cast<int>(voices.size()) - 1, articulation[static_cast<size_t>(piece)]))], velocity);
+}
+
+bool DrumsEditor::areKeysPlaying() const
+{
+    return PluginKeyboard::isInUse() && hasKeyboardFocus(true);
+}
+
+int DrumsEditor::voicePlayedFor(int voice) const
+{
+    const auto piece = pieceForVoice(voice);
+
+    if (piece < 0)
+        return voice;
+
+    const auto& voices = getPieces()[static_cast<size_t>(piece)].voices;
+
+    if (voices.front() != voice)
+        return voice;
+
+    return voices[static_cast<size_t>(juce::jlimit(0, static_cast<int>(voices.size()) - 1, articulation[static_cast<size_t>(piece)]))];
+}
+
+int DrumsEditor::keyPlaying(int voice) const
+{
+    const auto& map = dr::InputMap::shared();
+
+    for (int owner = 0; owner < dr::numVoices; ++owner)
+        if (const auto key = map.getKey(owner); key != dr::InputMap::noKey && voicePlayedFor(owner) == voice)
+            return key;
+
+    return 0;
+}
+
+void DrumsEditor::listenForKey(int voice)
+{
+    keyListenVoice = juce::isPositiveAndBelow(voice, static_cast<int>(dr::numVoices)) ? voice : -1;
+
+    // The key has to come here, not to whatever had the focus.
+    if (keyListenVoice >= 0)
+    {
+        dr::InputMap::shared().stopLearning();
+        grabKeyboardFocus();
+    }
+
+    parts->panel->update();
+    parts->stage->repaintHint();
+}
+
+void DrumsEditor::strikeVoice(int voice, float velocity)
+{
+    if (juce::isPositiveAndBelow(voice, static_cast<int>(dr::numVoices)))
+        drums.strikeFromPanel(voice, velocity);
+}
+
+bool DrumsEditor::keyPressed(const juce::KeyPress& key)
+{
+    const auto mods = key.getModifiers();
+
+    if (keyListenVoice >= 0)
+    {
+        const auto code = key.getKeyCode();
+
+        if (code == juce::KeyPress::escapeKey)
+            listenForKey(-1);
+        else if (code == juce::KeyPress::backspaceKey || code == juce::KeyPress::deleteKey)
+        {
+            dr::InputMap::shared().setKey(keyListenVoice, dr::InputMap::noKey);
+            listenForKey(-1);
+        }
+        else if (! mods.isCtrlDown() && ! mods.isAltDown() && ! mods.isCommandDown() && dr::InputMap::isUsableKey(code))
+        {
+            dr::InputMap::shared().setKey(keyListenVoice, code);
+            // Held from setting it, it would strike straight away otherwise.
+            keysDown.insert(dr::InputMap::normaliseKey(code));
+            listenForKey(-1);
+        }
+
+        return true;
+    }
+
+    if (! areKeysPlaying())
+        return false;
+
+    if (mods.isCtrlDown() || mods.isAltDown() || mods.isCommandDown())
+        return false;
+
+    const auto code = dr::InputMap::normaliseKey(key.getKeyCode());
+    const auto voice = dr::InputMap::shared().voiceForKey(code);
+
+    if (voice < 0)
+        return false;
+
+    // Held down, a key repeats: only its first press strikes.
+    if (keysDown.insert(code).second)
+        strikeVoice(voicePlayedFor(voice), mods.isShiftDown() ? 0.5f : 0.9f);
+
+    return true;
+}
+
+bool DrumsEditor::keyStateChanged(bool)
+{
+    for (auto it = keysDown.begin(); it != keysDown.end();)
+        it = juce::KeyPress::isKeyCurrentlyDown(*it) ? std::next(it) : keysDown.erase(it);
+
+    return false;
+}
+
+void DrumsEditor::timerCallback()
+{
+    content->collectHits();
+
+    // A key given or a pad learned, here or in another kit's panel.
+    if (const auto& map = dr::InputMap::shared(); map.getVersion() != shownMapVersion || map.getLearningVoice() != shownLearning)
+    {
+        shownMapVersion = map.getVersion();
+        shownLearning = map.getLearningVoice();
+        parts->stage->repaint();
+        parts->pads->repaint();
+    }
+
+    for (auto voice : content->flashesChanged())
+    {
+        if (parts->stage->isVisible())
+            parts->stage->repaintPiece(pieceForVoice(voice));
+
+        if (parts->pads->isVisible())
+            parts->pads->repaintVoice(voice);
+    }
+
+    parts->kitBar->refresh();
+    parts->master->refresh();
+    parts->velocity->refresh();
+    parts->panel->update();
+    parts->readouts->update(drums.takeOutputPeak(0), drums.takeOutputPeak(1));
+
+    const auto currentChannel = dr::channelForVoice(getSelectedVoice());
+
+    for (size_t i = 0; i < parts->strips.size(); ++i)
+    {
+        auto& strip = *parts->strips[i];
+        const auto peak = strip.isMaster() ? 0.0f : drums.takeChannelPeak(static_cast<int>(i));
+        strip.update(strip.isMaster() ? parts->readouts->lastPeak() : peak, ! strip.isMaster() && static_cast<int>(i) == currentChannel);
+    }
+
+    // The hint under the kit says whether the keys play; it changes when the
+    // keyboard button or the focus does.
+    const auto keys = areKeysPlaying();
+
+    if (keys != keysShown)
+    {
+        keysShown = keys;
+        parts->stage->repaintHint();
+    }
+}
+
+} // namespace djr

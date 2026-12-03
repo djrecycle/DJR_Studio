@@ -1,0 +1,158 @@
+#pragma once
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_gui_basics/juce_gui_basics.h>
+
+#include <array>
+#include <memory>
+#include <set>
+#include <vector>
+
+namespace djr
+{
+
+class DrumsProcessor;
+
+/** DJR Drums' front panel, drawn to the DJR Drum design (see assets/drums).
+
+    Along the top the kit, the master and the output; then two pages - Kit, the
+    drawn drum set where clicking a drum plays it and picks it, and Pads, a
+    grid of every voice - beside the knobs of the drum picked; and along the
+    bottom a mixer strip for each drum and the master. Laid out at 1100 by 740
+    and drawn larger or smaller as a whole, to suit the screen.
+*/
+class DrumsEditor final : public juce::AudioProcessorEditor,
+                          private juce::Timer
+{
+public:
+    static constexpr int designWidth = 1100;
+    static constexpr int designHeight = 740;
+
+    explicit DrumsEditor(DrumsProcessor& processorToEdit);
+    ~DrumsEditor() override;
+
+    void paint(juce::Graphics& g) override;
+    void resized() override;
+    bool keyPressed(const juce::KeyPress& key) override;
+    bool keyStateChanged(bool isKeyDown) override;
+
+    enum class View { kit, pads };
+    void showView(View view);
+    View getView() const noexcept { return view; }
+
+    /** Picks the drum the voice belongs to, on the articulation that plays it. */
+    void selectVoice(int voice);
+    int getSelectedVoice() const noexcept;
+    /** Plays a drum the way clicking it does: on the articulation it is set to. */
+    void strikePiece(int piece, float velocity);
+
+    // Size ---------------------------------------------------------------------
+    /** What the panel can be drawn at, as a fraction of its own size. */
+    static const std::array<float, 6>& getScaleChoices();
+    /** The largest scale up to 1 that leaves the panel and its window on a
+        screen area `screenHeight` tall, so it opens whole on a laptop.
+    */
+    static float fitScale(int screenHeight);
+    void setScale(float scale);
+    float getScale() const noexcept { return scale; }
+
+    // What the panel is made of: static, so it can be checked without a window.
+    /** A drum as the panel shows it: one or more voices, one per articulation. */
+    struct Piece
+    {
+        const char* name;
+        /** The panel's title for it: name, size and material. */
+        const char* title;
+        std::vector<int> voices;
+        std::vector<const char*> articulations;
+        /** Where it is in the kit picture, in percent of the picture; a piece
+            with no width is not in the picture, only on the Pads page.
+        */
+        float left, top, width, height;
+        bool round;
+    };
+
+    enum PieceId
+    {
+        kickPiece = 0, snarePiece, hatPiece, tom1Piece, tom2Piece, floorPiece,
+        crash1Piece, crash2Piece, ridePiece, clapPiece, percPiece,
+        numPieces
+    };
+
+    static const std::array<Piece, numPieces>& getPieces();
+    static int pieceForVoice(int voice);
+    /** The picture in a Kit page `stage` big: as tall as it, in the middle. */
+    static juce::Rectangle<float> kitImageArea(juce::Rectangle<float> stage);
+    static juce::Rectangle<float> pieceBounds(juce::Rectangle<float> image, int piece);
+    /** The piece under `point` in a picture drawn at `image`, or -1. */
+    static int pieceAt(juce::Rectangle<float> image, juce::Point<float> point);
+
+    static constexpr int padColumns = 5;
+    static constexpr int padRows = 3;
+    /** The voice on each pad of the grid, top row first; -1 for an empty one. */
+    static const std::array<int, padColumns * padRows>& getPadOrder();
+    static juce::Rectangle<float> padBounds(juce::Rectangle<float> area, int cell);
+    /** The voice under `point` in a Pads page filling `area`, or -1. */
+    static int padVoiceAt(juce::Rectangle<float> area, juce::Point<float> point);
+
+    /** Whether the computer keys play the kit: only while the plugin window's
+        keyboard button has handed them over and the panel has the focus.
+    */
+    bool areKeysPlaying() const;
+
+    // Keys and pads (the map is drums::InputMap::shared()) --------------------
+    /** What a key given to `voice` plays: the drum's articulation as set on the
+        panel when it is the drum's first voice - the snare's key plays the
+        sidestick once that is picked - otherwise `voice` itself.
+    */
+    int voicePlayedFor(int voice) const;
+    /** The key that plays `voice` now, or 0. */
+    int keyPlaying(int voice) const;
+    /** The next key pressed becomes `voice`'s - Backspace takes its key away,
+        Escape gives up. -1 stops listening.
+    */
+    void listenForKey(int voice);
+    int getKeyListenVoice() const noexcept { return keyListenVoice; }
+    /** Plays one voice as a click on its pad does. */
+    void strikeVoice(int voice, float velocity);
+
+    class Knob;
+    class Fader;
+    struct Style;
+
+private:
+    class Content;
+    class KitBar;
+    class TabButton;
+    class Stage;
+    class PadsPage;
+    class InstrumentPanel;
+    class MixerStrip;
+    class Readouts;
+    class IconButton;
+    struct Parts;
+
+    void timerCallback() override;
+    void choosePiece(int piece);
+    void setArticulation(int piece, int articulation);
+    void showSizeMenu();
+
+    DrumsProcessor& drums;
+    std::unique_ptr<Style> style;
+    std::unique_ptr<Content> content;
+    std::unique_ptr<Parts> parts;
+    View view = View::kit;
+    float scale = 1.0f;
+
+    int selectedPiece = snarePiece;
+    std::array<int, numPieces> articulation {};
+    std::set<int> keysDown;
+    int keyListenVoice = -1;
+    juce::uint32 shownMapVersion = 0;
+    int shownLearning = -1;
+    bool keysShown = false;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(DrumsEditor)
+};
+
+} // namespace djr

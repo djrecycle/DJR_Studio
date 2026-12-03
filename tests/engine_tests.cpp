@@ -33,6 +33,10 @@
 #include "audio/Metronome.h"
 #include "recording/Recorder.h"
 #include "recording/SampleCapture.h"
+#include "plugins/DrumsProcessor.h"
+#include "plugins/drums/DrumInputMap.h"
+#include "plugins/PluginKeyboard.h"
+#include "ui/DrumsEditor.h"
 #include "plugins/Lv2TtlInspector.h"
 #include "plugins/Lv2UiLibraryPinning.h"
 #include "plugins/PluginDialogGuard.h"
@@ -405,6 +409,11 @@ namespace
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
+
+    // The drums' keys and pads are the user's own, in their settings: the
+    // tests keep theirs in a file of their own.
+    const auto drumsInputFile = juce::File::createTempFile("drums-input.json");
+    djr::drums::InputMap::useFileForShared(drumsInputFile);
 
     djr::Mixer mixer;
     mixer.prepare(sampleRate, blockSize);
@@ -6214,6 +6223,796 @@ int main()
         check(shell.getPreferredBounds() == preferred, "parameter panel: growing the window leaves its preferred size alone");
     }
 
+    // --- DJR Drums: the engine ---------------------------------------------
+    {
+        namespace dr = djr::drums;
+        constexpr double rate = 48000.0;
+
+        struct Hit { int at; int note; float velocity; juce::uint8 controller = 0; };
+
+        // Rendered block by block, as a host would, with each hit on its own sample.
+        const auto render = [&] (dr::DrumEngine& engine, const dr::Settings& settings, std::vector<Hit> hits, int length)
+        {
+            juce::AudioBuffer<float> out(2, length);
+            out.clear();
+            juce::AudioBuffer<float> block(2, 512);
+
+            for (int start = 0; start < length; start += 512)
+            {
+                const auto size = juce::jmin(512, length - start);
+                juce::AudioBuffer<float> view(block.getArrayOfWritePointers(), 2, size);
+                juce::MidiBuffer midi;
+
+                for (const auto& hit : hits)
+                    if (hit.at >= start && hit.at < start + size)
+                        midi.addEvent(hit.controller != 0 ? juce::MidiMessage::controllerEvent(10, hit.controller, 0)
+                                                          : juce::MidiMessage::noteOn(10, hit.note, hit.velocity),
+                                      hit.at - start);
+
+                engine.process(view, midi, settings);
+
+                for (int channel = 0; channel < 2; ++channel)
+                    out.copyFrom(channel, start, view, channel, 0, size);
+            }
+
+            return out;
+        };
+
+        const auto peak = [] (const juce::AudioBuffer<float>& buffer, int channel = -1, int from = 0, int to = -1)
+        {
+            to = to < 0 ? buffer.getNumSamples() : to;
+            float result = 0.0f;
+
+            for (int c = 0; c < buffer.getNumChannels(); ++c)
+                if (channel < 0 || c == channel)
+                    result = juce::jmax(result, buffer.getMagnitude(c, from, to - from));
+
+            return result;
+        };
+
+        const auto rms = [] (const juce::AudioBuffer<float>& buffer, double from, double to)
+        {
+            const auto a = static_cast<int>(from * rate), b = static_cast<int>(to * rate);
+            return buffer.getRMSLevel(0, a, b - a);
+        };
+
+        const auto fresh = [&] { dr::DrumEngine engine; engine.prepare(rate); return engine; };
+        const dr::Settings defaults;
+
+        bool everyVoiceSounds = true, everyVoiceInRange = true;
+        juce::String quiet;
+
+        for (int voice = 0; voice < dr::numVoices; ++voice)
+        {
+            auto engine = fresh();
+            const auto out = render(engine, defaults, { { 0, dr::noteForVoice(voice), 1.0f } }, 48000);
+            const auto loudest = peak(out);
+            everyVoiceSounds = everyVoiceSounds && loudest > 0.05f;
+            everyVoiceInRange = everyVoiceInRange && std::isfinite(loudest) && loudest < 1.6f;
+
+            if (loudest <= 0.05f)
+                quiet << dr::voiceName(voice) << " ";
+        }
+
+        check(everyVoiceSounds, "drums: every pad sounds on its own General MIDI note " + quiet);
+        check(everyVoiceInRange, "drums: and none of them is out of range at full strength");
+        check(dr::voiceForNote(36) == dr::kick && dr::voiceForNote(38) == dr::snare && dr::voiceForNote(42) == dr::closedHat
+                  && dr::voiceForNote(46) == dr::openHat && dr::voiceForNote(49) == dr::crash,
+              "drums: kick, snare and hats sit where General MIDI puts them");
+
+        {
+            auto engine = fresh();
+            check(peak(render(engine, defaults, { { 0, 60, 1.0f } }, 4800)) == 0.0f, "drums: a note outside the kit is silent");
+        }
+
+        {
+            auto engine = fresh();
+            const auto out = render(engine, defaults, { { 812, dr::noteForVoice(dr::kick), 1.0f } }, 2048);
+            int first = -1;
+
+            for (int i = 0; i < out.getNumSamples() && first < 0; ++i)
+                if (std::abs(out.getSample(0, i)) > 1.0e-7f)
+                    first = i;
+
+            check(first == 812, "drums: a hit lands on its own sample, not on its block's start (got " + juce::String(first) + ")");
+        }
+
+        {
+            auto loud = fresh(), soft = fresh();
+            const auto snare = dr::noteForVoice(dr::snare);
+            const auto full = peak(render(loud, defaults, { { 0, snare, 1.0f } }, 9600));
+            const auto gentle = peak(render(soft, defaults, { { 0, snare, 0.3f } }, 9600));
+            check(gentle < full * 0.5f && gentle > 0.0f, "drums: a softer hit is quieter");
+
+            auto flat = defaults;
+            flat.velocitySensitivity = 0.0f;
+            auto a = fresh(), b = fresh();
+            check(std::abs(peak(render(a, flat, { { 0, snare, 1.0f } }, 9600)) - peak(render(b, flat, { { 0, snare, 0.3f } }, 9600))) < 1.0e-4f,
+                  "drums: with no velocity sensitivity every hit is as loud");
+        }
+
+        {
+            const auto open = dr::noteForVoice(dr::openHat), closed = dr::noteForVoice(dr::closedHat);
+            auto alone = fresh(), choked = fresh();
+            const auto ringing = rms(render(alone, defaults, { { 0, open, 1.0f } }, 24000), 0.3, 0.45);
+            const auto stopped = rms(render(choked, defaults, { { 0, open, 1.0f }, { 4800, closed, 1.0f } }, 24000), 0.3, 0.45);
+            check(ringing > 0.01f && stopped < ringing * 0.05f, "drums: a closed hat stops the open one");
+        }
+
+        {
+            const auto snare = dr::noteForVoice(dr::snare);
+            auto shortSettings = defaults, longSettings = defaults;
+            shortSettings.pads[dr::snare].decay = 0.5f;
+            longSettings.pads[dr::snare].decay = 2.0f;
+            auto a = fresh(), b = fresh();
+            check(rms(render(b, longSettings, { { 0, snare, 1.0f } }, 24000), 0.2, 0.4)
+                      > 4.0f * rms(render(a, shortSettings, { { 0, snare, 1.0f } }, 24000), 0.2, 0.4),
+                  "drums: a longer decay rings longer");
+        }
+
+        {
+            const auto crossings = [&] (const juce::AudioBuffer<float>& buffer)
+            {
+                int count = 0;
+
+                for (int i = static_cast<int>(0.15 * rate); i < static_cast<int>(0.3 * rate); ++i)
+                    count += (buffer.getSample(0, i - 1) < 0.0f) != (buffer.getSample(0, i) < 0.0f) ? 1 : 0;
+
+                return count;
+            };
+
+            auto up = defaults;
+            up.pads[dr::kick].tune = 12.0f;
+            auto a = fresh(), b = fresh();
+            const auto plain = crossings(render(a, defaults, { { 0, 36, 1.0f } }, 24000));
+            const auto raised = crossings(render(b, up, { { 0, 36, 1.0f } }, 24000));
+            check(raised > plain * 1.8f && raised < plain * 2.2f, "drums: tuning a pad up an octave doubles its pitch ("
+                  + juce::String(plain) + " -> " + juce::String(raised) + ")");
+        }
+
+        {
+            auto left = defaults, off = defaults;
+            left.pads[dr::clap].pan = -1.0f;
+            off.pads[dr::clap].levelDb = -40.0f;
+            const auto clap = dr::noteForVoice(dr::clap);
+            auto a = fresh(), b = fresh(), c = fresh();
+            const auto panned = render(a, left, { { 0, clap, 1.0f } }, 9600);
+            const auto centred = render(b, defaults, { { 0, clap, 1.0f } }, 9600);
+            check(peak(panned, 1) < peak(panned, 0) * 0.01f, "drums: a pad panned hard left is only on the left");
+            check(std::abs(peak(centred, 0) - peak(centred, 1)) < 1.0e-5f, "drums: a centred pad is even on both sides");
+            check(peak(render(c, off, { { 0, clap, 1.0f } }, 9600)) == 0.0f, "drums: a pad turned all the way down is silent");
+        }
+
+        {
+            std::vector<Hit> pattern;
+
+            for (int step = 0; step < 32; ++step)
+                pattern.push_back({ step * 3000, dr::noteForVoice(step % dr::numVoices), 0.5f + 0.5f * static_cast<float>(step % 3) / 2.0f });
+
+            auto a = fresh(), b = fresh();
+            const auto first = render(a, defaults, pattern, 96000);
+            b.reset();
+            const auto second = render(b, defaults, pattern, 96000);
+            bool same = true;
+
+            for (int c = 0; c < 2; ++c)
+                for (int i = 0; i < first.getNumSamples() && same; ++i)
+                    same = first.getSample(c, i) == second.getSample(c, i);
+
+            check(same, "drums: the same pattern renders the same, noise and all");
+        }
+
+        {
+            auto engine = fresh();
+            const auto out = render(engine, defaults, { { 0, dr::noteForVoice(dr::crash), 1.0f }, { 4800, 0, 0.0f, 120 } }, 9600);
+            check(peak(out, -1, 4800 + 480) == 0.0f && engine.getNumActiveVoices() == 0,
+                  "drums: all-sound-off silences a ringing cymbal within ten milliseconds");
+        }
+
+        {
+            auto engine = fresh();
+            std::vector<Hit> roll;
+
+            for (int i = 0; i < 200; ++i)
+                roll.push_back({ i * 120, dr::noteForVoice(i % 2 == 0 ? dr::crash : dr::ride), 1.0f });
+
+            const auto out = render(engine, defaults, roll, 48000);
+            check(engine.getNumActiveVoices() <= dr::DrumEngine::maxVoices && peak(out) < 2.0f,
+                  "drums: a fast roll does not pile voices up or blow up");
+        }
+
+        {
+            // What a busy pattern costs: four bars of every pad on sixteenths.
+            auto engine = fresh();
+            std::vector<Hit> busy;
+
+            for (int step = 0; step < 64; ++step)
+                for (int voice = 0; voice < dr::numVoices; voice += 2)
+                    busy.push_back({ step * 6000, dr::noteForVoice(voice + (step % 2)), 0.8f });
+
+            const auto started = juce::Time::getMillisecondCounterHiRes();
+            render(engine, defaults, busy, 64 * 6000);
+            const auto took = juce::Time::getMillisecondCounterHiRes() - started;
+            std::cout << "DIAG drums: 8 s of a busy pattern rendered in " << took << " ms\n";
+            check(took < 8000.0 * 0.25, "drums: a busy pattern takes well under a quarter of real time");
+        }
+    }
+
+    // --- DJR Drums: the plugin ---------------------------------------------
+    {
+        djr::DrumsProcessor drums;
+        check(drums.getParameters().size() == djr::DrumsProcessor::numParams && djr::DrumsProcessor::numParams == 13 * 5 + 2 + 10 * 4 + 1,
+              "drums plugin: five knobs for each of thirteen pads, the kit's two, four per mixer strip and the master's mute");
+
+        juce::StringArray ids;
+
+        for (int i = 0; i < djr::DrumsProcessor::numParams; ++i)
+            ids.addIfNotAlreadyThere(djr::DrumsProcessor::paramId(i));
+
+        check(ids.size() == djr::DrumsProcessor::numParams && ! ids.contains({}), "drums plugin: every parameter has an id of its own");
+        check(djr::DrumsProcessor::paramId(djr::DrumsProcessor::paramIndex(djr::drums::kick, djr::DrumsProcessor::tune)) == "kick_tune",
+              "drums plugin: ids read the way a project stores them");
+
+        auto& tuneKnob = drums.getParam(djr::DrumsProcessor::paramIndex(djr::drums::snare, djr::DrumsProcessor::tune));
+        auto& panKnob = drums.getParam(djr::DrumsProcessor::paramIndex(djr::drums::ride, djr::DrumsProcessor::pan));
+        tuneKnob.setValueNotifyingHost(tuneKnob.convertTo0to1(-5.0f));
+        panKnob.setValueNotifyingHost(panKnob.convertTo0to1(0.4f));
+        check(std::abs(drums.getSettings().pads[djr::drums::snare].tune + 5.0f) < 0.06f, "drums plugin: a knob reaches the engine's settings");
+
+        juce::MemoryBlock saved;
+        drums.getStateInformation(saved);
+        djr::DrumsProcessor reopened;
+        reopened.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        check(std::abs(reopened.getSettings().pads[djr::drums::snare].tune + 5.0f) < 0.06f
+                  && std::abs(reopened.getSettings().pads[djr::drums::ride].pan - 0.4f) < 0.011f
+                  && std::abs(reopened.getSettings().pads[djr::drums::kick].decay - 1.0f) < 0.011f,
+              "drums plugin: its state saves and opens again");
+
+        juce::XmlElement partial("DJRDrums");
+        partial.setAttribute("snare_tune", 3.0);
+        partial.setAttribute("from_the_future", 1.0);
+        juce::MemoryBlock partialData;
+        juce::AudioProcessor::copyXmlToBinary(partial, partialData);
+        reopened.setStateInformation(partialData.getData(), static_cast<int>(partialData.getSize()));
+        check(std::abs(reopened.getSettings().pads[djr::drums::snare].tune - 3.0f) < 0.06f
+                  && std::abs(reopened.getSettings().pads[djr::drums::ride].pan) < 0.011f,
+              "drums plugin: a state missing knobs gives them their defaults, and unknown ones are skipped");
+
+        const auto description = djr::DrumsProcessor::getDescription();
+        check(djr::DrumsProcessor::matches(description) && description.isInstrument && description.pluginFormatName == "DJR"
+                  && ! djr::SynthProcessor::matches(description) && description.uniqueId != djr::SynthProcessor::getDescription().uniqueId,
+              "drums plugin: it describes itself as its own built-in instrument");
+
+        drums.prepareToPlay(48000.0, 512);
+        juce::AudioBuffer<float> out(2, 512);
+        juce::MidiBuffer midi;
+        midi.addEvent(juce::MidiMessage::noteOn(10, 36, 1.0f), 0);
+        drums.processBlock(out, midi);
+        check(out.getMagnitude(0, 0, 512) > 0.05f, "drums plugin: a kick note plays through the plugin");
+    }
+
+    // --- DJR Drums: kits -----------------------------------------------------
+    {
+        namespace dr = djr::drums;
+        const auto& factory = dr::getFactoryKits();
+        juce::StringArray names;
+
+        for (const auto& kit : factory)
+            names.add(kit.name);
+
+        check(names == juce::StringArray({ "Standard", "Acoustic-ish", "Lo-fi / Hip-hop", "Electronic / House" }),
+              "drum kits: four factory kits, the plain one first");
+
+        djr::DrumsProcessor drums;
+        const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("djr_drum_kits_test");
+        folder.deleteRecursively();
+        drums.setKitFolder(folder);
+
+        check(drums.getCurrentKit() == 0 && drums.getKitName() == "Standard" && ! drums.isKitModified(),
+              "drum kits: a fresh instance starts on the plain kit, unchanged");
+
+        bool everyKitFits = true;
+
+        for (int i = 0; i < static_cast<int>(factory.size()); ++i)
+        {
+            drums.loadKit(i);
+            const auto loaded = drums.getSettings();
+            const auto& wanted = factory[static_cast<size_t>(i)].settings;
+
+            for (size_t v = 0; v < loaded.pads.size(); ++v)
+                everyKitFits = everyKitFits && std::abs(loaded.pads[v].tune - wanted.pads[v].tune) < 0.06f
+                            && std::abs(loaded.pads[v].decay - wanted.pads[v].decay) < 0.011f
+                            && std::abs(loaded.pads[v].levelDb - wanted.pads[v].levelDb) < 0.06f
+                            && std::abs(loaded.pads[v].pan - wanted.pads[v].pan) < 0.011f;
+
+            everyKitFits = everyKitFits && ! drums.isKitModified() && drums.getCurrentKit() == i;
+        }
+
+        check(everyKitFits, "drum kits: every factory kit loads as written, within the knobs' ranges");
+
+        drums.loadKit(1);
+        auto& decayKnob = drums.getParam(djr::DrumsProcessor::paramIndex(dr::snare, djr::DrumsProcessor::decay));
+        decayKnob.setValueNotifyingHost(decayKnob.convertTo0to1(3.0f));
+        check(drums.isKitModified(), "drum kits: moving a knob marks the kit as changed");
+
+        drums.stepKit(1);
+        check(drums.getCurrentKit() == 2 && ! drums.isKitModified(), "drum kits: the arrow loads the next kit");
+        drums.stepKit(-3);
+        check(drums.getCurrentKit() == static_cast<int>(drums.getKits().size()) - 1, "drum kits: and goes round the ends");
+
+        // The kits sound like what they are called: lo-fi darker than electronic.
+        const auto brightness = [&] (int kit)
+        {
+            djr::DrumsProcessor player;
+            player.setKitFolder(folder);
+            player.loadKit(kit);
+            player.prepareToPlay(48000.0, 512);
+            juce::AudioBuffer<float> out(2, 512);
+            double high = 0.0, all = 0.0;
+
+            for (int block = 0; block < 40; ++block)
+            {
+                juce::MidiBuffer midi;
+
+                if (block == 0)
+                {
+                    midi.addEvent(juce::MidiMessage::noteOn(10, 38, 1.0f), 0);
+                    midi.addEvent(juce::MidiMessage::noteOn(10, 42, 1.0f), 0);
+                }
+
+                player.processBlock(out, midi);
+                const auto* x = out.getReadPointer(0);
+
+                for (int i = 1; i < 512; ++i)
+                {
+                    high += static_cast<double>((x[i] - x[i - 1]) * (x[i] - x[i - 1]));
+                    all += static_cast<double>(x[i] * x[i]);
+                }
+            }
+
+            return high / juce::jmax(1.0e-12, all);
+        };
+
+        const auto lofi = brightness(2), electronic = brightness(3);
+        check(lofi < electronic * 0.8, "drum kits: the lo-fi kit is darker than the electronic one ("
+              + juce::String(lofi, 3) + " < " + juce::String(electronic, 3) + ")");
+
+        drums.loadKit(2);
+        decayKnob.setValueNotifyingHost(decayKnob.convertTo0to1(2.5f));
+        check(drums.saveKit("  My Kit  ") && drums.getKitName() == "My Kit" && ! drums.isKitModified()
+                  && folder.getChildFile("My Kit.djrkit").existsAsFile(),
+              "drum kits: the knobs save as a kit of the user's own");
+        check(drums.getKits().size() == factory.size() + 1 && ! drums.getKits().back().isFactory()
+                  && drums.getCurrentKit() == static_cast<int>(factory.size()),
+              "drum kits: it is listed after the factory kits and is the one loaded");
+
+        djr::DrumsProcessor other;
+        other.setKitFolder(folder);
+        other.loadKit(static_cast<int>(factory.size()));
+        check(std::abs(other.getSettings().pads[dr::snare].decay - 2.5f) < 0.011f, "drum kits: another instance loads the saved kit");
+
+        drums.loadKit(0);
+        check(! drums.saveKit("my kit") && ! drums.saveKit("   "), "drum kits: another kit's name, or none, is refused");
+        drums.loadKit(static_cast<int>(factory.size()));
+        check(drums.saveKit("My Kit"), "drum kits: saving the loaded kit again updates it");
+
+        drums.loadKit(2);
+        juce::MemoryBlock saved;
+        drums.getStateInformation(saved);
+        djr::DrumsProcessor reopened;
+        reopened.setKitFolder(folder);
+        reopened.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        check(reopened.getKitName() == "Lo-fi / Hip-hop" && reopened.getCurrentKit() == 2 && ! reopened.isKitModified(),
+              "drum kits: a project remembers its kit, unchanged");
+
+        check(! drums.deleteKit(0) && drums.deleteKit(static_cast<int>(factory.size()))
+                  && drums.getKits().size() == factory.size() && ! folder.getChildFile("My Kit.djrkit").existsAsFile(),
+              "drum kits: the user's kit can be deleted, a factory one cannot");
+
+        auto custom = dr::getFactoryKits()[3].settings;
+        custom.pads[dr::ride].tune = 4.5f;
+        const auto back = dr::settingsFromXml(*dr::settingsToXml(custom));
+        check(std::abs(back.pads[dr::ride].tune - 4.5f) < 1.0e-5f && std::abs(back.velocitySensitivity - custom.velocitySensitivity) < 1.0e-5f,
+              "drum kits: a kit reads back as it was written");
+
+        folder.deleteRecursively();
+    }
+
+    // --- DJR Drums: the mixer ----------------------------------------------
+    {
+        namespace dr = djr::drums;
+        const auto renderHit = [] (const dr::Settings& settings, int voice, int length = 9600)
+        {
+            dr::DrumEngine engine;
+            engine.prepare(48000.0);
+            juce::AudioBuffer<float> out(2, length);
+            juce::MidiBuffer midi;
+            midi.addEvent(juce::MidiMessage::noteOn(10, dr::noteForVoice(voice), 1.0f), 0);
+            engine.process(out, midi, settings);
+            return out;
+        };
+        const auto loudest = [] (const juce::AudioBuffer<float>& b, int channel = -1)
+        {
+            return channel < 0 ? b.getMagnitude(0, b.getNumSamples()) : b.getMagnitude(channel, 0, b.getNumSamples());
+        };
+
+        dr::Settings plain;
+        const auto snare = loudest(renderHit(plain, dr::snare));
+
+        check(dr::noteForVoice(dr::crash2) == 57 && loudest(renderHit(plain, dr::crash2, 24000)) > 0.02f,
+              "drums mixer: the second crash sounds on General MIDI's Crash 2, note 57");
+
+        bool everyVoiceHasAChannel = true;
+
+        for (int voice = 0; voice < dr::numVoices; ++voice)
+            everyVoiceHasAChannel = everyVoiceHasAChannel && juce::isPositiveAndBelow(dr::channelForVoice(voice), static_cast<int>(dr::numChannels));
+
+        check(everyVoiceHasAChannel && dr::channelForVoice(dr::rim) == dr::snareChannel && dr::channelForVoice(dr::openHat) == dr::hatChannel
+                  && dr::channelForVoice(dr::crash2) == dr::crashChannel && dr::channelForVoice(dr::tomLow) == dr::floorChannel,
+              "drums mixer: every voice goes through a channel; rim with snare, both hats, both crashes together");
+
+        auto muted = plain;
+        muted.channels[dr::snareChannel].mute = true;
+        check(loudest(renderHit(muted, dr::snare)) == 0.0f && loudest(renderHit(muted, dr::kick)) > 0.02f,
+              "drums mixer: a muted channel is silent, the others are not");
+
+        auto soloed = plain;
+        soloed.channels[dr::kickChannel].solo = true;
+        check(loudest(renderHit(soloed, dr::snare)) == 0.0f && loudest(renderHit(soloed, dr::kick)) > 0.02f,
+              "drums mixer: a soloed channel silences every one that is not");
+
+        auto lowered = plain;
+        lowered.channels[dr::snareChannel].levelDb = -6.0f;
+        const auto ratio = loudest(renderHit(lowered, dr::snare)) / snare;
+        check(ratio > 0.48f && ratio < 0.52f, "drums mixer: a fader at -6 dB halves its channel (" + juce::String(ratio, 3) + ")");
+
+        auto bottom = plain;
+        bottom.channels[dr::snareChannel].levelDb = -60.0f;
+        check(loudest(renderHit(bottom, dr::snare)) == 0.0f, "drums mixer: a fader at the bottom is off");
+
+        auto panned = plain;
+        panned.channels[dr::snareChannel].pan = -1.0f;
+        const auto hardLeft = renderHit(panned, dr::snare);
+        check(loudest(hardLeft, 1) == 0.0f && std::abs(loudest(hardLeft, 0) - loudest(renderHit(plain, dr::snare), 0)) < 1.0e-4f,
+              "drums mixer: a channel panned left keeps its left side and loses its right");
+
+        auto masterDown = plain;
+        masterDown.masterDb = -6.0f;
+        const auto masterRatio = loudest(renderHit(masterDown, dr::snare)) / snare;
+        auto masterMuted = plain;
+        masterMuted.masterMute = true;
+        check(masterRatio > 0.48f && masterRatio < 0.52f && loudest(renderHit(masterMuted, dr::snare)) == 0.0f,
+              "drums mixer: the master fader and mute act on everything");
+
+        // Muting a ringing cymbal fades it over one chunk rather than cutting it.
+        {
+            auto rideMuted = plain;
+            rideMuted.channels[dr::rideChannel].mute = true;
+            dr::DrumEngine engine;
+            engine.prepare(48000.0);
+            juce::AudioBuffer<float> first(2, 4800), second(2, 512), after(2, 512);
+            juce::MidiBuffer hit, none;
+            hit.addEvent(juce::MidiMessage::noteOn(10, dr::noteForVoice(dr::ride), 1.0f), 0);
+            engine.process(first, hit, plain);
+            engine.process(second, none, rideMuted);
+            engine.process(after, none, rideMuted);
+            check(second.getMagnitude(0, 0, 16) > 1.0e-3f && second.getMagnitude(0, dr::DrumEngine::chunkSize, 256) == 0.0f
+                      && after.getMagnitude(0, 512) == 0.0f,
+                  "drums mixer: muting a ringing cymbal fades it out over one chunk, then it is silent");
+        }
+
+        {
+            dr::DrumEngine engine;
+            engine.prepare(48000.0);
+            juce::AudioBuffer<float> out(2, 2048);
+            juce::MidiBuffer midi;
+            midi.addEvent(juce::MidiMessage::noteOn(10, 36, 1.0f), 0);
+            engine.process(out, midi, plain);
+            const auto kickPeak = engine.takeChannelPeak(dr::kickChannel);
+            check(kickPeak > 0.05f && engine.takeChannelPeak(dr::snareChannel) == 0.0f && engine.takeChannelPeak(dr::kickChannel) == 0.0f
+                      && engine.takeOutputPeak(0) > 0.05f && engine.getNumActiveVoices() == 1,
+                  "drums mixer: each channel's meter reads its own peak once, and the voices ringing are counted");
+        }
+
+        djr::DrumsProcessor drums;
+        juce::StringArray ids;
+
+        for (int i = 0; i < djr::DrumsProcessor::numParams; ++i)
+            ids.addIfNotAlreadyThere(djr::DrumsProcessor::paramId(i));
+
+        check(ids.size() == djr::DrumsProcessor::numParams && ids.contains("mix_snare_mute") && ids.contains("mix_hihat_level")
+                  && ids.contains("crash2_tune") && ids.contains("masterMute") && ids.contains("kitVolume"),
+              "drums mixer: every strip's controls are parameters, each with its own name");
+
+        auto& snareMute = drums.getParam(djr::DrumsProcessor::mixParam(dr::snareChannel, djr::DrumsProcessor::mixMute));
+        auto& snareFader = drums.getParam(djr::DrumsProcessor::mixParam(dr::snareChannel, djr::DrumsProcessor::mixLevel));
+        snareMute.setValueNotifyingHost(1.0f);
+        snareFader.setValueNotifyingHost(snareFader.convertTo0to1(-9.0f));
+        check(drums.getSettings().channels[dr::snareChannel].mute && std::abs(drums.getSettings().channels[dr::snareChannel].levelDb + 9.0f) < 0.06f,
+              "drums mixer: the strip's parameters reach the sound");
+
+        drums.loadKit(2);
+        check(drums.getSettings().channels[dr::snareChannel].mute && ! drums.isKitModified(),
+              "drums mixer: loading a kit leaves the mixer as it is, and the mixer does not count as changing the kit");
+
+        juce::MemoryBlock saved;
+        drums.setPanelScale(1.25f);
+        drums.getStateInformation(saved);
+        djr::DrumsProcessor reopened;
+        reopened.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        check(reopened.getSettings().channels[dr::snareChannel].mute && std::abs(reopened.getPanelScale() - 1.25f) < 1.0e-4f,
+              "drums mixer: a project keeps its mixer and the panel's size");
+    }
+
+    // --- DJR Drums: strikes on the panel reach the piano roll's track ------
+    {
+        djr::Mixer liveMixer;
+        auto* drumsTrack = liveMixer.addTrack(std::make_unique<djr::MidiTrack>("Drums"));
+        auto* bassTrack = liveMixer.addTrack(std::make_unique<djr::MidiTrack>("Bass"));
+        auto owned = std::make_unique<djr::DrumsProcessor>();
+        auto* kit = owned.get();
+        drumsTrack->setInstrument(std::move(owned));
+        // A new mixer comes with tracks of its own: go by where these landed.
+        const auto drumsIndex = liveMixer.indexOf(drumsTrack);
+        const auto bassIndex = liveMixer.indexOf(bassTrack);
+        for (int i = 0; i < liveMixer.getNumTracks(); ++i)
+            liveMixer.getTrack(i)->setRecordArmed(false);
+
+        liveMixer.setLiveMidiTarget(drumsIndex);
+        check(liveMixer.liveTrackFor(*kit) == drumsIndex,
+              "live drums: a kit loaded as the track's instrument is found on its track when that track is selected");
+        liveMixer.setLiveMidiTarget(bassIndex);
+        check(liveMixer.liveTrackFor(*kit) == -1,
+              "live drums: with another track selected the kit's strikes do not go to it");
+        bassTrack->setRecordArmed(true);
+        liveMixer.setLiveMidiTarget(drumsIndex);
+        check(liveMixer.liveTrackFor(*kit) == -1,
+              "live drums: with another track armed, selecting the drums is not enough");
+        drumsTrack->setRecordArmed(true);
+        check(liveMixer.liveTrackFor(*kit) == drumsIndex, "live drums: an armed drums track takes the strikes");
+
+        djr::DrumsProcessor elsewhere;
+        check(liveMixer.liveTrackFor(elsewhere) == -1, "live drums: a kit on no track is on none");
+    }
+
+    // --- DJR Drums: the panel ----------------------------------------------
+    {
+        using Editor = djr::DrumsEditor;
+        namespace dr = djr::drums;
+        const auto image = Editor::kitImageArea({ 12.0f, 106.0f, 724.0f, 400.0f });
+
+        check(std::abs(image.getHeight() - 400.0f) < 0.01f && std::abs(image.getCentreX() - 374.0f) < 0.01f
+                  && std::abs(image.getWidth() / image.getHeight() - 1000.0f / 620.0f) < 1.0e-3f,
+              "drums panel: the kit picture fills the stage's height, in the middle, at its own shape");
+
+        bool everyPieceAnswers = true;
+        juce::String wrong;
+        juce::Array<int> voices;
+
+        for (int piece = 0; piece < Editor::numPieces; ++piece)
+        {
+            const auto& p = Editor::getPieces()[static_cast<size_t>(piece)];
+
+            for (auto voice : p.voices)
+                voices.addIfNotAlreadyThere(voice);
+
+            if (p.width > 0.0f && Editor::pieceAt(image, Editor::pieceBounds(image, piece).getCentre()) != piece)
+            {
+                everyPieceAnswers = false;
+                wrong << p.name << " ";
+            }
+        }
+
+        check(everyPieceAnswers, "drums panel: clicking the middle of each drum and cymbal in the picture picks it " + wrong);
+        check(voices.size() == dr::numVoices, "drums panel: between the drums and their articulations, every voice can be played");
+        check(Editor::pieceAt(image, image.getTopLeft() + juce::Point<float>(4.0f, 4.0f)) == -1
+                  && Editor::pieceAt(image, { image.getX() + image.getWidth() * 0.5f, image.getY() + image.getHeight() * 0.05f }) == -1,
+              "drums panel: the space between them picks nothing");
+        check(Editor::pieceForVoice(dr::rim) == Editor::snarePiece && Editor::pieceForVoice(dr::openHat) == Editor::hatPiece
+                  && Editor::pieceForVoice(dr::crash2) == Editor::crash2Piece && Editor::getPieces()[Editor::clapPiece].width == 0.0f,
+              "drums panel: the rim is the snare's, the open hat the hat's; the clap is on the Pads page only");
+
+        {
+            const juce::String keys = "QWEASDZXC";
+            const std::array<int, 9> keyVoices { dr::crash, dr::crash2, dr::ride, dr::tomHigh, dr::tomMid, dr::tomLow, dr::kick, dr::snare, dr::closedHat };
+            const dr::InputMap fresh;
+            bool everyKey = true;
+
+            for (int i = 0; i < keys.length(); ++i)
+                everyKey = everyKey && fresh.voiceForKey(keys[i]) == keyVoices[static_cast<size_t>(i)]
+                           && fresh.voiceForKey(juce::CharacterFunctions::toLowerCase(keys[i])) == keyVoices[static_cast<size_t>(i)];
+
+            check(everyKey && fresh.voiceForKey('P') == -1 && fresh.getPad(dr::kick) == dr::InputMap::noPad && fresh.isDefault(),
+                  "drum keys: by default Q W E / A S D / Z X C play the design's drums, and no pad is set");
+        }
+
+        // --- DJR Drums: keys and pads of the user's own -------------------
+        {
+            dr::InputMap map;
+            check(map.setKey(dr::kick, 'p') && map.getKey(dr::kick) == 'P' && map.voiceForKey('p') == dr::kick && map.voiceForKey('Z') == -1,
+                  "drum keys: a drum takes a new key, either case, and lets the old one go");
+            check(map.setKey(dr::clap, 'P') && map.getKey(dr::kick) == dr::InputMap::noKey && map.voiceForKey('P') == dr::clap,
+                  "drum keys: a key given to another drum is taken from the first - one key, one drum");
+            check(! map.setKey(dr::kick, juce::KeyPress::escapeKey) && ! map.setKey(dr::kick, juce::KeyPress::backspaceKey)
+                      && map.setKey(dr::kick, '1') && map.voiceForKey('1') == dr::kick,
+                  "drum keys: Escape and Backspace are kept for the panel; a number key will do");
+
+            const auto pad = dr::InputMap::padSource(10, 44);
+            check(pad == 9 * 128 + 44 && dr::InputMap::padSource(0, 44) == dr::InputMap::noPad && dr::InputMap::padSource(10, 128) == dr::InputMap::noPad
+                      && dr::InputMap::padName(pad) == juce::String::fromUTF8("Ch 10 \xc2\xb7 G#1"),
+                  "drum pads: a pad is its channel and note, named as the piano roll names notes");
+
+            check(! map.learnFrom(pad) && map.voiceForPad(pad) == -1, "drum pads: a pad struck while nothing is learning changes nothing");
+            map.startLearning(dr::kick);
+            check(map.getLearningVoice() == dr::kick && map.learnFrom(pad) && map.getPad(dr::kick) == pad && map.getLearningVoice() == -1,
+                  "drum pads: learning, the next pad struck becomes the drum's, and learning ends");
+            map.startLearning(dr::snare);
+            map.learnFrom(pad);
+            check(map.getPad(dr::snare) == pad && map.getPad(dr::kick) == dr::InputMap::noPad,
+                  "drum pads: a pad learned for another drum is taken from the first");
+
+            const auto file = juce::File::createTempFile("drums-input-check.json");
+            const auto versionBefore = map.getVersion();
+            map.setPad(dr::crash2, dr::InputMap::padSource(1, 49));
+            check(map.getVersion() != versionBefore && map.save(file), "drum pads: a change is counted, and the map is written");
+
+            dr::InputMap loaded;
+            check(loaded.load(file) && loaded.getKey(dr::clap) == 'P' && loaded.getKey(dr::kick) == '1' && loaded.getPad(dr::snare) == pad
+                      && loaded.getPad(dr::crash2) == dr::InputMap::padSource(1, 49) && loaded.getKey(dr::snare) == 'X' && ! loaded.isDefault(),
+                  "drum keys: keys and pads come back as they were saved");
+
+            loaded.fromVar(juce::JSON::parse(R"({"kick":{"key":81},"crash":{"channel":99,"note":3}})"));
+            check(loaded.getKey(dr::kick) == 'Q' && loaded.getKey(dr::crash) == dr::InputMap::noKey && loaded.getPad(dr::crash) == dr::InputMap::noPad
+                      && loaded.getKey(dr::snare) == 'X',
+                  "drum keys: a hand-edited file with a key twice keeps it once, and a bad pad is dropped");
+
+            loaded.resetToDefaults();
+            check(loaded.isDefault(), "drum keys: reset puts back Q W E / A S D / Z X C and clears the pads");
+            file.deleteFile();
+        }
+
+        // --- DJR Drums: pads remapped before they are heard and recorded --
+        {
+            juce::AudioDeviceManager devices;
+            djr::Transport padTransport;
+            djr::MidiEngine midi(devices, padTransport);
+            std::array<int, djr::MidiEngine::numNoteSources> table;
+            table.fill(-1);
+            table[static_cast<size_t>(dr::InputMap::padSource(10, 44))] = dr::noteForVoice(dr::kick);
+            midi.setHardwareNoteMap(table);
+            midi.setRecordingArmed(true);
+
+            const auto before = midi.getHardwareNoteCount();
+            padTransport.setPositionBeats(1.0);
+            midi.receiveHardwareMessage(juce::MidiMessage::noteOn(10, 44, 0.9f));
+            padTransport.setPositionBeats(1.25);
+            midi.receiveHardwareMessage(juce::MidiMessage::noteOff(10, 44));
+            midi.receiveHardwareMessage(juce::MidiMessage::noteOn(1, 44, 0.9f));
+            midi.receiveHardwareMessage(juce::MidiMessage::noteOff(1, 44));
+            const auto recorded = midi.takeRecordedNotes();
+
+            check(recorded.size() == 2 && recorded[0].pitch == dr::noteForVoice(dr::kick) && recorded[1].pitch == 44,
+                  "drum pads: a mapped pad is recorded as the drum it plays; the same note on another channel stays itself");
+            check(midi.getHardwareNoteCount() == before + 2 && midi.getLastHardwareSource() == dr::InputMap::padSource(1, 44),
+                  "drum pads: what the controller sent is kept as it sent it, for learning");
+
+            midi.clearHardwareNoteMap();
+            midi.receiveHardwareMessage(juce::MidiMessage::noteOn(10, 44, 0.9f));
+            midi.receiveHardwareMessage(juce::MidiMessage::noteOff(10, 44));
+            const auto cleared = midi.takeRecordedNotes();
+            check(cleared.size() == 1 && cleared[0].pitch == 44, "drum pads: with the map cleared a pad is its own note again");
+        }
+
+        const juce::Rectangle<float> padArea(12.0f, 106.0f, 724.0f, 400.0f);
+        bool everyPad = true;
+        juce::Array<int> padVoices;
+
+        for (int cell = 0; cell < Editor::padColumns * Editor::padRows; ++cell)
+        {
+            const auto voice = Editor::getPadOrder()[static_cast<size_t>(cell)];
+            everyPad = everyPad && Editor::padVoiceAt(padArea, Editor::padBounds(padArea, cell).getCentre()) == voice;
+
+            if (voice >= 0)
+                padVoices.addIfNotAlreadyThere(voice);
+        }
+
+        check(everyPad && padVoices.size() == dr::numVoices, "drums panel: each pad strikes its own voice, and every voice has one");
+        check(Editor::padVoiceAt(padArea, { Editor::padBounds(padArea, 0).getRight() + 5.0f, Editor::padBounds(padArea, 0).getCentreY() }) == -1,
+              "drums panel: the gap between pads strikes nothing");
+
+        check(juce::approximatelyEqual(Editor::fitScale(2000), 1.0f) && Editor::fitScale(724) < 0.85f
+                  && Editor::designHeight * Editor::fitScale(724) + 100 <= 724 && Editor::fitScale(300) == 0.75f,
+              "drums panel: it opens whole on a laptop's screen, at full size where there is room");
+
+        check(djr::PluginKeyboard::ownPanelHasKeys(true, false) && ! djr::PluginKeyboard::ownPanelHasKeys(false, false)
+                  && ! djr::PluginKeyboard::ownPanelHasKeys(true, true),
+              "drums panel: with the keyboard button on, the panel has the keys while it has the focus and no text box does");
+
+        djr::DrumsProcessor drums;
+        drums.prepareToPlay(48000.0, 512);
+        juce::AudioBuffer<float> out(2, 512);
+        juce::MidiBuffer none;
+        drums.hitPad(dr::snare, 0.9f);
+        drums.processBlock(out, none);
+        check(out.getMagnitude(0, 0, 512) > 0.02f && drums.getHitCount(dr::snare) == 1
+                  && std::abs(drums.getLastHitVelocity(dr::snare) - 0.9f) < 0.01f,
+              "drums panel: a pad struck on the panel sounds and lights up");
+
+        juce::MidiBuffer song;
+        song.addEvent(juce::MidiMessage::noteOn(10, 42, 0.5f), 100);
+        drums.processBlock(out, song);
+        drums.processBlock(out, none);
+        check(drums.getHitCount(dr::closedHat) == 1 && drums.getHitCount(dr::snare) == 1,
+              "drums panel: a note from the song lights its pad too, once");
+
+        {
+            djr::DrumsProcessor routed;
+            std::vector<std::pair<int, float>> sent;
+            routed.onPanelStrike = [&] (int voice, float velocity) { sent.emplace_back(voice, velocity); };
+            routed.prepareToPlay(48000.0, 512);
+            routed.strikeFromPanel(dr::kick, 0.7f);
+            routed.processBlock(out, none);
+            check(sent.size() == 1 && sent[0].first == dr::kick && std::abs(sent[0].second - 0.7f) < 1.0e-6f && routed.getHitCount(dr::kick) == 0,
+                  "drums panel: with the app listening, a strike on the panel goes to it, to be played as a key would");
+        }
+
+        std::unique_ptr<juce::AudioProcessorEditor> panel(drums.createEditorIfNeeded());
+        auto* editor = dynamic_cast<Editor*>(panel.get());
+        check(editor != nullptr && editor->getView() == Editor::View::kit && editor->getSelectedVoice() == dr::snare
+                  && editor->getWidth() == juce::roundToInt(Editor::designWidth * editor->getScale()),
+              "drums panel: it opens on the kit, on the snare, at a size that fits");
+
+        if (editor != nullptr)
+        {
+            editor->selectVoice(dr::openHat);
+            editor->strikePiece(Editor::hatPiece, 0.8f);
+            drums.processBlock(out, none);
+            check(editor->getSelectedVoice() == dr::openHat && drums.getHitCount(dr::openHat) == 1 && drums.getHitCount(dr::closedHat) == 1,
+                  "drums panel: the hi-hat set to Open plays the open hat");
+
+            editor->showView(Editor::View::pads);
+            editor->selectVoice(dr::clap);
+            check(editor->getView() == Editor::View::pads && editor->getSelectedVoice() == dr::clap,
+                  "drums panel: it switches to the pads and to a voice that is only there");
+
+            editor->setScale(1.25f);
+            check(editor->getWidth() == juce::roundToInt(Editor::designWidth * 1.25f) && editor->getHeight() == juce::roundToInt(Editor::designHeight * 1.25f),
+                  "drums panel: it can be drawn larger, as a whole");
+
+            const auto before = drums.getHitCount(dr::kick);
+            check(! editor->keyPressed(juce::KeyPress('z')) && (drums.processBlock(out, none), drums.getHitCount(dr::kick) == before),
+                  "drums panel: without the keyboard button the keys are left to the rest of the app");
+
+            {
+                auto& shared = dr::InputMap::shared();
+                shared.resetToDefaults();
+                editor->listenForKey(dr::kick);
+                check(editor->getKeyListenVoice() == dr::kick && editor->keyPressed(juce::KeyPress('m'))
+                          && shared.getKey(dr::kick) == 'M' && editor->getKeyListenVoice() == -1 && editor->keyPlaying(dr::kick) == 'M',
+                      "drums panel: Set, then a key - the kick is played by it from then on");
+
+                editor->listenForKey(dr::kick);
+                editor->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
+                check(shared.getKey(dr::kick) == 'M' && editor->getKeyListenVoice() == -1, "drums panel: Escape gives up and keeps the key");
+
+                editor->listenForKey(dr::kick);
+                editor->keyPressed(juce::KeyPress(juce::KeyPress::backspaceKey));
+                check(shared.getKey(dr::kick) == dr::InputMap::noKey && editor->keyPlaying(dr::kick) == 0,
+                      "drums panel: Backspace takes the drum's key away");
+
+                editor->selectVoice(dr::rim);
+                check(editor->voicePlayedFor(dr::snare) == dr::rim && editor->keyPlaying(dr::rim) == 'X' && editor->keyPlaying(dr::snare) == 0,
+                      "drums panel: the snare's key plays the sidestick once that is picked, and says so");
+
+                shared.setKey(dr::rim, 'V');
+                check(editor->voicePlayedFor(dr::rim) == dr::rim && editor->keyPlaying(dr::rim) == 'V',
+                      "drums panel: a key of the sidestick's own plays it whatever is picked");
+                shared.resetToDefaults();
+            }
+            drums.editorBeingDeleted(editor);
+        }
+    }
+
     // --- DJR Synth: parameters ----------------------------------------------
     {
         using namespace djr::synth;
@@ -8228,6 +9027,8 @@ int main()
             check(back.getSettings() == settings, "eq: the project file carries each track's EQ");
         }
     }
+
+    drumsInputFile.deleteFile();
 
     std::cout << (failures == 0 ? "\nAll engine tests passed\n"
                                 : "\n" + std::to_string(failures) + " engine test(s) failed\n");

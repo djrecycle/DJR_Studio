@@ -713,6 +713,35 @@ int Mixer::getLiveMidiTarget() const noexcept
     return liveMidiTarget.load(std::memory_order_acquire);
 }
 
+int Mixer::liveTrackFor(const juce::AudioProcessor& plugin) noexcept
+{
+    int owner = -1;
+    bool anyArmed = false;
+
+    for (int i = 0; i < getNumTracks(); ++i)
+    {
+        auto* track = getTrack(i);
+
+        if (track == nullptr)
+            continue;
+
+        anyArmed = anyArmed || track->isRecordArmed();
+
+        if (track->getInstrument() == &plugin)
+            owner = i;
+
+        for (int p = 0; p < track->getPluginCount(); ++p)
+            if (track->getPlugin(p) == &plugin)
+                owner = i;
+    }
+
+    // The same rule process() routes live MIDI by.
+    if (owner < 0 || (anyArmed ? ! getTrack(owner)->isRecordArmed() : getLiveMidiTarget() != owner))
+        return -1;
+
+    return owner;
+}
+
 int Mixer::indexOf(const Track* track) const noexcept
 {
     for (int i = 0; i < getNumTracks(); ++i)

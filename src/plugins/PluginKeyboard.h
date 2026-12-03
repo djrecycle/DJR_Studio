@@ -38,6 +38,11 @@ public:
     */
     static Step nextStep(bool inWindow, bool inPlugin, bool typingHere) noexcept;
 
+    /** For a panel this app draws itself (DJR Drums'): whether it has the
+        keys, given whether it has the focus and a text box of ours does.
+    */
+    static bool ownPanelHasKeys(bool panelFocused, bool typingHere) noexcept;
+
 private:
     void timerCallback() override;
     void setInUse(bool nowInUse);
