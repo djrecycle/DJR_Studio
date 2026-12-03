@@ -226,6 +226,7 @@ void DrumEngine::start(int voice, float velocity, const Settings& settings) noex
     const auto panAngle = (juce::jlimit(-1.0f, 1.0f, pad.pan) + 1.0f) * juce::MathConstants<float>::pi * 0.25f;
 
     slot.gain = kitHeadroom * velocityGain * dbToGain(pad.levelDb);
+    slot.sampleGain = velocityGain * dbToGain(pad.levelDb);
     slot.panLeft = std::cos(panAngle) * juce::MathConstants<float>::sqrt2;
     slot.panRight = std::sin(panAngle) * juce::MathConstants<float>::sqrt2;
     slot.pitch = std::pow(2.0f, juce::jlimit(-24.0f, 24.0f, pad.tune) / 12.0f);
@@ -234,6 +235,44 @@ void DrumEngine::start(int voice, float velocity, const Settings& settings) noex
 
     // The filters are set once per hit: nothing moves them while it rings.
     const auto p = slot.pitch, t = slot.tone;
+
+    // A sample alongside, or instead of, the synthesis.
+    if (const auto* sample = settings.samples[static_cast<size_t>(voice)];
+        sample != nullptr && sample->audio.getNumSamples() > 1 && sample->audio.getNumChannels() > 0)
+    {
+        const auto blend = juce::jlimit(0.0f, 1.0f, pad.blend);
+        slot.synthShare = 1.0f - blend;
+        slot.sampleShare = blend;
+
+        if (blend > 0.0f)
+        {
+            slot.sample = sample;
+            slot.sampleStep = sample->sampleRate / sampleRate * static_cast<double>(p);
+
+            // Decay below its middle shortens the sample; above it, the sample
+            // plays to its end as recorded.
+            if (slot.decay < 0.999f)
+                slot.sampleFade = static_cast<float>(sample->lengthSeconds() / static_cast<double>(p)) * 0.25f * slot.decay;
+
+            // Tone: the middle leaves it alone; down darkens, up thins it out.
+            if (t < 0.49f)
+            {
+                const auto cutoff = 20000.0f * std::pow(0.04f, (0.5f - t) * 2.0f);
+                slot.toneLeft.setLowPass(sampleRate, cutoff, 0.7f);
+                slot.toneRight.setLowPass(sampleRate, cutoff, 0.7f);
+                slot.toneFiltered = true;
+            }
+            else if (t > 0.51f)
+            {
+                const auto cutoff = 20.0f * std::pow(100.0f, (t - 0.5f) * 2.0f);
+                slot.toneLeft.setHighPass(sampleRate, cutoff, 0.7f);
+                slot.toneRight.setHighPass(sampleRate, cutoff, 0.7f);
+                slot.toneFiltered = true;
+            }
+        }
+    }
+
+    slot.synthRinging = slot.synthShare > 0.0f;
 
     switch (voice)
     {
@@ -256,7 +295,92 @@ void DrumEngine::start(int voice, float velocity, const Settings& settings) noex
     }
 }
 
-bool DrumEngine::render(Slot& slot, float& out) noexcept
+void DrumEngine::dropSample(const Sample* sample) noexcept
+{
+    for (auto& slot : slots)
+        if (slot.sample == sample)
+            slot.sample = nullptr;
+}
+
+bool DrumEngine::render(Slot& slot, float& left, float& right) noexcept
+{
+    left = right = 0.0f;
+    bool ringing = false;
+
+    if (slot.synthRinging)
+    {
+        float synth = 0.0f;
+        slot.synthRinging = renderSynth(slot, synth);
+        synth *= slot.gain * slot.synthShare;
+        left += synth;
+        right += synth;
+        ringing = slot.synthRinging;
+    }
+
+    if (slot.sample != nullptr)
+    {
+        const auto& audio = slot.sample->audio;
+        const auto last = audio.getNumSamples() - 1;
+
+        if (slot.samplePosition >= static_cast<double>(last))
+        {
+            slot.sample = nullptr;
+        }
+        else
+        {
+            const auto index = static_cast<int>(slot.samplePosition);
+            const auto fraction = static_cast<float>(slot.samplePosition - index);
+            const auto read = [&] (int channel)
+            {
+                const auto* data = audio.getReadPointer(channel);
+                return data[index] + (data[index + 1] - data[index]) * fraction;
+            };
+
+            auto l = read(0);
+            auto r = audio.getNumChannels() > 1 ? read(1) : l;
+
+            if (slot.toneFiltered)
+            {
+                l = slot.toneLeft.process(l);
+                r = slot.toneRight.process(r);
+            }
+
+            auto gain = slot.sampleGain * slot.sampleShare;
+            auto over = false;
+
+            if (slot.sampleFade > 0.0f)
+            {
+                const auto envelope = decayEnvelope(static_cast<float>(slot.age) / static_cast<float>(sampleRate), slot.sampleFade);
+                gain *= envelope;
+                over = slot.age > 64 && envelope < 3.0e-5f;
+            }
+
+            left += l * gain;
+            right += r * gain;
+            slot.samplePosition += slot.sampleStep;
+
+            if (over)
+                slot.sample = nullptr;
+            else
+                ringing = true;
+        }
+    }
+
+    if (slot.fadeLeft >= 0)
+    {
+        const auto fade = static_cast<float>(slot.fadeLeft) / static_cast<float>(slot.fadeLength);
+        left *= fade;
+        right *= fade;
+
+        if (--slot.fadeLeft < 0)
+            return false;
+    }
+
+    ++slot.age;
+    return ringing;
+}
+
+bool DrumEngine::renderSynth(Slot& slot, float& out) noexcept
 {
     const auto rate = static_cast<float>(sampleRate);
     const auto seconds = static_cast<float>(slot.age) / rate;
@@ -407,16 +531,6 @@ bool DrumEngine::render(Slot& slot, float& out) noexcept
             return false;
     }
 
-    if (slot.fadeLeft >= 0)
-    {
-        out *= static_cast<float>(slot.fadeLeft) / static_cast<float>(slot.fadeLength);
-
-        if (--slot.fadeLeft < 0)
-            return false;
-    }
-
-    ++slot.age;
-
     // Done once it has fallen below -90 dB, after a moment to get going.
     return ! (slot.age > 64 && envelope < 3.0e-5f);
 }
@@ -433,17 +547,17 @@ void DrumEngine::renderRange(int from, int to) noexcept
 
         for (int i = from; i < to; ++i)
         {
-            float sample = 0.0f;
+            float l = 0.0f, r = 0.0f;
+            const auto ringing = render(slot, l, r);
 
-            if (! render(slot, sample))
+            left[i] += l * slot.panLeft;
+            right[i] += r * slot.panRight;
+
+            if (! ringing)
             {
                 slot.active = false;
                 break;
             }
-
-            sample *= slot.gain;
-            left[i] += sample * slot.panLeft;
-            right[i] += sample * slot.panRight;
         }
     }
 }

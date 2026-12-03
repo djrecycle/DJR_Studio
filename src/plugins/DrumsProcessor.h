@@ -1,6 +1,7 @@
 #pragma once
 
 #include "drums/DrumEngine.h"
+#include "drums/DrumImport.h"
 #include "drums/DrumKits.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -47,7 +48,10 @@ public:
     static constexpr int firstMixParam = velocityParam + 1;
     static constexpr int mixParam(int channel, int field) noexcept { return firstMixParam + channel * numMixFields + field; }
     static constexpr int masterMuteParam = firstMixParam + static_cast<int>(drums::numChannels) * static_cast<int>(numMixFields);
-    static constexpr int numParams = masterMuteParam + 1;
+    /** Each pad's Mix knob: its synthesis against its sample. */
+    static constexpr int firstBlendParam = masterMuteParam + 1;
+    static constexpr int blendParam(int voice) noexcept { return firstBlendParam + voice; }
+    static constexpr int numParams = firstBlendParam + static_cast<int>(drums::numVoices);
 
     /** Saved in projects: never renamed. */
     static juce::String paramId(int index);
@@ -77,6 +81,31 @@ public:
     /** Moves one of the user's kits to the trash; a factory one stays. */
     bool deleteKit(int index);
     void setKitFolder(const juce::File& folder);
+
+    // Samples (message thread) ------------------------------------------------
+    /** Gives a pad a recording to play with its synthesis - how much of each
+        is its Mix knob. Returns why it could not, or nothing.
+    */
+    juce::String loadSample(int voice, const juce::File& file);
+    void clearSample(int voice);
+    /** The file a pad's sample is from, loaded or not; none without one. */
+    juce::File getSampleFile(int voice) const;
+    bool hasSample(int voice) const noexcept;
+    /** A sample the pad should have but could not read - moved or deleted -
+        kept by name so saving does not lose it.
+    */
+    bool isSampleMissing(int voice) const noexcept;
+    const drums::SampleFiles& getSampleFiles() const noexcept { return sampleFiles; }
+    /** Moves on whenever a pad's sample changes, for the panel to notice. */
+    juce::uint32 getSampleVersion() const noexcept { return sampleVersion; }
+
+    /** Makes a whole kit from a folder of samples, an SFZ or an SF2 file (see
+        drums::importKit): each drum matched gets its file, at Mix full and
+        tuned as the source says; the rest go back to their synthesis. An
+        SF2's samples are written under the kit folder's "Samples". Nothing
+        changes when nothing matched - the result's error says why.
+    */
+    drums::ImportResult importKit(const juce::File& source);
 
     // Panel and audio thread --------------------------------------------------
     /** Strikes a pad from the panel, at the start of the next block. Never blocks. */
@@ -136,6 +165,19 @@ private:
     drums::DrumEngine engine;
 
     void refreshKits();
+
+    /** Sets every pad's sample to the files given, reading only what changed. */
+    void applySamples(const drums::SampleFiles& files);
+    /** Swaps a pad's sample with the audio thread out of the way. */
+    void setSampleAudio(int voice, std::unique_ptr<drums::Sample> sample);
+
+    drums::SampleFiles sampleFiles {};
+    std::array<std::unique_ptr<drums::Sample>, drums::numVoices> sampleAudio;
+    /** What processBlock reads: changed only under the lock. */
+    std::array<const drums::Sample*, drums::numVoices> samplePointers {};
+    juce::SpinLock sampleLock;
+    juce::uint32 sampleVersion = 0;
+    drums::SampleFiles kitSamples {};
 
     std::vector<drums::Kit> kits;
     juce::File kitFolder;

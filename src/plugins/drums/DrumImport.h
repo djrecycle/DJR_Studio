@@ -1,0 +1,84 @@
+#pragma once
+
+#include "DrumKits.h"
+
+#include <juce_core/juce_core.h>
+
+#include <array>
+#include <vector>
+
+namespace djr::drums
+{
+
+/** A whole kit read from somewhere else: which file each drum gets.
+
+    Three kinds of source:
+    - a folder of audio files, each matched to a drum by its name (and the
+      names of the folders it is in) - "Kick 01.wav", "SD.wav", "Hats/Open.wav";
+    - an SFZ file, each drum given the region playing its General MIDI note;
+    - an SF2 SoundFont, the same by note from its drum preset, its samples
+      written out as WAV files first, since a pad plays a file.
+
+    A drum nothing matched keeps its synthesis. One file per drum: where a
+    source has several for one - velocity layers, round robins - the loudest
+    layer, or the first by name, is taken.
+*/
+struct ImportResult
+{
+    /** The kit's name, from the folder's or the file's. */
+    juce::String name;
+    SampleFiles samples {};
+    /** Semitones, for a sample recorded at another note than its drum's. */
+    std::array<float, numVoices> tune {};
+    /** Files or regions that fit no drum, for the user to hear about. */
+    juce::StringArray unused;
+    /** Why nothing could be read at all; empty otherwise. */
+    juce::String error;
+
+    int countMatched() const noexcept;
+};
+
+/** The drum a file or folder name points at, or -1. Case and separators do
+    not matter: "Hi-Hat_Open", "hihat open" and "OH" are the same.
+*/
+int voiceForName(const juce::String& name);
+
+/** Every audio file under `folder`, at most three folders down. */
+ImportResult importFolder(const juce::File& folder);
+ImportResult importSfz(const juce::File& file);
+/** `extractTo` is a folder the samples are written into - made if need be,
+    one file per drum used.
+*/
+ImportResult importSf2(const juce::File& file, const juce::File& extractTo);
+/** Whichever of the three `source` is, by what it is. */
+ImportResult importKit(const juce::File& source, const juce::File& extractTo);
+/** Whether `source` is something importKit takes. */
+bool canImport(const juce::File& source);
+
+/** How many drums importing `source` would give samples to, worked out
+    from names and headers alone - no audio read, no file written.
+*/
+int countDrums(const juce::File& source);
+
+/** A kit already on the computer, for the panel to offer by name. */
+struct FoundKit
+{
+    juce::String name;
+    juce::File source;
+    int drums = 0;
+};
+
+/** Where Linux keeps drum kits other programs installed: Hydrogen's kits
+    (the hydrogen-drumkits package), SoundFonts (fluid-soundfont-gm,
+    avldrums.lv2-soundfont...), and the same in the user's home.
+*/
+juce::Array<juce::File> standardKitPlaces();
+
+/** The kits in `places`: each folder of samples, SFZ and SF2 file one level
+    in (an SFZ in its own folder too), each listed once however many links
+    point at it, and only those that would give at least three drums a
+    sample - a guitar kit or a piano SoundFont is left out. By name.
+*/
+std::vector<FoundKit> findKits(const juce::Array<juce::File>& places);
+
+} // namespace djr::drums
