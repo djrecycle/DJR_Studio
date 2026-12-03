@@ -122,6 +122,11 @@ bool DrumsProcessor::matches(const juce::PluginDescription& description)
     return description.fileOrIdentifier == identifier;
 }
 
+bool DrumsProcessor::isStarterFor(const juce::String& trackName)
+{
+    return trackName.trim().equalsIgnoreCase("Drums");
+}
+
 juce::File DrumsProcessor::getDefaultKitFolder()
 {
     return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
