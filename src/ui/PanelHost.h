@@ -46,23 +46,51 @@ public:
     /** Pulls `bounds` onto an edge within reach: the workspace's, or another
         open panel's - flush beside it, a gap away, or lined up with it.
     */
+    /** An edge a panel was just pulled onto, drawn while the drag lasts. */
+    struct SnapGuide
+    {
+        bool vertical = true;   ///< a line at x = position, else at y = position
+        int position = 0;
+        juce::Range<int> span;  ///< how far along the other axis to draw it
+
+        bool operator==(const SnapGuide& other) const noexcept
+        {
+            return vertical == other.vertical && position == other.position && span == other.span;
+        }
+    };
+
+    /** Only edges of panels that face `bounds` - beside it, above or under
+        it - pull; a panel far off along the other axis has nothing to line up
+        with. `guides`, given, receives the edges that pulled.
+    */
     juce::Rectangle<int> snapPanelBounds(const PanelWindow& panel, juce::Rectangle<int> bounds,
-                                         PanelWindow::SnapEdges edges) const;
-    /** How close an edge has to come before it is pulled in. */
-    static constexpr int snapReach = 10;
+                                         PanelWindow::SnapEdges edges,
+                                         juce::Array<SnapGuide>* guides = nullptr) const;
+    /** How close an edge has to come before it is pulled in. 10 px was too
+        little to feel: a normal drag went past before it took hold.
+    */
+    static constexpr int snapReach = 18;
+    /** The guides of the drag in progress, empty when none is. */
+    const juce::Array<SnapGuide>& getSnapGuides() const noexcept { return snapGuides; }
 
     /** Panel positions and states, for saving with the project. */
     juce::var getLayoutState() const;
     void applyLayoutState(const juce::var& state);
 
     void paint(juce::Graphics& g) override;
+    void paintOverChildren(juce::Graphics& g) override;
     void resized() override;
     void mouseDown(const juce::MouseEvent& event) override;
+    void mouseUp(const juce::MouseEvent& event) override;
 
     std::function<void()> onPanelStateChanged;
 
 private:
     void keepPanelOnScreen(PanelWindow& panel);
+    void showSnapGuides(const juce::Array<SnapGuide>& guides);
+    juce::Rectangle<int> guideArea(const SnapGuide& guide) const;
+
+    juce::Array<SnapGuide> snapGuides;
     void notifyStateChanged();
     /** Stretches every panel's restored bounds from `layoutSize` to the host's
         current size, edges scaled rather than sizes so panels that touched

@@ -98,7 +98,21 @@ private:
         PanelWindow& panel;
     };
 
-    std::unique_ptr<juce::ResizableBorderComponent> resizer;
+    /** The resize border. Its top strip lies over the title bar, so a double
+        click there still maximises - it used to fall into the border and be lost.
+    */
+    class BorderResizer final : public juce::ResizableBorderComponent
+    {
+    public:
+        BorderResizer(PanelWindow& owner, juce::ComponentBoundsConstrainer* limits)
+            : juce::ResizableBorderComponent(&owner, limits), panel(owner) {}
+        void mouseDoubleClick(const juce::MouseEvent& event) override;
+
+    private:
+        PanelWindow& panel;
+    };
+
+    std::unique_ptr<BorderResizer> resizer;
     SnappingConstrainer constrainer { *this };
     juce::ComponentDragger dragger;
 
