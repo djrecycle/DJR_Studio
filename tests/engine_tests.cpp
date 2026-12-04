@@ -54,6 +54,7 @@
 #include "ui/SynthEditor.h"
 #include "app/UiScale.h"
 #include "ui/PanelHost.h"
+#include "ui/SlipSnap.h"
 #include "ui/TrackNameEditor.h"
 #include "ui/PanelLayoutMigration.h"
 #include "ui/DJRLookAndFeel.h"
@@ -8873,6 +8874,16 @@ int main()
               "layout: an older project's layout is fitted too, from its panels' extent");
     }
 
+    // --- Slip: the offset inside a clip moves by grid steps ------------------
+    {
+        // Snap 1/4 beat: a 4.85 beat drag leftwards lands on 4.75, not 4.85.
+        check(djr::slipOffsetBeats(0.0, -4.85, 0.25) == 4.75, "slip: the offset lands on the grid");
+        check(djr::slipOffsetBeats(2.0, 0.6, 1.0) == 1.0, "slip: dragged right, earlier material comes in a whole step");
+        check(djr::slipOffsetBeats(2.0, 0.4, 1.0) == 2.0, "slip: under half a step, it stays where it was");
+        check(djr::slipOffsetBeats(1.0, 3.0, 1.0) == 0.0, "slip: never before the start of the source");
+        check(std::abs(djr::slipOffsetBeats(0.0, -4.85, 0.0) - 4.85) < 1.0e-9, "slip: with the snap off it goes anywhere");
+    }
+
     // --- Panels: tidied when one opens or closes, pulled onto edges ---------
     {
         juce::Component aContent, bContent, cContent;
@@ -8923,6 +8934,71 @@ int main()
               "magnet: a resized edge stops a gap short of the panel next to it");
         check(host.snapPanelBounds(*b, { 300, 0, 200, 600 }, rightEdge).getRight() == 500,
               "magnet: and is left alone well short of it");
+
+        // Reach: 15 px off the corner is close enough to feel the pull.
+        check(host.snapPanelBounds(*b, { 15, 14, 250, 300 }, moving).getPosition() == juce::Point<int>(0, 0),
+              "magnet: 15 px from the corner still snaps into it");
+
+        // Only panels that face it pull: c's left edge is a line, but not for a
+        // panel dragged well under c's bottom.
+        {
+            juce::Component tallContent;
+            djr::PanelHost tall;
+            auto& top = tall.addPanel("top", "Top", djr::Icon::grid, tallContent);
+            juce::Component otherContent;
+            auto& moved = tall.addPanel("moved", "Moved", djr::Icon::grid, otherContent);
+            tall.setSize(1000, 1000);
+            top.setBounds(400, 0, 200, 200);
+            check(tall.snapPanelBounds(moved, { 405, 700, 150, 150 }, moving).getX() == 405,
+                  "magnet: a panel far under another is not pulled onto its edge");
+            check(tall.snapPanelBounds(moved, { 405, 210, 150, 150 }, moving).getX() == 400,
+                  "magnet: right under it, the edges line up");
+
+            juce::Array<djr::PanelHost::SnapGuide> guides;
+            tall.snapPanelBounds(moved, { 405, 210, 150, 150 }, moving, &guides);
+            check(guides.size() == 2 && guides[0].vertical && guides[0].position == 400
+                      && guides[0].span == juce::Range<int>(0, 200 + djr::Metrics::gap + 150)
+                      && ! guides[1].vertical && guides[1].position == 200 + djr::Metrics::gap,
+                  "magnet: the edges that pulled are reported as guide lines");
+        }
+
+        // A twitch during a click must not drag the panel onto a magnet - the
+        // second click of a double click then missed the title bar.
+        {
+            juce::Component clickContent;
+            djr::PanelHost clickHost;
+            auto& clicked = clickHost.addPanel("p", "P", djr::Icon::grid, clickContent);
+            clickHost.setSize(800, 600);
+            clicked.setRestoredBounds({ 6, 6, 300, 200 });
+
+            const auto mouse = [&] (juce::Point<int> at, bool dragged)
+            {
+                return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), at.toFloat(),
+                                        juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier), 1.0f, 0, 0, 0, 0,
+                                        &clicked, &clicked, juce::Time::getCurrentTime(), juce::Point<float>(60.0f, 10.0f),
+                                        juce::Time::getCurrentTime(), 1, dragged);
+            };
+            clicked.mouseDown(mouse({ 60, 10 }, false));
+            clicked.mouseDrag(mouse({ 61, 10 }, false));
+            check(clicked.getPosition() == juce::Point<int>(6, 6), "panel: a 1 px twitch on the title bar moves nothing");
+            clicked.mouseDrag(mouse({ 70, 10 }, true));
+            check(clicked.getPosition() == juce::Point<int>(0, 0), "panel: a real drag moves it, onto the magnet");
+            clicked.mouseUp(mouse({ 70, 10 }, true));
+
+            juce::Component* border = nullptr;
+            for (auto* child : clicked.getChildren())
+                if (dynamic_cast<juce::ResizableBorderComponent*>(child) != nullptr)
+                    border = child;
+            check(border != nullptr, "panel: has a resize border");
+            if (border != nullptr)
+            {
+                border->mouseDoubleClick(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), { 100.0f, 2.0f },
+                                                          juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier), 1.0f, 0, 0, 0, 0,
+                                                          border, border, juce::Time::getCurrentTime(), { 100.0f, 2.0f },
+                                                          juce::Time::getCurrentTime(), 2, false));
+                check(clicked.isMaximised(), "panel: a double click on the title bar's top edge still maximises");
+            }
+        }
 
         host.setTidyOnOpenClose(false);
         a->setRestoredBounds({ 40, 40, 200, 200 });

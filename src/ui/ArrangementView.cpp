@@ -1,4 +1,5 @@
 #include "ArrangementView.h"
+#include "SlipSnap.h"
 
 #include "BinaryData.h"
 #include "BrowserPanel.h"
@@ -1097,24 +1098,27 @@ void ArrangementView::mouseDrag(const juce::MouseEvent& event)
 
     if (activeTool == Tool::slip && clipDrag.mode != ClipDragMode::none)
     {
-        // Slip slides the audio or the pattern inside a clip that stays put.
+        // Slip slides the audio or the pattern inside a clip that stays put,
+        // by whole grid steps like every other drag here (SNAP off: freely).
         const auto tempo = transport.getTempoBpm();
-        const auto deltaBeats = xToBeat(event.getPosition().x) - clipDrag.grabBeat;
-        clipDrag.grabBeat = xToBeat(event.getPosition().x);
+        const auto offsetBeats = slipOffsetBeats(clipDrag.originalOffsetBeats,
+                                                 xToBeat(event.getPosition().x) - clipDrag.grabBeat,
+                                                 getEffectiveSnapBeats());
 
         if (auto* midiTrack = dynamic_cast<MidiTrack*>(mixer.getTrack(clipDrag.trackIndex)))
         {
             auto placement = midiTrack->getPlacement(clipDrag.clipIndex);
-            placement.sourceOffsetBeats = juce::jmax(0.0, placement.sourceOffsetBeats - deltaBeats);
-            midiTrack->updatePlacement(clipDrag.clipIndex, placement);
+
+            if (placement.sourceOffsetBeats != offsetBeats)
+            {
+                placement.sourceOffsetBeats = offsetBeats;
+                midiTrack->updatePlacement(clipDrag.clipIndex, placement);
+            }
         }
         else if (auto* audioTrack = dynamic_cast<AudioTrack*>(mixer.getTrack(clipDrag.trackIndex)))
         {
             if (auto* clip = audioTrack->getClip(clipDrag.clipIndex))
-            {
-                const auto deltaSeconds = deltaBeats * (60.0 / tempo);
-                clip->setSourceOffsetSeconds(clip->getSourceOffsetSeconds() - deltaSeconds);
-            }
+                clip->setSourceOffsetSeconds(offsetBeats * (60.0 / tempo));
         }
 
         repaint();
@@ -3291,6 +3295,14 @@ bool ArrangementView::applyToolToClip(int trackIndex, int clipIndex, double beat
             clipDrag.trackIndex = trackIndex;
             clipDrag.clipIndex = clipIndex;
             clipDrag.grabBeat = beat;
+            clipDrag.originalOffsetBeats = 0.0;
+
+            if (auto* midiTrack = dynamic_cast<MidiTrack*>(mixer.getTrack(trackIndex)))
+                clipDrag.originalOffsetBeats = midiTrack->getPlacement(clipIndex).sourceOffsetBeats;
+            else if (auto* audioTrack = dynamic_cast<AudioTrack*>(mixer.getTrack(trackIndex)))
+                if (auto* clip = audioTrack->getClip(clipIndex))
+                    clipDrag.originalOffsetBeats = clip->getSourceOffsetSeconds() * transport.getTempoBpm() / 60.0;
+
             return true;
 
         case Tool::select:

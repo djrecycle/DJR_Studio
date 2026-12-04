@@ -3,6 +3,7 @@
 #include "Theme.h"
 
 #include <cstdlib>
+#include <vector>
 
 namespace djr
 {
@@ -40,7 +41,10 @@ PanelWindow& PanelHost::addPanel(const juce::String& panelId,
     panel->onBroughtToFront = [] (PanelWindow& source) { source.toFront(false); };
     panel->onSnap = [this] (const PanelWindow& source, juce::Rectangle<int> bounds, PanelWindow::SnapEdges edges)
     {
-        return snapPanelBounds(source, bounds, edges);
+        juce::Array<SnapGuide> found;
+        const auto snapped = snapPanelBounds(source, bounds, edges, &found);
+        showSnapGuides(found);
+        return snapped;
     };
     panel->addMouseListener(this, true);
 
@@ -129,9 +133,19 @@ void PanelHost::retileOpenPanels()
 }
 
 juce::Rectangle<int> PanelHost::snapPanelBounds(const PanelWindow& panel, juce::Rectangle<int> bounds,
-                                                PanelWindow::SnapEdges edges) const
+                                                PanelWindow::SnapEdges edges,
+                                                juce::Array<SnapGuide>* guides) const
 {
-    juce::Array<int> xs { 0, getWidth() }, ys { 0, getHeight() };
+    // A line an edge can be pulled onto, and the stretch of the other axis
+    // it belongs to - the workspace's full height, or the panel it came from.
+    struct Line { int position; juce::Range<int> span; };
+    std::vector<Line> xs { { 0, { 0, getHeight() } }, { getWidth(), { 0, getHeight() } } };
+    std::vector<Line> ys { { 0, { 0, getWidth() } }, { getHeight(), { 0, getWidth() } } };
+
+    const auto facing = [] (juce::Range<int> a, juce::Range<int> b)
+    {
+        return a.expanded(snapReach).intersects(b);
+    };
 
     for (const auto* other : panels)
     {
@@ -139,34 +153,129 @@ juce::Rectangle<int> PanelHost::snapPanelBounds(const PanelWindow& panel, juce::
             continue;
 
         const auto o = other->getBounds();
-        xs.addArray({ o.getX(), o.getRight(), o.getX() - Metrics::gap, o.getRight() + Metrics::gap });
-        ys.addArray({ o.getY(), o.getBottom(), o.getY() - Metrics::gap, o.getBottom() + Metrics::gap });
+        const juce::Range<int> oy(o.getY(), o.getBottom()), ox(o.getX(), o.getRight());
+
+        if (facing(oy, { bounds.getY(), bounds.getBottom() }))
+            for (const auto x : { o.getX(), o.getRight(), o.getX() - Metrics::gap, o.getRight() + Metrics::gap })
+                xs.push_back({ x, oy });
+
+        if (facing(ox, { bounds.getX(), bounds.getRight() }))
+            for (const auto y : { o.getY(), o.getBottom(), o.getY() - Metrics::gap, o.getBottom() + Metrics::gap })
+                ys.push_back({ y, ox });
     }
 
-    // The shortest pull onto a line within reach, or none.
-    const auto pull = [] (const juce::Array<int>& lines, int edge)
+    // The shortest pull onto a line within reach, and which line, or none.
+    struct Pull { int delta = 0; const Line* line = nullptr; };
+    const auto pull = [] (const std::vector<Line>& lines, int edge)
     {
-        auto best = snapReach + 1;
+        Pull best;
+        auto bestDistance = snapReach + 1;
 
-        for (const auto line : lines)
-            if (std::abs(line - edge) < std::abs(best))
-                best = line - edge;
+        for (const auto& line : lines)
+        {
+            const auto distance = std::abs(line.position - edge);
 
-        return std::abs(best) <= snapReach ? best : 0;
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                best = { line.position - edge, &line };
+            }
+        }
+
+        return best;
     };
 
-    const auto shorter = [] (int a, int b) { return a == 0 ? b : b == 0 ? a : (std::abs(a) <= std::abs(b) ? a : b); };
+    const auto shorter = [] (Pull a, Pull b)
+    {
+        if (a.line == nullptr) return b;
+        if (b.line == nullptr) return a;
+        return std::abs(a.delta) <= std::abs(b.delta) ? a : b;
+    };
+
+    std::vector<std::pair<bool, Pull>> used;
 
     if (edges.moving)
-        return bounds.translated(shorter(pull(xs, bounds.getX()), pull(xs, bounds.getRight())),
-                                 shorter(pull(ys, bounds.getY()), pull(ys, bounds.getBottom())));
+    {
+        const auto px = shorter(pull(xs, bounds.getX()), pull(xs, bounds.getRight()));
+        const auto py = shorter(pull(ys, bounds.getY()), pull(ys, bounds.getBottom()));
+        bounds.translate(px.delta, py.delta);
+        used = { { true, px }, { false, py } };
+    }
+    else
+    {
+        const auto apply = [&] (bool stretched, bool vertical, int edge, auto setEdge)
+        {
+            if (! stretched)
+                return;
 
-    if (edges.left)   bounds.setLeft(bounds.getX() + pull(xs, bounds.getX()));
-    if (edges.right)  bounds.setRight(bounds.getRight() + pull(xs, bounds.getRight()));
-    if (edges.top)    bounds.setTop(bounds.getY() + pull(ys, bounds.getY()));
-    if (edges.bottom) bounds.setBottom(bounds.getBottom() + pull(ys, bounds.getBottom()));
+            const auto p = pull(vertical ? xs : ys, edge);
+            setEdge(edge + p.delta);
+            used.push_back({ vertical, p });
+        };
+
+        apply(edges.left,   true,  bounds.getX(),      [&] (int v) { bounds.setLeft(v); });
+        apply(edges.right,  true,  bounds.getRight(),  [&] (int v) { bounds.setRight(v); });
+        apply(edges.top,    false, bounds.getY(),      [&] (int v) { bounds.setTop(v); });
+        apply(edges.bottom, false, bounds.getBottom(), [&] (int v) { bounds.setBottom(v); });
+    }
+
+    if (guides != nullptr)
+    {
+        guides->clearQuick();
+
+        for (const auto& [vertical, p] : used)
+        {
+            if (p.line == nullptr)
+                continue;
+
+            const juce::Range<int> own = vertical ? juce::Range<int>(bounds.getY(), bounds.getBottom())
+                                                  : juce::Range<int>(bounds.getX(), bounds.getRight());
+            guides->add({ vertical, p.line->position, own.getUnionWith(p.line->span) });
+        }
+    }
 
     return bounds;
+}
+
+void PanelHost::showSnapGuides(const juce::Array<SnapGuide>& guides)
+{
+    if (guides == snapGuides)
+        return;
+
+    // Only the strips the lines cover: repainting the whole host repaints
+    // every panel in it, once per mouse move.
+    for (const auto& guide : snapGuides)
+        repaint(guideArea(guide));
+
+    snapGuides = guides;
+
+    for (const auto& guide : snapGuides)
+        repaint(guideArea(guide));
+}
+
+juce::Rectangle<int> PanelHost::guideArea(const SnapGuide& guide) const
+{
+    constexpr int thickness = 2;
+    const auto start = guide.span.getStart(), length = guide.span.getLength();
+
+    return guide.vertical ? juce::Rectangle<int>(guide.position - thickness / 2, start, thickness, length)
+                          : juce::Rectangle<int>(start, guide.position - thickness / 2, length, thickness);
+}
+
+void PanelHost::paintOverChildren(juce::Graphics& g)
+{
+    if (snapGuides.isEmpty())
+        return;
+
+    g.setColour(Theme::accent().withAlpha(0.85f));
+
+    for (const auto& guide : snapGuides)
+        g.fillRect(guideArea(guide));
+}
+
+void PanelHost::mouseUp(const juce::MouseEvent&)
+{
+    showSnapGuides({});
 }
 
 juce::var PanelHost::getLayoutState() const

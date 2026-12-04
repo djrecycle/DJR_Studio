@@ -275,6 +275,8 @@ private:
         double grabBeat = 0.0;
         double originalStart = 0.0;
         double originalEnd = 0.0;
+        /** Slip only: the clip's source offset, in beats, when the drag began. */
+        double originalOffsetBeats = 0.0;
     };
 
     /** State while the user drags a clip's gain handle. */

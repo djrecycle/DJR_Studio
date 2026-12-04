@@ -66,7 +66,7 @@ PanelWindow::PanelWindow(const juce::String& panelTitle, Icon panelIcon)
 
     constrainer.setMinimumSize(180, titleBarHeight + 40);
 
-    resizer = std::make_unique<juce::ResizableBorderComponent>(this, &constrainer);
+    resizer = std::make_unique<BorderResizer>(*this, &constrainer);
     resizer->setBorderThickness(juce::BorderSize<int>(resizeBorder));
     addAndMakeVisible(resizer.get());
 
@@ -93,6 +93,12 @@ void PanelWindow::SnappingConstrainer::checkBounds(juce::Rectangle<int>& bounds,
         return;
 
     bounds = snapped;
+}
+
+void PanelWindow::BorderResizer::mouseDoubleClick(const juce::MouseEvent& event)
+{
+    if (event.y < titleBarHeight)
+        panel.toggleMaximise();
 }
 
 void PanelWindow::setContent(juce::Component* newContent)
@@ -196,6 +202,13 @@ void PanelWindow::mouseDown(const juce::MouseEvent& event)
 void PanelWindow::mouseDrag(const juce::MouseEvent& event)
 {
     if (! draggingTitle)
+        return;
+
+    // Not until the mouse really moves. A hand never holds still through a
+    // double click, and each twitch used to drag the panel - onto a magnet up
+    // to snapReach away - so the second click landed below the 19 px title
+    // bar, or on a button, and the double click did nothing.
+    if (! event.mouseWasDraggedSinceMouseDown())
         return;
 
     dragger.dragComponent(this, event, nullptr);
