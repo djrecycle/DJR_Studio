@@ -76,6 +76,25 @@ PanelWindow::PanelWindow(const juce::String& panelTitle, Icon panelIcon)
 
 PanelWindow::~PanelWindow() = default;
 
+void PanelWindow::SnappingConstrainer::checkBounds(juce::Rectangle<int>& bounds, const juce::Rectangle<int>& previous,
+                                                   const juce::Rectangle<int>& limits, bool stretchingTop, bool stretchingLeft,
+                                                   bool stretchingBottom, bool stretchingRight)
+{
+    juce::ComponentBoundsConstrainer::checkBounds(bounds, previous, limits, stretchingTop, stretchingLeft,
+                                                  stretchingBottom, stretchingRight);
+
+    if (! panel.onSnap)
+        return;
+
+    auto snapped = panel.onSnap(panel, bounds, { stretchingTop, stretchingLeft, stretchingBottom, stretchingRight, false });
+
+    // Never smaller than the panel can be.
+    if (snapped.getWidth() < getMinimumWidth() || snapped.getHeight() < getMinimumHeight())
+        return;
+
+    bounds = snapped;
+}
+
 void PanelWindow::setContent(juce::Component* newContent)
 {
     if (content != nullptr)
@@ -188,7 +207,7 @@ void PanelWindow::mouseDrag(const juce::MouseEvent& event)
             .constrainedWithin(parent->getLocalBounds().expanded(getWidth() - 60, 0)
                                                        .withTop(0)
                                                        .withBottom(parent->getHeight()));
-        setBounds(limited);
+        setBounds(onSnap ? onSnap(*this, limited, { true, true, true, true, true }) : limited);
     }
 
     if (! rolledUp)

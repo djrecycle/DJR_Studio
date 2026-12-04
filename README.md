@@ -58,17 +58,24 @@ Studio-style shell of floating panels.
 - Note names drawn inside each note block, spelled like the keyboard labels,
   so a MIDI part can be read at a glance.
 - Scale/key highlighting and a chord stamp with a categorized chord menu.
-- **Quantize ▾** with a choice of grid (follow snap, 1/16, 1/8, 1 beat,
-  1/2 bar, 1 bar); **Ctrl+Q** repeats the last grid. Applies to the selected
-  notes, or to all notes when nothing is selected.
-- Articulation tools: **Strum** (Ctrl+J), **Flam** (Ctrl+F), and
-  **Arpeggiate** (Ctrl+K).
+- **Grid ▾** in the editor strip: where notes land when drawn or moved —
+  the same setting as SNAP in the header. **Ctrl+Q** pulls the selected
+  notes (or all, with none selected) onto it.
+- Notes are heard as they are clicked, drawn or dragged, as in FL Studio.
+- FL Studio's keys: **Ctrl+A** select all, **Ctrl+D** deselect, **Ctrl+C /
+  Ctrl+X / Ctrl+V** copy, cut, paste, **Ctrl+B** duplicate after itself,
+  **Del** delete, **Shift+↑/↓** a semitone, **Shift+←/→** a grid step,
+  **Ctrl+↑/↓** an octave, **Page Up / Page Down** zoom.
+- Articulation tools: **Strum** (Alt+S or Ctrl+J), **Flam** (Alt+F or
+  Ctrl+F), and **Arpeggiate** (Alt+A or Ctrl+K).
 - Sticky draw length: clicking or resizing a note makes that length the
   default for the next notes you draw.
 - Velocity lane and an on-screen keyboard for auditioning without MIDI
   hardware.
-- A 4-lane drum step sequencer that writes real notes into the same clip —
-  one page = one bar, so 16 pads in 4/4 and 12 pads in 3/4.
+- A drum step sequencer that writes real notes into the same clip — one
+  page = one bar, so 16 pads in 4/4 and 12 pads in 3/4. A row for every drum
+  of DJR Drums (four General MIDI ones otherwise); rows can be added and
+  removed, and are saved with the track.
 
 **Mixer**
 

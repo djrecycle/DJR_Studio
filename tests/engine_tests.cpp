@@ -37,6 +37,9 @@
 #include "plugins/drums/DrumInputMap.h"
 #include "plugins/PluginKeyboard.h"
 #include "ui/DrumsEditor.h"
+#include "app/TypingKeyboard.h"
+#include "ui/StepSequencerView.h"
+#include "ui/PianoRollView.h"
 #include "plugins/Lv2TtlInspector.h"
 #include "plugins/Lv2UiLibraryPinning.h"
 #include "plugins/PluginDialogGuard.h"
@@ -2626,6 +2629,77 @@ int main()
         // A block that contains no whole beat, with nothing still ringing.
         metronome.reset();
         check(isSilent(renderBlock(0.30)), "a block between beats stays silent");
+
+        // --- How loud, and what it sounds like ------------------------------
+        {
+            const auto clickAt = [&] (djr::Metronome::Sound sound, float level)
+            {
+                metronome.setSound(sound);
+                metronome.setVolume(level);
+                metronome.reset();
+                clickBuffer.clear();
+                metronome.process(clickBuffer, 0.0, beatsPerBlock, 4.0);
+                return clickBuffer;
+            };
+
+            const auto normal = clickAt(djr::Metronome::Sound::beep, 1.0f).getMagnitude(0, blockSize);
+            const auto louder = clickAt(djr::Metronome::Sound::beep, 2.0f).getMagnitude(0, blockSize);
+            const auto quiet = clickAt(djr::Metronome::Sound::beep, 0.25f).getMagnitude(0, blockSize);
+            check(std::abs(louder - 2.0f * normal) < 0.01f && std::abs(quiet - 0.25f * normal) < 0.01f
+                      && isSilent(clickAt(djr::Metronome::Sound::beep, 0.0f).getMagnitude(0, blockSize)),
+                  "metronome: the volume scales the click, up to twice as loud, and 0 is silent");
+
+            metronome.setVolume(9.0f);
+            check(metronome.getVolume() == djr::Metronome::maxVolume, "metronome: the volume stops at its maximum");
+
+            // Every sound is heard, none clips, and no two are the same.
+            juce::Array<juce::AudioBuffer<float>> heard;
+            bool allAudible = true;
+
+            for (int i = 0; i < djr::Metronome::numSounds; ++i)
+            {
+                heard.add(clickAt(static_cast<djr::Metronome::Sound>(i), 1.0f));
+                const auto peak = heard.getReference(i).getMagnitude(0, blockSize);
+                allAudible = allAudible && peak > 0.1f && peak < 0.9f
+                          && djr::Metronome::getSoundName(static_cast<djr::Metronome::Sound>(i)).isNotEmpty();
+            }
+
+            auto allDifferent = true;
+
+            for (int a = 0; a < heard.size(); ++a)
+                for (int b = a + 1; b < heard.size(); ++b)
+                {
+                    auto difference = 0.0f;
+
+                    for (int n = 0; n < blockSize; ++n)
+                        difference = juce::jmax(difference, std::abs(heard.getReference(a).getSample(0, n) - heard.getReference(b).getSample(0, n)));
+
+                    allDifferent = allDifferent && difference > 0.05f;
+                }
+
+            check(allAudible && allDifferent, "metronome: four sounds, each audible, none clipping, all different");
+
+            // A preview clicks while the metronome is off and the transport parked.
+            metronome.setEnabled(false);
+            metronome.setSound(djr::Metronome::Sound::beep);
+            metronome.setVolume(1.0f);
+            metronome.reset();
+            metronome.preview(true);
+            clickBuffer.clear();
+            metronome.process(clickBuffer, 3.3, 3.3, 4.0);
+            const auto previewed = clickBuffer.getMagnitude(0, blockSize) > 0.1f;
+
+            // Its tail rings out over the next blocks, then nothing more.
+            for (int block = 0; block < 1 + static_cast<int>(sampleRate * 0.2) / blockSize; ++block)
+            {
+                clickBuffer.clear();
+                metronome.process(clickBuffer, 3.3, 3.3, 4.0);
+            }
+
+            check(previewed && isSilent(clickBuffer.getMagnitude(0, blockSize)),
+                  "metronome: a preview clicks once while it is off, then nothing");
+            metronome.setEnabled(true);
+        }
 
         // --- Count-in ----------------------------------------------------
         metronome.setEnabled(false);
@@ -6767,9 +6841,26 @@ int main()
         djr::DrumsProcessor drums;
         drums.setKitFolder(folder);
         drums.prepareToPlay(44100.0, 512);
-        check(! drums.hasSample(dr::kick) && drums.getParam(djr::DrumsProcessor::blendParam(dr::kick)).get() == 1.0f
-                  && djr::DrumsProcessor::paramId(djr::DrumsProcessor::blendParam(dr::crash2)) == "crash2_blend",
-              "drums samples: no pad has one to start with; each has a Mix knob, at the sample by default");
+        check(! drums.hasSample(dr::kick) && drums.getParam(djr::DrumsProcessor::blendParam(dr::kick)).get() < 0.001f
+                  && drums.getSettings().pads[dr::kick].blend > 0.999f
+                  && djr::DrumsProcessor::paramId(djr::DrumsProcessor::blendParam(dr::crash2)) == "crash2_synth",
+              "drums samples: no pad has one to start with; each has a Mix knob, at 0 - the sample alone - by default");
+
+        {
+            // A project saved while Mix was the sample's share: 0.25 of the sample is 0.75 of synthesis now.
+            juce::MemoryBlock oldState;
+            drums.getStateInformation(oldState);
+            auto xml = juce::AudioProcessor::getXmlFromBinary(oldState.getData(), static_cast<int>(oldState.getSize()));
+            xml->removeAttribute("snare_synth");
+            xml->setAttribute("snare_blend", 0.25);
+            juce::MemoryBlock migrated;
+            juce::AudioProcessor::copyXmlToBinary(*xml, migrated);
+            djr::DrumsProcessor older;
+            older.setStateInformation(migrated.getData(), static_cast<int>(migrated.getSize()));
+            check(std::abs(older.getParam(djr::DrumsProcessor::blendParam(dr::snare)).get() - 0.75f) < 0.01f
+                      && std::abs(older.getSettings().pads[dr::snare].blend - 0.25f) < 0.01f,
+                  "drums samples: a project from before the Mix knob turned round sounds as it did");
+        }
 
         check(drums.loadSample(dr::kick, notAudio).isNotEmpty() && ! drums.hasSample(dr::kick) && drums.getSampleFile(dr::kick) == juce::File(),
               "drums samples: loading what is not audio changes nothing");
@@ -7054,6 +7145,120 @@ int main()
         check(drums.importKit(folder.getChildFile("readme-folder-missing")).error.isNotEmpty() && drums.getKitName() == fromPluginSf2.name,
               "drums plugin: an import that finds nothing changes nothing");
 
+        // A Hydrogen kit: its drumkit.xml names the drums, whatever the files are called.
+        const auto h2 = folder.getChildFile("h2kit");
+        written = true;
+
+        for (const auto* name : { "1__tom-0105.wav", "1__tom-0105-soft.wav", "2__crunch.wav", "3__8bit.wav", "4__garage.wav", "5__pedal.wav",
+                                  "6__light.wav", "7__open.wav", "8__trimo.wav", "9__boom.wav", "10__thin.wav", "11__fx.wav" })
+            written = written && writeWav(h2.getChildFile(name));
+
+        const auto instrument = [] (const char* name, const char* file, const char* softFile = nullptr)
+        {
+            juce::String xml;
+            xml << "<instrument><name>" << name << "</name><pitchOffset>0</pitchOffset><instrumentComponent>";
+
+            if (softFile != nullptr)
+                xml << "<layer><filename>" << softFile << "</filename><min>0</min><max>0.5</max><pitch>0</pitch></layer>";
+
+            xml << "<layer><filename>" << file << "</filename><min>" << (softFile != nullptr ? "0.5" : "0") << "</min><max>1</max><pitch>"
+                << (juce::String(name) == "Cowbell" ? "2" : "0") << "</pitch></layer></instrumentComponent></instrument>";
+            return xml;
+        };
+
+        h2.getChildFile("drumkit.xml").replaceWithText(
+            "<?xml version='1.0' encoding='UTF-8'?>\n<drumkit_info xmlns=\"http://www.hydrogen-music.org/drumkit\"><name>Test H2</name><instrumentList>"
+            + instrument("Kick", "1__tom-0105.wav", "1__tom-0105-soft.wav") + instrument("Stick", "2__crunch.wav")
+            + instrument("Snare Jazz", "3__8bit.wav") + instrument("Snare Rock", "4__garage.wav") + instrument("Pedal HH", "5__pedal.wav")
+            + instrument("Closed HH", "6__light.wav") + instrument("Open HH", "7__open.wav") + instrument("Cowbell", "8__trimo.wav")
+            + instrument("Crash", "9__boom.wav") + instrument("Splash", "10__thin.wav") + instrument("17", "11__fx.wav")
+            + instrument("Ride", "gone.wav") + "</instrumentList></drumkit_info>");
+        const auto fromH2 = dr::importFolder(h2);
+        const auto h2got = [&] (int voice) { return fromH2.samples[static_cast<size_t>(voice)].getFileName(); };
+        check(written && fromH2.name == "Test H2" && h2got(dr::kick) == "1__tom-0105.wav" && h2got(dr::rim) == "2__crunch.wav"
+                  && h2got(dr::snare) == "3__8bit.wav" && h2got(dr::closedHat) == "6__light.wav" && h2got(dr::openHat) == "7__open.wav",
+              "drum import: a Hydrogen kit's drums come from its instruments' names - a kick called tom-0105 is the kick, the closed hat before the pedal one");
+        check(h2got(dr::percussion) == "8__trimo.wav" && std::abs(fromH2.tune[dr::percussion] - 2.0f) < 1.0e-4f && h2got(dr::crash) == "9__boom.wav"
+                  && h2got(dr::crash2) == "10__thin.wav" && h2got(dr::ride).isEmpty() && h2got(dr::tomHigh).isEmpty()
+                  && fromH2.unused.contains("17") && fromH2.countMatched() == 8,
+              "drum import: its layer's pitch tunes the drum, a splash is the second crash, a missing file and an instrument named for no drum are left out");
+
+        {
+            // What the import card offers: every sound of the kit, and what fills the gaps.
+            const auto soundFor = [&] (const juce::String& fileName)
+            {
+                for (const auto& sound : fromH2.sounds)
+                    if (sound.file.getFileName() == fileName)
+                        return sound;
+
+                return dr::ImportResult::Sound {};
+            };
+            check(fromH2.sounds.size() == 11 && soundFor("4__garage.wav").name == "Snare Rock" && soundFor("4__garage.wav").voice == dr::snare
+                      && soundFor("11__fx.wav").voice == -1 && soundFor("1__tom-0105.wav").voice == dr::kick,
+                  "drum import: the kit's every sound is listed with the drum it is for, those not taken too");
+
+            const auto fills = dr::fillGaps(fromH2.samples, fromH2.tune, fromH2.sounds);
+            const auto fill = [&] (int voice) { return fills[static_cast<size_t>(voice)].file.getFileName(); };
+            check(fill(dr::clap) == "4__garage.wav" && fill(dr::kick).isEmpty() && fill(dr::ride).isEmpty() && fill(dr::tomHigh).isEmpty(),
+                  "drum import: a gap takes a sound of the kit no drum plays and that is near it - the second snare for the clap - and none from nothing");
+
+            dr::SampleFiles withToms = fromH2.samples;
+            auto tunes = fromH2.tune;
+            withToms[dr::tomLow] = h2.getChildFile("9__boom.wav");
+            tunes[dr::tomLow] = 1.0f;
+            const auto tomFills = dr::fillGaps(withToms, tunes, {});
+            check(tomFills[dr::tomMid].file == withToms[dr::tomLow] && std::abs(tomFills[dr::tomMid].tune - 4.0f) < 1.0e-4f
+                      && tomFills[dr::tomHigh].file == withToms[dr::tomLow] && std::abs(tomFills[dr::tomHigh].tune - 6.0f) < 1.0e-4f
+                      && tomFills[dr::clap].file == juce::File(),
+                  "drum import: with nothing else, a tom is another tom retuned apart from it");
+
+            djr::DrumsProcessor carded;
+            carded.setKitFolder(folder.getChildFile("kits"));
+            carded.importKit(h2);
+            const auto turnedOff = carded.setImportedDrum(dr::snare, {}, 0.0f);
+            const auto filled = carded.setImportedDrum(dr::clap, h2.getChildFile("4__garage.wav"), -1.0f);
+            check(turnedOff.isEmpty() && filled.isEmpty() && ! carded.hasSample(dr::snare) && carded.hasSample(dr::clap)
+                      && std::abs(carded.getParam(djr::DrumsProcessor::paramIndex(dr::clap, djr::DrumsProcessor::tune)).get() + 1.0f) < 0.01f
+                      && ! carded.isKitModified() && carded.getKitName() == "Test H2",
+                  "drums plugin: a drum switched off or filled from the import's card is the kit as imported, not a change");
+            check(carded.setImportedDrum(dr::rim, h2.getChildFile("drumkit.xml"), 0.0f).isNotEmpty() && carded.hasSample(dr::rim)
+                      && carded.getSampleFile(dr::rim).getFileName() == "2__crunch.wav",
+                  "drums plugin: a file the card cannot use says why and changes nothing");
+        }
+
+        // Files whose name says one format and whose contents another, and files that are no audio at all.
+        {
+            const auto aiffAsWav = folder.getChildFile("odd/Snare.wav");
+            aiffAsWav.getParentDirectory().createDirectory();
+            juce::AudioBuffer<float> audio(1, 2205);
+
+            for (int i = 0; i < audio.getNumSamples(); ++i)
+                audio.setSample(0, i, 0.25f * std::sin(0.05f * static_cast<float>(i)));
+
+            juce::AiffAudioFormat aiff;
+            std::unique_ptr<juce::OutputStream> stream(aiffAsWav.createOutputStream().release());
+            std::unique_ptr<juce::AudioFormatWriter> writer(aiff.createWriterFor(stream.get(), 44100.0, 1, 16, {}, 0));
+            const auto wroteAiff = writer != nullptr && (stream.release(), writer->writeFromAudioSampleBuffer(audio, 0, audio.getNumSamples()));
+            writer.reset();
+            juce::String readError;
+            check(wroteAiff && dr::readSampleFile(aiffAsWav, readError) != nullptr && readError.isEmpty(),
+                  "drum samples: an AIFF file called .wav is read by what is in it");
+
+            folder.getChildFile("odd/Kick.wav").replaceWithText("not audio");
+            djr::DrumsProcessor oddKit;
+            oddKit.setKitFolder(folder.getChildFile("kits"));
+            const auto odd = oddKit.importKit(folder.getChildFile("odd"));
+            check(odd.countMatched() == 1 && odd.unreadable.size() == 1 && odd.unreadable[0].endsWith("Kick.wav") && oddKit.hasSample(dr::snare)
+                      && ! oddKit.hasSample(dr::kick) && ! oddKit.isSampleMissing(dr::kick) && oddKit.getSampleFile(dr::kick) == juce::File(),
+                  "drums plugin: a kit file that is no audio leaves its drum its own sound and is named, not shown as missing");
+
+            folder.getChildFile("odd/Snare.wav").replaceWithText("not audio either");
+            const auto snareBefore = oddKit.getSampleFile(dr::snare);
+            const auto none = oddKit.importKit(folder.getChildFile("odd"));
+            check(none.countMatched() == 0 && none.error.isNotEmpty() && none.unreadable.size() == 2 && oddKit.getSampleFile(dr::snare) == snareBefore,
+                  "drums plugin: when none of a kit's files can be read, the kit stays as it was");
+        }
+
         {
             // Dropping a file onto the panel: it goes to the drum it lands on.
             using Editor = djr::DrumsEditor;
@@ -7068,6 +7273,12 @@ int main()
                 const auto onKick = (Editor::pieceBounds(Editor::kitImageArea(stage), Editor::kickPiece).getCentre() + juce::Point<float>(12.0f, 106.0f)).toInt();
                 check(editor->voiceAt(onKick) == dr::kick && editor->voiceAt({ 900, 600 }) == editor->getSelectedVoice(),
                       "drums panel: a drop on the kick in the picture is for the kick; elsewhere for the drum shown");
+
+                check(! editor->isShowingNotice(), "drums panel: no notice up to begin with");
+                editor->dropFile(kitFolder.getChildFile("readme.txt"), onKick);
+                check(editor->isShowingNotice(), "drums panel: a file that is no use says so on the panel itself");
+                editor->dropFile(kitFolder, onKick);
+                check(editor->isShowingNotice() && dropped.getKitName() == "My Pack", "drums panel: an import says on the panel what it did");
 
                 editor->dropFile(kitFolder.getChildFile("Snare 01.wav"), onKick);
                 check(dropped.getSampleFile(dr::kick) == kitFolder.getChildFile("Snare 01.wav") && editor->getSelectedVoice() == dr::kick,
@@ -7095,6 +7306,259 @@ int main()
             }
         }
         folder.deleteRecursively();
+    }
+
+    // --- Piano roll: a note clicked, drawn or dragged is heard, as in FL --------
+    {
+        djr::MidiClip clip;
+        djr::PianoRollModel model;
+        model.setTargetClip(&clip);
+        djr::Transport rollTransport;
+        djr::PianoRollView roll(model, rollTransport);
+        roll.setSize(900, 500);
+        juce::MidiKeyboardState heard;
+        roll.setPreviewKeysState(&heard);
+
+        const auto mouse = [&] (juce::Point<int> at, juce::Point<int> downAt)
+        {
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), at.toFloat(),
+                                    juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier), 1.0f, 0, 0, 0, 0,
+                                    &roll, &roll, juce::Time::getCurrentTime(), downAt.toFloat(), juce::Time::getCurrentTime(), 1, false);
+        };
+        const auto heldNotes = [&]
+        {
+            juce::Array<int> held;
+            for (int n = 0; n < 128; ++n)
+                if (heard.isNoteOn(1, n))
+                    held.add(n);
+            return held;
+        };
+
+        // Drawn: heard while the button is held, quiet once it is let go.
+        const juce::Point<int> spot { 300, 250 };
+        roll.setTool(djr::PianoRollView::Tool::draw);
+        roll.mouseDown(mouse(spot, spot));
+        const auto drawnPitch = model.getNotes().isEmpty() ? -1 : model.getNotes()[0].pitch;
+        const auto heardDrawing = heldNotes();
+        roll.mouseUp(mouse(spot, spot));
+        check(drawnPitch >= 0 && heardDrawing.size() == 1 && heardDrawing[0] == drawnPitch && heldNotes().isEmpty(),
+              "piano roll: a note drawn is heard while the mouse is held, and stops with it");
+
+        // Clicked and dragged down: the old pitch stops, the new one sounds.
+        roll.setTool(djr::PianoRollView::Tool::select);
+        roll.mouseDown(mouse(spot, spot));
+        const auto heardClick = heldNotes();
+        const juce::Point<int> lower { spot.x, spot.y + 60 };
+        roll.mouseDrag(mouse(lower, spot));
+        const auto movedPitch = model.getNotes()[0].pitch;
+        const auto heardDrag = heldNotes();
+        roll.mouseUp(mouse(lower, spot));
+        check(heardClick.size() == 1 && heardClick[0] == drawnPitch && movedPitch < drawnPitch
+                  && heardDrag.size() == 1 && heardDrag[0] == movedPitch && heldNotes().isEmpty(),
+              "piano roll: a note clicked is heard, dragged to a new pitch it is heard there instead");
+
+        // The key column plays its keys.
+        const juce::Point<int> key { 20, 250 };
+        roll.mouseDown(mouse(key, key));
+        const auto heardKey = heldNotes();
+        roll.mouseUp(mouse(key, key));
+        check(heardKey.size() == 1 && heldNotes().isEmpty(), "piano roll: a key clicked in the key column is heard");
+
+        // A note picked in one pattern is no selection in the next: Quantize
+        // there must pull every note in, not whatever sat at the same index.
+        {
+            roll.setPreviewKeysState(nullptr);
+            const auto ctrlClick = [&] (juce::Point<int> at)
+            {
+                return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), at.toFloat(),
+                                        juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::ctrlModifier),
+                                        1.0f, 0, 0, 0, 0, &roll, &roll, juce::Time::getCurrentTime(), at.toFloat(),
+                                        juce::Time::getCurrentTime(), 1, false);
+            };
+
+            roll.setTool(djr::PianoRollView::Tool::select);
+            roll.mouseDown(ctrlClick(lower));
+            roll.mouseUp(ctrlClick(lower));
+
+            djr::MidiClip otherPattern;
+            juce::Array<djr::MidiNote> offGrid;
+            offGrid.add({ 60, 0.8f, 1.1, 0.25 });
+            offGrid.add({ 62, 0.8f, 2.1, 0.25 });
+            offGrid.add({ 64, 0.8f, 3.1, 0.25 });
+            otherPattern.setNotes(offGrid);
+            model.setTargetClip(&otherPattern);
+
+            const auto moved = roll.quantizeSelectedNotes();
+            const auto after = model.getNotes();
+            auto allOnBeat = after.size() == 3;
+            for (const auto& note : after)
+                allOnBeat = allOnBeat && std::abs(note.startBeat - std::round(note.startBeat)) < 1.0e-9;
+
+            check(moved == 3 && allOnBeat,
+                  "quantize: a selection made in another pattern is dropped, so all of this one's notes are pulled in");
+
+            // A step toggled in the sequencer adds a note behind the roll's back:
+            // the selection made before it is gone, not shifted onto other notes.
+            const juce::Point<int> fresh { 520, 180 };
+            roll.setTool(djr::PianoRollView::Tool::draw);
+            roll.mouseDown(mouse(fresh, fresh));
+            roll.mouseUp(mouse(fresh, fresh));
+            roll.setTool(djr::PianoRollView::Tool::select);
+            const auto drawnCount = model.getNotes().size();
+            double drawnStart = -1.0;
+            for (const auto& note : model.getNotes())
+                if (note.pitch != 60 && note.pitch != 62 && note.pitch != 64)
+                    drawnStart = note.startBeat;
+            const juce::Point<int> onIt { roll.getKeyboardWidth() + juce::roundToInt((drawnStart + 0.1 - roll.getScrollBeats()) * roll.getPixelsPerBeat()),
+                                          fresh.y };
+            roll.mouseDown(ctrlClick(onIt));
+            roll.mouseUp(ctrlClick(onIt));
+
+            auto withMore = model.getNotes();
+            withMore.insert(0, { 72, 0.8f, 0.6, 0.25 });
+            withMore.insert(0, { 74, 0.8f, 1.6, 0.25 });
+            model.setNotes(withMore);
+            const auto pulledIn = roll.quantizeSelectedNotes();
+            auto everyNoteOnGrid = true;
+            for (const auto& note : model.getNotes())
+                everyNoteOnGrid = everyNoteOnGrid && std::abs(note.startBeat * 4.0 - std::round(note.startBeat * 4.0)) < 1.0e-9;
+            check(drawnCount == 4 && drawnStart >= 0.0 && pulledIn == 2 && everyNoteOnGrid,
+                  "quantize: after notes are added from elsewhere, the old selection is dropped and every note is pulled in");
+
+            model.setTargetClip(&clip);
+            roll.setPreviewKeysState(&heard);
+        }
+
+        // Recording: nothing slips into the take.
+        rollTransport.setRecording(true);
+        roll.mouseDown(mouse(lower, lower));
+        const auto heardRecording = heldNotes();
+        roll.mouseUp(mouse(lower, lower));
+        rollTransport.setRecording(false);
+        check(heardRecording.isEmpty(), "piano roll: no preview while recording, so it is not recorded");
+        roll.setPreviewKeysState(nullptr);
+    }
+
+    // --- Piano roll: FL's keys ------------------------------------------------
+    {
+        djr::MidiClip clip;
+        djr::PianoRollModel model;
+        model.setTargetClip(&clip);
+        djr::Transport keysTransport;
+        djr::PianoRollView roll(model, keysTransport);
+        roll.setSize(900, 500);
+
+        juce::Array<djr::MidiNote> three;
+        for (int i = 0; i < 3; ++i)
+            three.add({ 60, 0.8f, static_cast<double>(i), 0.25 });
+        model.setNotes(three);
+
+        const auto press = [&] (int keyCode, int modifiers) { return roll.keyPressed(juce::KeyPress(keyCode, juce::ModifierKeys(modifiers), 0)); };
+        constexpr auto ctrl = juce::ModifierKeys::ctrlModifier;
+        constexpr auto shift = juce::ModifierKeys::shiftModifier;
+
+        check(press('A', ctrl) && roll.getNumSelectedNotes() == 3, "keys: Ctrl+A selects every note");
+
+        press(juce::KeyPress::upKey, shift);
+        press(juce::KeyPress::rightKey, shift);
+        auto moved = model.getNotes();
+        check(moved[0].pitch == 61 && moved[2].pitch == 61 && std::abs(moved[0].startBeat - 0.25) < 1.0e-9
+                  && std::abs(moved[2].startBeat - 2.25) < 1.0e-9,
+              "keys: Shift+Up moves the selection a semitone, Shift+Right a grid step");
+
+        press(juce::KeyPress::downKey, shift);
+        press(juce::KeyPress::leftKey, shift);
+        moved = model.getNotes();
+        check(moved[0].pitch == 60 && std::abs(moved[0].startBeat) < 1.0e-9, "keys: Shift+Down and Shift+Left move it back");
+
+        check(press('D', ctrl) && roll.getNumSelectedNotes() == 0, "keys: Ctrl+D deselects");
+
+        // Nothing selected: Ctrl+B repeats every note, a bar on.
+        press('B', ctrl);
+        const auto doubled = model.getNotes();
+        check(doubled.size() == 6 && std::abs(doubled[3].startBeat - 4.0) < 1.0e-9 && std::abs(doubled[5].startBeat - 6.0) < 1.0e-9
+                  && roll.getNumSelectedNotes() == 3,
+              "keys: Ctrl+B duplicates the notes straight after themselves, on the next bar, and selects the copy");
+
+        press('X', ctrl);
+        const auto afterCut = model.getNotes().size();
+        press('V', ctrl);
+        check(afterCut == 3 && model.getNotes().size() == 6, "keys: Ctrl+X cuts the selection, Ctrl+V puts it back");
+
+        const auto before = roll.getPixelsPerBeat();
+        press(juce::KeyPress::pageUpKey, 0);
+        const auto zoomedIn = roll.getPixelsPerBeat();
+        press(juce::KeyPress::pageDownKey, 0);
+        check(zoomedIn > before && roll.getPixelsPerBeat() < zoomedIn, "keys: Page Up zooms in, Page Down out");
+    }
+
+    // --- DJR Drums: the step sequencer and the typing keyboard -----------------
+    {
+        namespace dr = djr::drums;
+        const auto kitLanes = djr::StepSequencerView::drumKitLanes();
+        bool everyDrum = kitLanes.size() == static_cast<size_t>(dr::numVoices);
+
+        for (int voice = 0; voice < dr::numVoices; ++voice)
+            everyDrum = everyDrum && std::count_if(kitLanes.begin(), kitLanes.end(),
+                                                   [&] (const auto& lane) { return lane.pitch == dr::noteForVoice(voice); }) == 1;
+
+        check(everyDrum && kitLanes.front().pitch == 36 && djr::StepSequencerView::defaultLanes().size() == 4,
+              "step sequencer: DJR Drums gets a row for each of its thirteen drums, kick first; anything else the four");
+
+        djr::MidiClip clip;
+        djr::PianoRollModel model;
+        model.setTargetClip(&clip);
+        djr::Transport steps;
+        djr::StepSequencerView view(model, steps);
+        view.setSize(700, 180);
+        bool kitAsked = true;
+        view.setLanesProvider([&] { return kitAsked ? djr::StepSequencerView::drumKitLanes() : djr::StepSequencerView::defaultLanes(); });
+        check(view.getNumLanes() == 13, "step sequencer: the rows follow what the track plays");
+
+        // The last row, the percussion, is below the fold: scroll to it and click its first step.
+        auto lastPad = view.getPadBoundsForTest(12, 0);
+        const auto belowFold = lastPad.getBottom() > view.getHeight();
+        view.mouseWheelMove(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), lastPad.getCentre().toFloat(), {}, 1.0f, 0, 0, 0, 0,
+                                             &view, &view, juce::Time::getCurrentTime(), lastPad.getCentre().toFloat(), juce::Time::getCurrentTime(), 1, false),
+                            juce::MouseWheelDetails { 0.0f, -10.0f, false, false, false });
+        lastPad = view.getPadBoundsForTest(12, 0);
+        const auto at = lastPad.getCentre().toFloat();
+        view.mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),
+                                        1.0f, 0, 0, 0, 0, &view, &view, juce::Time::getCurrentTime(), at, juce::Time::getCurrentTime(), 1, false));
+        check(belowFold && lastPad.getBottom() <= view.getHeight() && clip.getNumNotes() == 1
+                  && model.getNotes()[0].pitch == dr::noteForVoice(dr::percussion),
+              "step sequencer: rows that do not fit scroll, and a step on the last one writes its drum's note");
+
+        // Rows of one's own: one added, one taken away, kept as the track keeps them.
+        std::vector<djr::StepSequencerView::Lane> edited;
+        view.onLanesEdited = [&] (const std::vector<djr::StepSequencerView::Lane>& rows) { edited = rows; };
+        view.setKitNames(true);
+        view.addLane(54);
+        view.removeLane(2);
+        const auto kept = djr::StepSequencerView::lanesFromVar(djr::StepSequencerView::lanesToVar(edited), true);
+        check(edited.size() == 13 && edited.back().pitch == 54 && edited.back().name == "Tambourine" && edited[2].pitch == dr::noteForVoice(dr::clap)
+                  && kept.size() == 13 && kept.back().pitch == 54 && kept[0].name == "Kick" && clip.getNumNotes() == 1,
+              "step sequencer: rows can be added and taken away, are kept with the track, and a row taken away leaves the clip's notes alone");
+
+        kitAsked = false;
+        view.setLanes(djr::StepSequencerView::defaultLanes());
+        check(view.getNumLanes() == 4 && view.getPadBoundsForTest(0, 0).getY() > 0, "step sequencer: back to four rows, scrolled back into view");
+
+        // As the window hands a letter over: its key code upper case, the character typed.
+        const auto letter = [] (char c) { return juce::KeyPress(static_cast<int>(c) - 'a' + 'A', {}, static_cast<juce::juce_wchar>(c)); };
+        djr::TypingKeyboard typing;
+        check(typing.isKeyMapped(letter('z')) && typing.isKeyMapped(letter('r')) && ! typing.isPlayingDrums(),
+              "typing keyboard: plays the keymap - R is a note - with no kit taking it");
+        juce::Array<djr::TypingKeyboard::DrumKey> kitKeys;
+        kitKeys.add({ 'Q', 49 });
+        kitKeys.add({ 'Z', 36 });
+        kitKeys.add({ 'X', 38 });
+        typing.setDrumKeys(kitKeys);
+        check(typing.isPlayingDrums() && typing.isKeyMapped(letter('q')) && typing.isKeyMapped(letter('z'))
+                  && ! typing.isKeyMapped(letter('r')) && ! typing.isKeyMapped(letter('m')),
+              "typing keyboard: on a kit's track only its drum keys play, wherever the focus is, and R records again");
+        typing.setDrumKeys({});
+        check(! typing.isPlayingDrums() && typing.isKeyMapped(letter('r')), "typing keyboard: off the kit's track, the keymap is back");
     }
 
     // --- DJR Drums: the mixer ----------------------------------------------
@@ -8407,6 +8871,63 @@ int main()
         host.applyLayoutState(oldFormat);
         check(right->getRight() == 1366 && right->getBottom() == 700,
               "layout: an older project's layout is fitted too, from its panels' extent");
+    }
+
+    // --- Panels: tidied when one opens or closes, pulled onto edges ---------
+    {
+        juce::Component aContent, bContent, cContent;
+        djr::PanelHost host;
+        host.addPanel("a", "A", djr::Icon::grid, aContent);
+        host.addPanel("b", "B", djr::Icon::grid, bContent);
+        host.addPanel("c", "C", djr::Icon::grid, cContent);
+        // Open panels side by side, as the studio's own builder does by rows.
+        host.setLayoutBuilder([] (djr::PanelHost& h, juce::Rectangle<int> area)
+        {
+            juce::StringArray openIds;
+            for (const auto* id : { "a", "b", "c" })
+                if (h.isPanelOpen(id))
+                    openIds.add(id);
+
+            const auto each = openIds.isEmpty() ? 0 : area.getWidth() / openIds.size();
+            for (const auto& id : openIds)
+                h.findPanel(id)->setRestoredBounds(area.removeFromLeft(each));
+        });
+        host.setSize(900, 600);
+        host.resetLayout();
+
+        auto* a = host.findPanel("a");
+        auto* b = host.findPanel("b");
+        auto* c = host.findPanel("c");
+        check(a->getWidth() == 300 && b->getX() == 300 && c->getRight() == 900, "tidy: three open panels side by side");
+
+        host.setPanelOpen("b", false);
+        check(a->getWidth() == 450 && c->getX() == 450 && c->getRight() == 900,
+              "tidy: closing a panel gives its room to the others");
+
+        host.setPanelOpen("b", true);
+        check(a->getWidth() == 300 && b->getBounds() == juce::Rectangle<int>(300, 0, 300, 600) && c->getX() == 600,
+              "tidy: opening it again makes room for it");
+
+        // Dragged near the corner, it lands in it; far from any edge it stays put.
+        using Edges = djr::PanelWindow::SnapEdges;
+        const Edges moving { true, true, true, true, true };
+        check(host.snapPanelBounds(*b, { 8, 6, 250, 300 }, moving) == juce::Rectangle<int>(0, 0, 250, 300),
+              "magnet: a panel dragged within reach of the workspace's corner snaps into it");
+        check(host.snapPanelBounds(*b, { 150, 150, 300, 300 }, moving) == juce::Rectangle<int>(150, 150, 300, 300),
+              "magnet: out of reach of every edge, nothing moves");
+
+        // Resized towards a neighbour: its edge stops a gap away from it.
+        Edges rightEdge;
+        rightEdge.right = true;
+        check(host.snapPanelBounds(*b, { 300, 0, 292, 600 }, rightEdge).getRight() == c->getX() - djr::Metrics::gap,
+              "magnet: a resized edge stops a gap short of the panel next to it");
+        check(host.snapPanelBounds(*b, { 300, 0, 200, 600 }, rightEdge).getRight() == 500,
+              "magnet: and is left alone well short of it");
+
+        host.setTidyOnOpenClose(false);
+        a->setRestoredBounds({ 40, 40, 200, 200 });
+        host.setPanelOpen("c", false);
+        check(a->getBounds() == juce::Rectangle<int>(40, 40, 200, 200), "tidy: switched off, closing a panel moves nothing");
     }
 
     // The insert chain used to be a panel of its own under the plugins; it is

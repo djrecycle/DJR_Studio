@@ -2,6 +2,8 @@
 
 #include "plugins/PluginKeyboard.h"
 
+#include <algorithm>
+
 namespace djr
 {
 
@@ -137,6 +139,20 @@ juce::Array<TypingKeyboard::KeyMapping> TypingKeyboard::getMappings() const
     return result;
 }
 
+void TypingKeyboard::setDrumKeys(const juce::Array<DrumKey>& keys)
+{
+    const auto same = keys.size() == drumKeys.size()
+        && std::equal(keys.begin(), keys.end(), drumKeys.begin(),
+                      [] (const DrumKey& a, const DrumKey& b) { return a.keyCode == b.keyCode && a.note == b.note; });
+
+    if (same)
+        return;
+
+    // What is held belongs to the old keys.
+    releaseAllNotes();
+    drumKeys = keys;
+}
+
 bool TypingKeyboard::isKeyMapped(const juce::KeyPress& key) const
 {
     if (! enabled)
@@ -153,6 +169,15 @@ bool TypingKeyboard::isKeyMapped(const juce::KeyPress& key) const
     const auto code = key.getKeyCode();
     const auto character = static_cast<int>(
         juce::CharacterFunctions::toUpperCase(key.getTextCharacter()));
+
+    if (isPlayingDrums())
+    {
+        for (const auto& drum : drumKeys)
+            if (drum.keyCode == code || drum.keyCode == character)
+                return true;
+
+        return false;
+    }
 
     for (const auto& mapping : mappings)
         if (mapping.keyCode == code || mapping.keyCode == character)
@@ -213,15 +238,24 @@ void TypingKeyboard::timerCallback()
     // What should be sounding, worked out from the keys actually held down.
     std::array<bool, 128> wanted {};
 
-    for (const auto& mapping : mappings)
+    if (isPlayingDrums())
     {
-        const auto note = lowestNote + mapping.semitone;
+        for (const auto& drum : drumKeys)
+            if (juce::isPositiveAndBelow(drum.note, 128) && juce::KeyPress::isKeyCurrentlyDown(drum.keyCode))
+                wanted[static_cast<size_t>(drum.note)] = true;
+    }
+    else
+    {
+        for (const auto& mapping : mappings)
+        {
+            const auto note = lowestNote + mapping.semitone;
 
-        if (! juce::isPositiveAndBelow(note, 128))
-            continue;
+            if (! juce::isPositiveAndBelow(note, 128))
+                continue;
 
-        if (juce::KeyPress::isKeyCurrentlyDown(mapping.keyCode))
-            wanted[static_cast<size_t>(note)] = true;
+            if (juce::KeyPress::isKeyCurrentlyDown(mapping.keyCode))
+                wanted[static_cast<size_t>(note)] = true;
+        }
     }
 
     for (int note = 0; note < 128; ++note)

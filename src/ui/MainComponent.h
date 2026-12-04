@@ -146,6 +146,10 @@ private:
         to. False, doing nothing, when it is not.
     */
     bool playAsLiveNote(const juce::AudioProcessor& plugin, int note, float velocity);
+    /** A short note down the live path: lit on the keyboard, heard on the
+        selected track, kept by a recording.
+    */
+    void strikeLiveNote(int note, float velocity);
     /** Which strike each held note belongs to, so an early release does not
         end a later one.
     */

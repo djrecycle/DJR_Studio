@@ -72,6 +72,22 @@ public:
     */
     bool isKeyMapped(const juce::KeyPress& key) const;
 
+    /** A key and the note it plays, whatever the octave. */
+    struct DrumKey
+    {
+        int keyCode = 0;
+        int note = 0;
+    };
+
+    /** Keys that play a drum kit in place of the keymap, while a kit is what
+        the keyboard plays - DJR Drums' Q W E / A S D / Z X C, as set on its
+        panel - so a drum track plays its drums from wherever the focus is.
+        Empty gives the keymap back. Only these keys play while it is set; the
+        others are free for the shortcuts again.
+    */
+    void setDrumKeys(const juce::Array<DrumKey>& keys);
+    bool isPlayingDrums() const noexcept { return ! drumKeys.isEmpty(); }
+
 private:
     struct KeyMapping
     {
@@ -88,6 +104,7 @@ private:
     juce::Array<KeyMapping> getMappings() const;
 
     juce::Array<KeyMapping> mappings;
+    juce::Array<DrumKey> drumKeys;
     /** Notes currently sounding, indexed by MIDI note. */
     std::array<bool, 128> notesDown {};
     Keymap currentKeymap = Keymap::flStudio;

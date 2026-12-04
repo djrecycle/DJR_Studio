@@ -48,7 +48,10 @@ public:
     static constexpr int firstMixParam = velocityParam + 1;
     static constexpr int mixParam(int channel, int field) noexcept { return firstMixParam + channel * numMixFields + field; }
     static constexpr int masterMuteParam = firstMixParam + static_cast<int>(drums::numChannels) * static_cast<int>(numMixFields);
-    /** Each pad's Mix knob: its synthesis against its sample. */
+    /** Each pad's Mix knob: how much of its synthesis plays with its sample -
+        0, the default, the sample alone as recorded; 1 the synthesis alone.
+        (drums::PadSettings::blend is the other way round: the sample's share.)
+    */
     static constexpr int firstBlendParam = masterMuteParam + 1;
     static constexpr int blendParam(int voice) noexcept { return firstBlendParam + voice; }
     static constexpr int numParams = firstBlendParam + static_cast<int>(drums::numVoices);
@@ -83,8 +86,8 @@ public:
     void setKitFolder(const juce::File& folder);
 
     // Samples (message thread) ------------------------------------------------
-    /** Gives a pad a recording to play with its synthesis - how much of each
-        is its Mix knob. Returns why it could not, or nothing.
+    /** Gives a pad a recording to play, with as much of its synthesis as its
+        Mix knob says. Returns why it could not, or nothing.
     */
     juce::String loadSample(int voice, const juce::File& file);
     void clearSample(int voice);
@@ -100,12 +103,18 @@ public:
     juce::uint32 getSampleVersion() const noexcept { return sampleVersion; }
 
     /** Makes a whole kit from a folder of samples, an SFZ or an SF2 file (see
-        drums::importKit): each drum matched gets its file, at Mix full and
+        drums::importKit): each drum matched gets its file, alone (Mix at 0) and
         tuned as the source says; the rest go back to their synthesis. An
         SF2's samples are written under the kit folder's "Samples". Nothing
         changes when nothing matched - the result's error says why.
     */
     drums::ImportResult importKit(const juce::File& source);
+    /** Changes one drum of the kit as the import's card has it: `file`
+        alone (Mix at 0) at `tune`, or none for the drum's own sound. A kit just
+        imported takes it as though the import had chosen so - not a change
+        to save. Returns why the file could not go on, or nothing.
+    */
+    juce::String setImportedDrum(int voice, const juce::File& file, float tune);
 
     // Panel and audio thread --------------------------------------------------
     /** Strikes a pad from the panel, at the start of the next block. Never blocks. */

@@ -42,6 +42,13 @@ target_sources(djr_studio_engine_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/src/plugins/DrumsProcessor.cpp
     ${CMAKE_SOURCE_DIR}/src/ui/SynthEditor.cpp
     ${CMAKE_SOURCE_DIR}/src/ui/DrumsEditor.cpp
+    # The step sequencer's rows for a kit, and the typing keyboard's drum
+    # keys: which notes, which keys - no window, no key actually pressed.
+    ${CMAKE_SOURCE_DIR}/src/ui/StepSequencerView.cpp
+    # A note clicked or dragged in the piano roll is heard: which key is held, when.
+    ${CMAKE_SOURCE_DIR}/src/ui/PianoRollView.cpp
+    ${CMAKE_SOURCE_DIR}/src/ui/ZoomScrollBar.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/TypingKeyboard.cpp
     # Which dialog to bring back is a plain decision; only the thread around
     # it needs an X server.
     ${CMAKE_SOURCE_DIR}/src/plugins/PluginDialogGuard.cpp

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <vector>
 
 namespace djr
@@ -137,7 +138,44 @@ void PianoRollView::applyVerticalRange(double start, double size)
 
 PianoRollView::~PianoRollView()
 {
+    stopPreview();
     model.removeChangeListener(this);
+}
+
+void PianoRollView::setPreviewKeysState(juce::MidiKeyboardState* state) noexcept
+{
+    stopPreview();
+    previewKeysState = state;
+}
+
+void PianoRollView::startPreview(int pitch, float velocity)
+{
+    if (pitch == previewPitch)
+        return;
+
+    stopPreview();
+
+    if (previewKeysState == nullptr || ! juce::isPositiveAndBelow(pitch, 128) || transport.isRecording())
+        return;
+
+    previewPitch = pitch;
+    previewKeysState->noteOn(1, pitch, juce::jlimit(0.05f, 1.0f, velocity));
+}
+
+void PianoRollView::stopPreview()
+{
+    if (previewPitch >= 0 && previewKeysState != nullptr)
+        previewKeysState->noteOff(1, previewPitch, 0.0f);
+
+    previewPitch = -1;
+}
+
+void PianoRollView::previewDraggedNote()
+{
+    const auto notes = model.getNotes();
+
+    if (juce::isPositiveAndBelow(draggedNote, notes.size()))
+        startPreview(notes[draggedNote].pitch, notes[draggedNote].velocity);
 }
 
 void PianoRollView::setHeldKeysState(const juce::MidiKeyboardState* state) noexcept
@@ -456,8 +494,15 @@ void PianoRollView::mouseMove(const juce::MouseEvent& event)
 
 void PianoRollView::mouseDown(const juce::MouseEvent& event)
 {
+    const SelectionScope selectionScope(*this);
+    // The key column plays its key, like a keyboard.
     if (event.x < keyboardWidth)
+    {
+        if (event.mods.isLeftButtonDown() && ! getRulerBounds().contains(event.getPosition()))
+            startPreview(yToPitch(event.y), 0.85f);
+
         return;
+    }
 
     // The ruler moves the playhead and does nothing else - no note is ever
     // written up there, whichever tool is chosen.
@@ -535,6 +580,13 @@ void PianoRollView::mouseDown(const juce::MouseEvent& event)
         if (applyToolToNote(noteIndex))
             return;
 
+        // Clicked, the note is heard - and goes on sounding while it is held.
+        {
+            const auto clickedNotes = model.getNotes();
+            if (juce::isPositiveAndBelow(noteIndex, clickedNotes.size()))
+                startPreview(clickedNotes[noteIndex].pitch, clickedNotes[noteIndex].velocity);
+        }
+
         // Grabbing a note outside the selection starts a fresh one - unless
         // it belongs to a chord stamp, in which case the whole chord comes
         // along rather than just the one tone under the pointer.
@@ -584,11 +636,19 @@ void PianoRollView::mouseDown(const juce::MouseEvent& event)
     {
         drawing = true;
         drawNoteAt(event.getPosition());
+        startPreview(yToPitch(event.y), 0.85f);
     }
 }
 
 void PianoRollView::mouseDrag(const juce::MouseEvent& event)
 {
+    // Down the key column, each key in turn.
+    if (previewPitch >= 0 && event.getMouseDownX() < keyboardWidth)
+    {
+        startPreview(yToPitch(event.y), 0.85f);
+        return;
+    }
+
     if (scrubbingRuler)
     {
         transport.setPositionBeats(juce::jmax(0.0, xToBeat(event.x)));
@@ -614,7 +674,9 @@ void PianoRollView::mouseDrag(const juce::MouseEvent& event)
 
     if (drawing)
     {
-        drawNoteAt(event.getPosition());
+        if (drawNoteAt(event.getPosition()))
+            startPreview(yToPitch(event.y), 0.85f);
+
         return;
     }
 
@@ -624,7 +686,11 @@ void PianoRollView::mouseDrag(const juce::MouseEvent& event)
         const auto noteIndex = noteAtPosition(event.getPosition());
 
         if (noteIndex >= 0)
+        {
+            // The indices after it all shift: a selection would point at other notes.
+            clearNoteSelection();
             model.deleteNoteAt(noteIndex);
+        }
 
         return;
     }
@@ -667,6 +733,7 @@ void PianoRollView::mouseDrag(const juce::MouseEvent& event)
     {
         moveSelectedNotes(model.snapToGrid(xToBeat(event.x)) - model.snapToGrid(dragGrabBeat),
                           yToPitch(event.y) - dragGrabPitch);
+        previewDraggedNote();
         repaint();
         return;
     }
@@ -674,11 +741,15 @@ void PianoRollView::mouseDrag(const juce::MouseEvent& event)
     // Minus where the note was grabbed, so it moves with the pointer rather
     // than snapping its own start underneath it.
     model.dragNote(draggedNote, xToBeat(event.x) - dragGrabOffsetBeats, yToPitch(event.y));
+    previewDraggedNote();
 }
 
 void PianoRollView::mouseUp(const juce::MouseEvent& event)
 {
+    // A gesture's own edits - a note drawn, one swept away - are not stale.
+    struct Remember { PianoRollView& roll; ~Remember() { roll.rememberSelectionContext(); } } remember { *this };
     juce::ignoreUnused(event);
+    stopPreview();
 
     if (scrubbingRuler)
     {
@@ -770,6 +841,7 @@ void PianoRollView::selectChordGroup(int groupId)
 
 void PianoRollView::ungroupSelectedNotes()
 {
+    const SelectionScope selectionScope(*this);
     if (selectedNotes.isEmpty())
         return;
 
@@ -868,6 +940,7 @@ void PianoRollView::resizeSelectedNotes(double deltaBeats)
 
 void PianoRollView::deleteSelectedNotes()
 {
+    const SelectionScope selectionScope(*this);
     if (selectedNotes.isEmpty())
         return;
 
@@ -882,8 +955,107 @@ void PianoRollView::deleteSelectedNotes()
     repaint();
 }
 
+void PianoRollView::selectAllNotes()
+{
+    const SelectionScope selectionScope(*this);
+    selectedNotes.clearQuick();
+
+    for (int i = 0; i < model.getNotes().size(); ++i)
+        selectedNotes.add(i);
+
+    repaint();
+}
+
+void PianoRollView::duplicateSelectedNotes()
+{
+    const SelectionScope selectionScope(*this);
+    auto notes = model.getNotes();
+
+    if (notes.isEmpty())
+        return;
+
+    juce::Array<int> sources = selectedNotes;
+
+    if (sources.isEmpty())
+        for (int i = 0; i < notes.size(); ++i)
+            sources.add(i);
+
+    auto first = std::numeric_limits<double>::max();
+    auto last = 0.0;
+
+    for (const auto index : sources)
+    {
+        first = juce::jmin(first, notes[index].startBeat);
+        last = juce::jmax(last, notes[index].startBeat + notes[index].lengthBeats);
+    }
+
+    // Moved on by its own length, rounded up so the copy stays in time: a
+    // whole bar for anything longer than a beat - a one-bar beat whose last
+    // hat stops short of the bar line still repeats on the next bar - a beat
+    // for a few steps, a grid step for one short note.
+    const auto span = last - first;
+    const auto grid = model.getSnapBeats() > 0.0 ? model.getSnapBeats() : 0.25;
+    const auto unit = span > 1.0 + 1.0e-9 ? getBeatsPerBar() : span > grid + 1.0e-9 ? 1.0 : grid;
+    const auto offset = std::ceil(span / unit - 1.0e-9) * unit;
+
+    if (onEditGesture)
+        onEditGesture(true);
+
+    juce::Array<int> copies;
+
+    for (const auto index : sources)
+    {
+        auto copy = notes[index];
+        copy.startBeat += offset;
+        copies.add(notes.size());
+        notes.add(copy);
+    }
+
+    model.setNotes(notes);
+
+    if (onEditGesture)
+        onEditGesture(false);
+
+    selectedNotes = std::move(copies);
+    repaint();
+}
+
+void PianoRollView::nudgeSelectedNotes(double deltaBeats, int deltaPitch)
+{
+    const SelectionScope selectionScope(*this);
+
+    if (selectedNotes.isEmpty())
+        return;
+
+    if (onEditGesture)
+        onEditGesture(true);
+
+    beginGroupDrag();
+    moveSelectedNotes(deltaBeats, deltaPitch);
+
+    if (onEditGesture)
+        onEditGesture(false);
+
+    repaint();
+}
+
+void PianoRollView::zoomBy(double factor)
+{
+    const auto gridWidth = juce::jmax(1, getContentBounds().getWidth() - keyboardWidth);
+    const auto middle = scrollBeats + gridWidth / pixelsPerBeat / 2.0;
+
+    pixelsPerBeat = juce::jlimit(6.0, 96.0, pixelsPerBeat * factor);
+    scrollBeats = juce::jmax(0.0, middle - gridWidth / pixelsPerBeat / 2.0);
+    refreshScrollBars();
+    repaint();
+
+    if (onHorizontalViewChanged)
+        onHorizontalViewChanged();
+}
+
 void PianoRollView::copySelectedNotes()
 {
+    const SelectionScope selectionScope(*this);
     if (selectedNotes.isEmpty())
         return;
 
@@ -897,6 +1069,7 @@ void PianoRollView::copySelectedNotes()
 
 void PianoRollView::pasteNotes()
 {
+    const SelectionScope selectionScope(*this);
     if (clipboardNotes.isEmpty())
         return;
 
@@ -925,6 +1098,7 @@ void PianoRollView::pasteNotes()
 
 void PianoRollView::shiftSelectedNotesByOctave(int direction)
 {
+    const SelectionScope selectionScope(*this);
     if (selectedNotes.isEmpty())
         return;
 
@@ -942,6 +1116,7 @@ void PianoRollView::shiftSelectedNotesByOctave(int direction)
 
 void PianoRollView::strumSelectedNotes()
 {
+    const SelectionScope selectionScope(*this);
     if (selectedNotes.size() < 2)
         return;
 
@@ -958,6 +1133,7 @@ void PianoRollView::strumSelectedNotes()
 
 void PianoRollView::flamSelectedNotes()
 {
+    const SelectionScope selectionScope(*this);
     if (selectedNotes.isEmpty())
         return;
 
@@ -974,12 +1150,11 @@ void PianoRollView::flamSelectedNotes()
 
 int PianoRollView::quantizeSelectedNotes()
 {
-    // With snap off there is no grid to pull towards, so a sixteenth - FL's
-    // own default step - stands in rather than the button doing nothing.
+    const SelectionScope selectionScope(*this);
+    // Onto the grid. With snap off there is none to pull towards, so a
+    // sixteenth - FL's own default step - stands in rather than doing nothing.
     const auto snap = model.getSnapBeats();
-    const auto grid = quantizeGridBeats > 0.0 ? quantizeGridBeats
-                    : snap > 0.0             ? snap
-                                             : 0.25;
+    const auto grid = snap > 0.0 ? snap : 0.25;
 
     if (onEditGesture)
         onEditGesture(true);
@@ -997,55 +1172,9 @@ int PianoRollView::quantizeSelectedNotes()
     return moved;
 }
 
-void PianoRollView::showQuantizeMenu(juce::Rectangle<int> screenAnchor)
-{
-    // Beats are quarter notes, so a sixteenth is a quarter of one. The bar
-    // entries follow the time signature rather than assuming 4/4.
-    const auto bar = transport.getBeatsPerBar();
-    struct Entry { juce::String name; double beats; };
-    const Entry entries[] {
-        { TRANS("Snap setting"), 0.0 },
-        { "1/16", 0.25 },
-        { "1/8", 0.5 },
-        { TRANS("1 beat"), 1.0 },
-        { TRANS("1/2 bar"), bar / 2.0 },
-        { TRANS("1 bar"), bar }
-    };
-
-    juce::PopupMenu menu;
-    menu.addSectionHeader(selectedNotes.isEmpty() ? TRANS("Quantize all notes to")
-                                                  : TRANS("Quantize selected notes to"));
-
-    for (int i = 0; i < juce::numElementsInArray(entries); ++i)
-    {
-        menu.addItem(i + 1, entries[i].name, true,
-                     std::abs(entries[i].beats - quantizeGridBeats) < 1.0e-9);
-
-        if (i == 0)
-            menu.addSeparator();
-    }
-
-    std::vector<double> grids;
-    for (const auto& entry : entries)
-        grids.push_back(entry.beats);
-
-    menu.showMenuAsync(juce::PopupMenu::Options()
-                           .withTargetScreenArea(screenAnchor)
-                           .withMinimumWidth(170)
-                           .withStandardItemHeight(21),
-        [safeThis = juce::Component::SafePointer<PianoRollView>(this), grids] (int result)
-        {
-            if (safeThis == nullptr || result <= 0)
-                return;
-
-            safeThis->quantizeGridBeats = grids[static_cast<size_t>(result - 1)];
-            safeThis->quantizeSelectedNotes();
-            safeThis->grabKeyboardFocus();
-        });
-}
-
 void PianoRollView::arpeggiateSelectedNotes()
 {
+    const SelectionScope selectionScope(*this);
     if (selectedNotes.size() < 2)
         return;
 
@@ -1224,6 +1353,7 @@ void PianoRollView::handleHelperBadgeClick(bool isRightClick, juce::Rectangle<in
 
 void PianoRollView::showHelperMenu(juce::Rectangle<int> screenAnchor)
 {
+    const SelectionScope selectionScope(*this);
     // Scale ids: 1 = off, 100-111 = root, 200+ScaleType = scale type.
     // Chord ids: 300 = off, 301+ChordType = chord type. Kept far apart so
     // the one result handler below can tell which section fired.
@@ -1322,6 +1452,7 @@ void PianoRollView::showHelperMenu(juce::Rectangle<int> screenAnchor)
 
 bool PianoRollView::keyPressed(const juce::KeyPress& key)
 {
+    const SelectionScope selectionScope(*this);
     if (key.getModifiers().isCtrlDown() || key.getModifiers().isCommandDown())
     {
         // Not getTextCharacter(): with ctrl held, X11 reports a control code,
@@ -1329,6 +1460,40 @@ bool PianoRollView::keyPressed(const juce::KeyPress& key)
         // the plain uppercase key regardless of modifiers.
         const auto character = juce::CharacterFunctions::toLowerCase(
             static_cast<juce::juce_wchar>(key.getKeyCode()));
+
+        // FL's own: select all, deselect, cut, duplicate.
+        if (character == 'a')
+        {
+            selectAllNotes();
+            return true;
+        }
+
+        if (character == 'd')
+        {
+            clearNoteSelection();
+            return true;
+        }
+
+        if (character == 'x')
+        {
+            copySelectedNotes();
+
+            if (onEditGesture)
+                onEditGesture(true);
+
+            deleteSelectedNotes();
+
+            if (onEditGesture)
+                onEditGesture(false);
+
+            return true;
+        }
+
+        if (character == 'b')
+        {
+            duplicateSelectedNotes();
+            return true;
+        }
 
         if (character == 'c')
         {
@@ -1384,6 +1549,36 @@ bool PianoRollView::keyPressed(const juce::KeyPress& key)
         }
     }
 
+    // Alt as in FL: strum, flam, arpeggiate. The typing keyboard lets go of
+    // a letter while alt is held, so none of them plays a note on the way.
+    if (key.getModifiers().isAltDown())
+    {
+        const auto character = juce::CharacterFunctions::toLowerCase(static_cast<juce::juce_wchar>(key.getKeyCode()));
+
+        if (character == 's') { strumSelectedNotes(); return true; }
+        if (character == 'f') { flamSelectedNotes(); return true; }
+        if (character == 'a') { arpeggiateSelectedNotes(); return true; }
+    }
+
+    if (key.isKeyCode(juce::KeyPress::pageUpKey) || key.isKeyCode(juce::KeyPress::pageDownKey))
+    {
+        zoomBy(key.isKeyCode(juce::KeyPress::pageUpKey) ? 1.25 : 0.8);
+        return true;
+    }
+
+    // Shift+arrows move the selection, as FL does: a semitone up or down, a
+    // grid step left or right.
+    if (key.getModifiers().isShiftDown() && ! key.getModifiers().isCtrlDown() && ! key.getModifiers().isCommandDown()
+        && ! selectedNotes.isEmpty())
+    {
+        const auto grid = model.getSnapBeats() > 0.0 ? model.getSnapBeats() : 0.25;
+
+        if (key.isKeyCode(juce::KeyPress::upKey))    { nudgeSelectedNotes(0.0, 1); return true; }
+        if (key.isKeyCode(juce::KeyPress::downKey))  { nudgeSelectedNotes(0.0, -1); return true; }
+        if (key.isKeyCode(juce::KeyPress::leftKey))  { nudgeSelectedNotes(-grid, 0); return true; }
+        if (key.isKeyCode(juce::KeyPress::rightKey)) { nudgeSelectedNotes(grid, 0); return true; }
+    }
+
     if (selectedNotes.isEmpty())
         return false;
 
@@ -1436,7 +1631,36 @@ void PianoRollView::mouseWheelMove(const juce::MouseEvent& event, const juce::Mo
 void PianoRollView::changeListenerCallback(juce::ChangeBroadcaster* source)
 {
     juce::ignoreUnused(source);
+
+    // Mid-gesture the roll's own edits are still landing.
+    if (! isMouseButtonDown())
+        dropStaleSelection();
+
     repaint();
+}
+
+void PianoRollView::rememberSelectionContext()
+{
+    selectionClip = model.getTargetClip();
+    selectionNoteCount = model.getNotes().size();
+}
+
+void PianoRollView::dropStaleSelection()
+{
+    if (selectedNotes.isEmpty())
+        return;
+
+    const auto count = model.getNotes().size();
+
+    if (model.getTargetClip() != selectionClip || count != selectionNoteCount)
+    {
+        selectedNotes.clearQuick();
+        groupDragOrigins.clearQuick();
+        repaint();
+        return;
+    }
+
+    selectedNotes.removeIf([count] (int index) { return ! juce::isPositiveAndBelow(index, count); });
 }
 
 void PianoRollView::timerCallback()

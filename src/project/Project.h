@@ -56,6 +56,10 @@ struct ProjectTrackState
     juce::var previewSynth;
     /** Playlist lane height in pixels. Zero means the default height. */
     int laneHeight = 0;
+    /** The step sequencer's rows as arranged on this track; void for the
+        instrument's own (see MidiTrack::getStepRows).
+    */
+    juce::var stepRows;
 };
 
 class Project

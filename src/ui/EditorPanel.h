@@ -32,16 +32,28 @@ public:
 
     void showPianoRoll();
     void showStepSequencer();
+    StepSequencerView& getStepSequencer() noexcept { return stepSequencer; }
     bool isPianoRollVisible() const noexcept;
     /** Quick quantize on the roll; the window's Ctrl+Q lands here when the
         roll itself does not have keyboard focus.
     */
     void quantizeNotes();
+    /** The piano roll's own keys (FL's), for the window to pass on when focus
+        is elsewhere. False when the roll is not showing or does not use it.
+    */
+    bool handlePianoRollShortcut(const juce::KeyPress& key);
     /** How many notes a quantize moved, for the status bar. */
     void setQuantizeCallback(std::function<void(int)> callback);
 
-    /** Passes the snap choice down to the piano roll, which resolves it. */
+    /** Passes the snap choice down to the piano roll, which resolves it,
+        and shows it on the Grid chip.
+    */
     void setSnapUnit(SnapUnit unit);
+    SnapUnit getSnapUnit() const noexcept { return gridUnit; }
+    /** A grid picked from the Grid chip: the same setting as SNAP at the top,
+        so the host sets it there and both show it.
+    */
+    std::function<void(SnapUnit)> onGridChosen;
     /** Brackets note drags in the roll and the velocity lane for undo. */
     void setNoteGestureCallback(std::function<void(bool)> callback);
 
@@ -176,8 +188,12 @@ private:
         playlist's follow button.
     */
     IconChipButton followButton { "Ikuti playhead", Icon::chevronRight };
-    /** Quick quantize for the roll - the selection, or every note when none is. */
-    HitAreaButton quantizeButton { "Quantize" };
+    /** The roll's grid - where notes land when drawn or moved. It moves no
+        note already there; Ctrl+Q does that, onto this grid.
+    */
+    HitAreaButton gridButton { "Grid" };
+    SnapUnit gridUnit = SnapUnit::step;
+    void showGridMenu();
 
     PianoRollView pianoRoll;
     VelocityLane velocityLane;
@@ -223,10 +239,10 @@ private:
     double patternLengthBeats = 4.0;
     bool patternLengthLocked = false;
     bool pianoRollVisible = true;
-    /** Set by resized() when the strip is too narrow for the full "Quantize"
-        chip next to the Key | Chord badge; it then shrinks to "Q".
+    /** Set by resized() when the strip is too narrow for the full "Grid"
+        chip next to the Key | Chord badge; it then shows the grid alone.
     */
-    bool compactQuantize = false;
+    bool compactGrid = false;
     bool velocityLaneVisible = true;
     int velocityLaneHeight = defaultVelocityLaneHeight;
 

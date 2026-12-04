@@ -9,6 +9,102 @@ namespace djr
 
 namespace
 {
+    /** The box under the metronome's caret: how loud the click is and what
+        it sounds like. Each choice clicks once, so it is heard as it is made.
+    */
+    class MetronomeSettings final : public juce::Component
+    {
+    public:
+        explicit MetronomeSettings(Metronome& metronomeToSet) : metronome(metronomeToSet)
+        {
+            volume.setSliderStyle(juce::Slider::LinearHorizontal);
+            volume.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+            volume.setRange(0.0, Metronome::maxVolume * 100.0, 1.0);
+            volume.setDoubleClickReturnValue(true, 100.0);
+            volume.setValue(metronome.getVolume() * 100.0, juce::dontSendNotification);
+            volume.setColour(juce::Slider::trackColourId, Theme::amber());
+            volume.setColour(juce::Slider::backgroundColourId, Theme::meterTrack());
+            volume.setColour(juce::Slider::thumbColourId, Theme::text());
+            volume.setTooltip(TRANS("Metronome volume - double-click for 100%"));
+            volume.onValueChange = [this]
+            {
+                metronome.setVolume(static_cast<float>(volume.getValue() / 100.0));
+                repaint(valueArea);
+            };
+            volume.onDragEnd = [this] { metronome.preview(true); };
+            addAndMakeVisible(volume);
+
+            for (int i = 0; i < Metronome::numSounds; ++i)
+            {
+                auto* button = sounds.add(new juce::TextButton(Metronome::getSoundName(static_cast<Metronome::Sound>(i))));
+                button->setColour(juce::TextButton::buttonColourId, Theme::panelAlt());
+                button->setColour(juce::TextButton::buttonOnColourId, Theme::amber().withAlpha(0.38f));
+                button->setColour(juce::TextButton::textColourOffId, Theme::textSoft());
+                button->setColour(juce::TextButton::textColourOnId, Theme::text());
+                button->onClick = [this, i]
+                {
+                    metronome.setSound(static_cast<Metronome::Sound>(i));
+                    metronome.preview(true);
+                    refresh();
+                };
+                addAndMakeVisible(button);
+            }
+
+            refresh();
+            setSize(244, 150);
+        }
+
+        void paint(juce::Graphics& g) override
+        {
+            g.setColour(Theme::mutedText());
+            g.setFont(Theme::caps(10.5f));
+            g.drawText(TRANS("METRONOME VOLUME"), volumeCaption, juce::Justification::centredLeft, false);
+            g.drawText(TRANS("SOUND"), soundCaption, juce::Justification::centredLeft, false);
+
+            g.setColour(Theme::text());
+            g.setFont(Theme::mono(12.0f, true));
+            const auto percent = juce::roundToInt(volume.getValue());
+            g.drawText(percent == 0 ? TRANS("Off") : juce::String(percent) + "%", valueArea, juce::Justification::centredRight, false);
+        }
+
+        void resized() override
+        {
+            auto area = getLocalBounds().reduced(12, 10);
+            auto top = area.removeFromTop(16);
+            valueArea = top.removeFromRight(48);
+            volumeCaption = top;
+            volume.setBounds(area.removeFromTop(26));
+            area.removeFromTop(8);
+            soundCaption = area.removeFromTop(16);
+            area.removeFromTop(4);
+
+            auto rows = area;
+            const auto rowHeight = (rows.getHeight() - 6) / 2;
+
+            for (int row = 0; row < 2; ++row)
+            {
+                auto line = rows.removeFromTop(rowHeight);
+                rows.removeFromTop(6);
+                const auto half = (line.getWidth() - 6) / 2;
+                sounds[row * 2]->setBounds(line.removeFromLeft(half));
+                line.removeFromLeft(6);
+                sounds[row * 2 + 1]->setBounds(line);
+            }
+        }
+
+    private:
+        void refresh()
+        {
+            for (int i = 0; i < sounds.size(); ++i)
+                sounds[i]->setToggleState(static_cast<int>(metronome.getSound()) == i, juce::dontSendNotification);
+        }
+
+        Metronome& metronome;
+        juce::Slider volume;
+        juce::OwnedArray<juce::TextButton> sounds;
+        juce::Rectangle<int> volumeCaption, soundCaption, valueArea;
+    };
+
     constexpr int podHeight = 26;
     constexpr int podRadius = 5;
     constexpr int podGap = 7;
@@ -188,13 +284,34 @@ TransportBar::TransportBar(AudioEngine& audioEngine)
     metronomeButton.setActiveColour(Theme::amber().withAlpha(0.32f));
     metronomeButton.setShowRightDivider(false);
     playButton.setRoundedEdges(true, false);
-    metronomeButton.setRoundedEdges(false, true);
+    metronomeButton.setRoundedEdges(false, false);
 
     for (auto* button : { &playButton, &stopButton, &recordButton, &loopButton, &metronomeButton })
     {
         button->addListener(this);
         addAndMakeVisible(button);
     }
+
+    metronomeMenuButton.addListener(this);
+    metronomeMenuButton.setCornerSize(3.0f);
+    metronomeMenuButton.setIconInset(2.5f);
+    addAndMakeVisible(metronomeMenuButton);
+
+    // Typed tempo: shown over the number on a double-click.
+    tempoEditor.setJustification(juce::Justification::centredLeft);
+    tempoEditor.setFont(Theme::mono(15.0f, true));
+    tempoEditor.setInputRestrictions(6, "0123456789.,");
+    tempoEditor.setSelectAllWhenFocused(true);
+    tempoEditor.setIndents(3, 0);
+    tempoEditor.setColour(juce::TextEditor::backgroundColourId, Theme::panelDeep());
+    tempoEditor.setColour(juce::TextEditor::textColourId, Theme::text());
+    tempoEditor.setColour(juce::TextEditor::outlineColourId, Theme::amber());
+    tempoEditor.setColour(juce::TextEditor::focusedOutlineColourId, Theme::amber());
+    tempoEditor.setColour(juce::TextEditor::highlightColourId, Theme::amber().withAlpha(0.35f));
+    tempoEditor.onReturnKey = [this] { endTempoEdit(true); };
+    tempoEditor.onEscapeKey = [this] { endTempoEdit(false); };
+    tempoEditor.onFocusLost = [this] { endTempoEdit(true); };
+    addChildComponent(tempoEditor);
 
     for (auto* button : { &tempoUpButton, &tempoDownButton })
     {
@@ -233,6 +350,10 @@ TransportBar::TransportBar(AudioEngine& audioEngine)
         addAndMakeVisible(button);
     }
 
+    tidyButton.setIconInset(4.5f);
+    tidyButton.addListener(this);
+    addAndMakeVisible(tidyButton);
+
     transport.setLoopEnabled(patternMode);
     transport.setLoopRangeBeats(0.0, 16.0);
 
@@ -244,7 +365,8 @@ TransportBar::~TransportBar()
     const juce::Array<juce::Button*> buttons {
         &playButton, &stopButton, &recordButton, &loopButton,
         &tempoUpButton, &tempoDownButton,
-        &patternButton, &songButton, &snapButton, &undoButton, &redoButton, &metronomeButton
+        &patternButton, &songButton, &snapButton, &undoButton, &redoButton, &metronomeButton,
+        &metronomeMenuButton, &tidyButton
     };
 
     for (auto* button : buttons)
@@ -312,7 +434,10 @@ void TransportBar::paint(juce::Graphics& g)
     drawPod(g, historyPod, Theme::panelAlt());
 
     if (! panelPod.isEmpty())
+    {
         drawPod(g, panelPod, Theme::panelAlt());
+        drawDivider(g, tidyButton.getX() - 5, panelPod);
+    }
 
     // Master meter -----------------------------------------------------------
     drawPod(g, masterPod, Theme::panelAlt());
@@ -337,19 +462,21 @@ void TransportBar::resized()
     const auto podTop = (getHeight() - podHeight) / 2;
     const auto podRow = [podTop] (juce::Rectangle<int> r) { return r.withY(podTop).withHeight(podHeight); };
 
-    transportPod = podRow(area.removeFromLeft(139));
+    transportPod = podRow(area.removeFromLeft(153));
     auto transportRow = transportPod;
     playButton.setBounds(transportRow.removeFromLeft(31));
     stopButton.setBounds(transportRow.removeFromLeft(27));
     recordButton.setBounds(transportRow.removeFromLeft(27));
     loopButton.setBounds(transportRow.removeFromLeft(27));
-    metronomeButton.setBounds(transportRow);
+    metronomeButton.setBounds(transportRow.removeFromLeft(27));
+    metronomeMenuButton.setBounds(transportRow.reduced(1, 5));
     area.removeFromLeft(podGap);
 
     tempoPod = podRow(area.removeFromLeft(160));
     auto tempoRow = tempoPod.reduced(6, 0);
     tempoRow.removeFromLeft(24);
     tempoValueArea = tempoRow.removeFromLeft(40);
+    tempoEditor.setBounds(tempoValueArea.expanded(3, 0).withSizeKeepingCentre(tempoValueArea.getWidth() + 6, podHeight - 6));
     tempoRow.removeFromLeft(3);
     auto nudge = tempoRow.removeFromLeft(12).withSizeKeepingCentre(12, 20);
     tempoUpButton.setBounds(nudge.removeFromTop(9));
@@ -396,7 +523,9 @@ void TransportBar::resized()
     constexpr int shortcutSize = 23;
     constexpr int shortcutGap = 3;
     const auto count = static_cast<int>(panelShortcuts.size());
-    const auto podWidth = 10 + count * shortcutSize + (count - 1) * shortcutGap;
+    // And the tidy button after a divider.
+    constexpr int tidyRoom = 9 + shortcutSize;
+    const auto podWidth = 10 + count * shortcutSize + (count - 1) * shortcutGap + tidyRoom;
     area.removeFromLeft(podGap);
     area.removeFromRight(podGap);
     const auto fits = area.getWidth() >= podWidth;
@@ -410,6 +539,9 @@ void TransportBar::resized()
         button->setBounds(shortcutRow.removeFromLeft(shortcutSize).withSizeKeepingCentre(shortcutSize, shortcutSize));
         shortcutRow.removeFromLeft(shortcutGap);
     }
+
+    tidyButton.setVisible(fits);
+    tidyButton.setBounds(shortcutRow.removeFromRight(shortcutSize).withSizeKeepingCentre(shortcutSize, shortcutSize));
 }
 
 void TransportBar::mouseDown(const juce::MouseEvent& event)
@@ -422,6 +554,10 @@ void TransportBar::mouseDown(const juce::MouseEvent& event)
 
     if (tempoValueArea.contains(event.getPosition()))
         tempoDragStart = transport.getTempoBpm();
+
+    // A click anywhere else in the bar puts the typed tempo in.
+    if (isEditingTempo())
+        endTempoEdit(true);
 }
 
 void TransportBar::showTimeSignatureMenu()
@@ -484,6 +620,14 @@ void TransportBar::mouseWheelMove(const juce::MouseEvent& event, const juce::Mou
 
 void TransportBar::buttonClicked(juce::Button* button)
 {
+    if (button == &tidyButton)
+    {
+        if (tidyPanelsCallback)
+            tidyPanelsCallback();
+
+        return;
+    }
+
     for (size_t i = 0; i < panelShortcuts.size(); ++i)
     {
         if (button == panelShortcuts[i])
@@ -516,6 +660,10 @@ void TransportBar::buttonClicked(juce::Button* button)
         setPatternMode(true);
     else if (button == &songButton)
         setPatternMode(false);
+    else if (button == &metronomeMenuButton)
+    {
+        showMetronomeSettings();
+    }
     else if (button == &metronomeButton)
     {
         if (metronomeToggleCallback)
@@ -632,6 +780,57 @@ void TransportBar::showSnapMenu()
 void TransportBar::setMetronomeToggleCallback(std::function<void()> callback)
 {
     metronomeToggleCallback = std::move(callback);
+}
+
+void TransportBar::setTidyPanelsCallback(std::function<void()> callback)
+{
+    tidyPanelsCallback = std::move(callback);
+}
+
+void TransportBar::showMetronomeSettings()
+{
+    juce::CallOutBox::launchAsynchronously(std::make_unique<MetronomeSettings>(engine.getMetronome()),
+                                           localAreaToGlobal(metronomeButton.getBounds().getUnion(metronomeMenuButton.getBounds())),
+                                           nullptr);
+}
+
+void TransportBar::mouseDoubleClick(const juce::MouseEvent& event)
+{
+    if (tempoValueArea.contains(event.getPosition()))
+        beginTempoEdit();
+}
+
+void TransportBar::beginTempoEdit()
+{
+    tempoEditor.setText(juce::String(transport.getTempoBpm(), 1).trimCharactersAtEnd("0").trimCharactersAtEnd("."), false);
+    tempoEditor.setVisible(true);
+    tempoEditor.grabKeyboardFocus();
+    tempoEditor.selectAll();
+}
+
+bool TransportBar::isEditingTempo() const noexcept
+{
+    return tempoEditor.isVisible();
+}
+
+void TransportBar::endTempoEdit(bool keep)
+{
+    if (! tempoEditor.isVisible())
+        return;
+
+    // Hidden first: losing the focus on the way out calls back in here.
+    tempoEditor.setVisible(false);
+
+    if (keep)
+    {
+        const auto typed = tempoEditor.getText().replaceCharacter(',', '.').trim();
+
+        if (typed.containsAnyOf("0123456789"))
+            if (const auto bpm = typed.getDoubleValue(); bpm > 0.0)
+                transport.setTempoBpm(std::round(bpm * 10.0) / 10.0);
+    }
+
+    repaint(tempoPod);
 }
 
 void TransportBar::setMetronomeActive(bool isActive)

@@ -83,6 +83,13 @@ public:
         lit in the key column from this state. Null leaves the column unlit.
     */
     void setHeldKeysState(const juce::MidiKeyboardState* state) noexcept;
+    /** Where a note clicked, drawn or dragged is heard, as FL does: held in
+        this state while the mouse is, moving to the new pitch as the note
+        moves. Not while recording - a preview is not a performance.
+    */
+    void setPreviewKeysState(juce::MidiKeyboardState* state) noexcept;
+    /** The pitch sounding for the mouse right now, -1 for none. */
+    int getPreviewPitch() const noexcept { return previewPitch; }
     /** Repaints the key column if the held keys changed since it was last
         asked to. Called straight away when a controller note lands, and on
         every timer tick for the mouse and the typing keyboard.
@@ -118,21 +125,31 @@ public:
     std::function<void()> onHorizontalViewChanged;
 
     /** Pulls the selected notes - or every note, with nothing selected - onto
-        the quantize grid: the last one picked from the Quantize menu, or the
-        snap grid until one is (a sixteenth when snap is off). Ctrl+Q, and
-        the Quantize menu in the editor strip. Returns how many
+        the grid (a sixteenth when snap is off). Ctrl+Q. Returns how many
         notes moved, so the caller can say so - zero means they already sat
         on the grid.
     */
     int quantizeSelectedNotes();
+
+    /** FL's piano roll keys, for the window to hand over when the roll does
+        not have focus. Same as keyPressed().
+    */
+    bool handleShortcut(const juce::KeyPress& key) { return keyPressed(key); }
+    /** Ctrl+A / Ctrl+D. */
+    void selectAllNotes();
+    int getNumSelectedNotes() const noexcept { return selectedNotes.size(); }
+    /** Ctrl+B: a copy of the selection - every note, with none selected -
+        straight after it, and the copy selected so the next Ctrl+B goes on.
+    */
+    void duplicateSelectedNotes();
+    /** Shift+arrows: the selection a semitone up or down, a grid step left or right. */
+    void nudgeSelectedNotes(double deltaBeats, int deltaPitch);
+    /** Page Up / Page Down: wider or narrower beats, round the middle of the view. */
+    void zoomBy(double factor);
     /** Told how many notes a quantize moved, from the button, Ctrl+Q or the
         window-level shortcut alike, so the host can report it.
     */
     std::function<void(int)> onQuantized;
-    /** Lists the quantize grids, anchored at `screenAnchor`; picking one
-        remembers it for Ctrl+Q and quantizes straight away.
-    */
-    void showQuantizeMenu(juce::Rectangle<int> screenAnchor);
 
 private:
     void changeListenerCallback(juce::ChangeBroadcaster* source) override;
@@ -227,6 +244,24 @@ private:
     juce::Rectangle<int> marquee;
     bool marqueeActive = false;
     juce::Array<int> selectedNotes;
+    /** The selection is note indices into one clip, so it only means
+        anything for the clip it was made in, with the notes it was made
+        among. Remembered after each of the roll's own edits; anything else -
+        another pattern or track, a step toggled in the sequencer, an undo -
+        that leaves a different clip or a different number of notes drops it,
+        rather than an action on "the selection" landing on other notes.
+    */
+    MidiClip* selectionClip = nullptr;
+    int selectionNoteCount = -1;
+    void rememberSelectionContext();
+    void dropStaleSelection();
+    /** Drops a stale selection on the way in, remembers the context on the way out. */
+    struct SelectionScope
+    {
+        explicit SelectionScope(PianoRollView& view) : roll(view) { roll.dropStaleSelection(); }
+        ~SelectionScope() { roll.rememberSelectionContext(); }
+        PianoRollView& roll;
+    };
     /** Note starts captured when a group drag began, parallel to selectedNotes. */
     juce::Array<MidiNote> groupDragOrigins;
     /** Survives a track switch, so a block copied from one instrument can be
@@ -258,7 +293,6 @@ private:
     */
     bool chordModeEnabled = false;
     /** Grid picked from the Quantize menu, in beats; zero follows the snap. */
-    double quantizeGridBeats = 0.0;
     ChordType activeChordType = ChordType::major;
     /** Where the roll is and how much of it is showing - the same two bars the
         playlist has, so navigating one is navigating the other.
@@ -269,6 +303,13 @@ private:
     int keyHeight = 14;
     int keyboardWidth = 52;
     const juce::MidiKeyboardState* heldKeysState = nullptr;
+    juce::MidiKeyboardState* previewKeysState = nullptr;
+    int previewPitch = -1;
+    /** Sounds `pitch` in place of whatever the mouse was sounding. */
+    void startPreview(int pitch, float velocity);
+    void stopPreview();
+    /** The dragged note's pitch, heard as it lands on a new one. */
+    void previewDraggedNote();
     /** The held keys as of the last key-column repaint that was asked for.
         Not updated in paint(): a paint clipped to some other part of the roll
         would record keys as shown that were never drawn, and the key stuck lit

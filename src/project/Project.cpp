@@ -73,6 +73,9 @@ juce::var Project::toVar() const
         trackObject->setProperty("previewSynth", track.previewSynth);
         trackObject->setProperty("frozenFile", track.frozenFile);
         trackObject->setProperty("laneHeight", track.laneHeight);
+
+        if (! track.stepRows.isVoid())
+            trackObject->setProperty("stepRows", track.stepRows);
         trackArray.add(trackObject);
     }
 
@@ -224,6 +227,7 @@ void Project::fromVar(const juce::var& value)
             track.frozenFile = trackObject->getProperty("frozenFile").toString();
 
             track.laneHeight = static_cast<int>(getOr(*trackObject, "laneHeight", 0));
+            track.stepRows = trackObject->getProperty("stepRows");
 
             tracks.add(track);
         }

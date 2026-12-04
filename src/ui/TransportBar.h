@@ -43,10 +43,20 @@ public:
     void setPanelShortcutCallback(std::function<void(PanelShortcut)> callback);
     /** Which panels are open, so each shortcut lights up while its panel is. */
     void setPanelShortcutState(PanelShortcut shortcut, bool panelOpen);
+    /** The button beside the shortcuts that tidies the open panels. */
+    void setTidyPanelsCallback(std::function<void()> callback);
     void setRedoCallback(std::function<void()> callback);
     void setMetronomeToggleCallback(std::function<void()> callback);
     /** Lights the metronome button while the click is on. */
     void setMetronomeActive(bool isActive);
+    /** The metronome's volume and sound, in a box under its button. */
+    void showMetronomeSettings();
+
+    /** Typing a tempo in, as a double-click on the BPM does. */
+    void beginTempoEdit();
+    bool isEditingTempo() const noexcept;
+    juce::TextEditor& getTempoEditorForTest() noexcept { return tempoEditor; }
+    void mouseDoubleClick(const juce::MouseEvent& event) override;
     /** Greys the buttons out when there is nothing to undo or redo, and puts
         what they would reverse into their tooltips.
     */
@@ -120,6 +130,7 @@ private:
     TransportButton recordButton { "Record", Icon::record };
     TransportButton loopButton { "Loop", Icon::loop };
     TransportButton metronomeButton { "Metronome", Icon::metronome };
+    IconChipButton metronomeMenuButton { "Metronome volume and sound", Icon::caretDown };
     IconChipButton tempoUpButton { "Tempo +1 BPM (shift = +0.1)", Icon::caretUp };
     IconChipButton tempoDownButton { "Tempo -1 BPM (shift = -0.1)", Icon::caretDown };
     SegmentButton patternButton { "Pattern", Icon::grid };
@@ -139,6 +150,8 @@ private:
         &playlistShortcut, &editorShortcut, &mixerShortcut, &pluginsShortcut, &insertChainShortcut
     };
     std::function<void(PanelShortcut)> panelShortcutCallback;
+    IconChipButton tidyButton { "Tidy panels - side by side, none over another", Icon::tiles };
+    std::function<void()> tidyPanelsCallback;
     juce::Rectangle<int> panelPod;
 
     juce::Rectangle<int> transportPod;
@@ -168,6 +181,8 @@ private:
     /** What was last painted, so the timer repaints only what changed. */
     juce::String lastStaticKey, lastPositionKey, lastMeterKey;
     double tempoDragStart = 120.0;
+    juce::TextEditor tempoEditor;
+    void endTempoEdit(bool keep);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(TransportBar)
 };

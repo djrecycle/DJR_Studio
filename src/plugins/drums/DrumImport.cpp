@@ -429,6 +429,185 @@ namespace
         const auto named = voiceForName(sampleName);
         return named < 0 || familyOf(named) == familyOf(voice);
     }
+
+    /** Adds a sound to what the source has, once per file. */
+    void addSound(ImportResult& result, const juce::String& name, const juce::File& file, int voice, float tune)
+    {
+        for (const auto& sound : result.sounds)
+            if (sound.file == file)
+                return;
+
+        result.sounds.push_back({ name, file, voice, tune });
+    }
+
+    const juce::XmlElement* childNamed(const juce::XmlElement& parent, const char* tag)
+    {
+        for (auto* child : parent.getChildIterator())
+            if (child->getTagNameWithoutNamespace() == tag)
+                return child;
+
+        return nullptr;
+    }
+
+    juce::String textOf(const juce::XmlElement& parent, const char* tag)
+    {
+        const auto* child = childNamed(parent, tag);
+        return child != nullptr ? child->getAllSubText().trim() : juce::String();
+    }
+
+    /** Every <layer> under an instrument, through its components. */
+    void collectLayers(const juce::XmlElement& element, std::vector<const juce::XmlElement*>& layers)
+    {
+        for (auto* child : element.getChildIterator())
+        {
+            if (child->getTagNameWithoutNamespace() == "layer")
+                layers.push_back(child);
+            else
+                collectLayers(*child, layers);
+        }
+    }
+
+    /** How far an instrument is from the plain drum: a pedal hat, a ride's
+        bell, a snare's roll are that drum, but not the first to take for it.
+    */
+    int oddnessOf(const juce::String& name, int voice)
+    {
+        const auto words = wordsOf(name);
+        const auto joined = words.joinIntoString("");
+        int odd = 0;
+
+        for (const auto* word : { "pedal", "swish", "choke", "bell", "roll", "flink", "side", "free", "bow", "cup",
+                                  "half", "ghost", "flam", "brush", "mute", "stop", "dirty", "phaser", "lite" })
+            if (words.contains(word))
+                ++odd;
+
+        for (const auto* part : { "semi", "rimshot" })
+            if (joined.contains(part))
+                ++odd;
+
+        // A cowbell is what the Perc pad is drawn as.
+        if (voice == percussion && ! joined.contains("cowbell"))
+            ++odd;
+
+        return odd;
+    }
+
+    /** A Hydrogen kit, by its drumkit.xml: each instrument's name says which
+        drum it is, whatever its files are called - Freesound names like
+        "86335__zgump__tom-0105.wav" for a kick say nothing. The loudest layer
+        of each is taken. False when there is no such file or it names no
+        drum, for the folder to be read by its file names instead.
+    */
+    bool importHydrogen(const juce::File& folder, ImportResult& result)
+    {
+        const auto file = folder.getChildFile("drumkit.xml");
+
+        if (! file.existsAsFile())
+            return false;
+
+        const auto xml = juce::XmlDocument::parse(file);
+
+        if (xml == nullptr || xml->getTagNameWithoutNamespace() != "drumkit_info")
+            return false;
+
+        const auto* instruments = childNamed(*xml, "instrumentList");
+
+        if (instruments == nullptr)
+            return false;
+
+        struct Candidate
+        {
+            juce::File file;
+            int odd = 0;
+            float tune = 0.0f;
+        };
+
+        std::array<std::vector<Candidate>, numVoices> candidates;
+        juce::StringArray unused;
+        ImportResult found;
+
+        for (auto* instrument : instruments->getChildIterator())
+        {
+            if (instrument->getTagNameWithoutNamespace() != "instrument")
+                continue;
+
+            const auto name = textOf(*instrument, "name");
+            std::vector<const juce::XmlElement*> layers;
+            collectLayers(*instrument, layers);
+
+            // The layer struck hardest; an old kit has its file on the instrument.
+            juce::String fileName = textOf(*instrument, "filename");
+            float pitch = 0.0f, loudest = -1.0f;
+
+            for (const auto* layer : layers)
+            {
+                const auto max = textOf(*layer, "max");
+                const auto reach = max.isEmpty() ? 1.0f : max.getFloatValue();
+
+                if (textOf(*layer, "filename").isNotEmpty() && reach > loudest)
+                {
+                    loudest = reach;
+                    fileName = textOf(*layer, "filename");
+                    pitch = textOf(*layer, "pitch").getFloatValue();
+                }
+            }
+
+            if (fileName.isEmpty())
+                continue;
+
+            auto sample = folder.getChildFile(fileName);
+
+            if (! sample.existsAsFile())
+                sample = folder.getChildFile(juce::File::createFileWithoutCheckingPath(fileName).getFileName());
+
+            if (! sample.existsAsFile())
+                continue;
+
+            const auto voice = voiceForName(name);
+            const auto tune = juce::jlimit(-12.0f, 12.0f, textOf(*instrument, "pitchOffset").getFloatValue() + pitch);
+            addSound(found, name.isNotEmpty() ? name : sample.getFileNameWithoutExtension(), sample, voice, tune);
+
+            if (voice < 0)
+            {
+                unused.add(name.isNotEmpty() ? name : sample.getFileNameWithoutExtension());
+                continue;
+            }
+
+            candidates[static_cast<size_t>(voice)].push_back({ sample, oddnessOf(name, voice), tune });
+        }
+
+        const auto plainest = [] (std::vector<Candidate>& list)
+        {
+            std::stable_sort(list.begin(), list.end(), [] (const Candidate& a, const Candidate& b) { return a.odd < b.odd; });
+        };
+
+        for (auto& list : candidates)
+            plainest(list);
+
+        // A kit with two crashes and neither called the second: the next one is.
+        if (candidates[crash2].empty() && candidates[crash].size() > 1)
+            candidates[crash2].push_back(candidates[crash][1]);
+
+        found.name = textOf(*xml, "name").isNotEmpty() ? textOf(*xml, "name") : folder.getFileName();
+        found.unused = unused;
+
+        for (int voice = 0; voice < numVoices; ++voice)
+        {
+            const auto& list = candidates[static_cast<size_t>(voice)];
+
+            if (! list.empty())
+            {
+                found.samples[static_cast<size_t>(voice)] = list.front().file;
+                found.tune[static_cast<size_t>(voice)] = juce::jlimit(-12.0f, 12.0f, list.front().tune);
+            }
+        }
+
+        if (found.countMatched() == 0)
+            return false;
+
+        result = found;
+        return true;
+    }
 } // namespace
 
 ImportResult importFolder(const juce::File& folder)
@@ -441,6 +620,9 @@ ImportResult importFolder(const juce::File& folder)
         result.error = TRANS("Not a folder: ") + folder.getFullPathName();
         return result;
     }
+
+    if (importHydrogen(folder, result))
+        return result;
 
     // Every audio file, by the names of where it sits as well as its own:
     // "Snare/Rim 1.wav" is a rim.
@@ -465,6 +647,9 @@ ImportResult importFolder(const juce::File& folder)
 
     // Each drum's candidates, then the one taken: the loudest layer, else the first.
     std::array<std::vector<std::pair<juce::File, juce::String>>, numVoices> candidates;
+    // And every sound for the user to pick from: one per stem, its loudest layer.
+    std::map<juce::String, std::pair<ImportResult::Sound, int>> byStem;
+    std::vector<juce::String> stems;
 
     for (const auto& [file, path] : files)
     {
@@ -480,6 +665,20 @@ ImportResult importFolder(const juce::File& folder)
             result.unused.add(path);
         else
             candidates[static_cast<size_t>(voice)].emplace_back(file, path);
+
+        const auto stem = stemOf(path);
+        const auto layer = layerOf(path);
+        auto at = byStem.find(stem);
+
+        if (at == byStem.end())
+        {
+            stems.push_back(stem);
+            byStem[stem] = { { path, file, voice, 0.0f }, layer };
+        }
+        else if (layer > at->second.second)
+        {
+            at->second = { { path, file, voice, 0.0f }, layer };
+        }
     }
 
     // A second crash with a name of its own is the second crash.
@@ -526,6 +725,19 @@ ImportResult importFolder(const juce::File& folder)
                 chosen = it;
 
         result.samples[static_cast<size_t>(voice)] = chosen->first;
+    }
+
+    for (int voice = 0; voice < numVoices; ++voice)
+        if (const auto& taken = result.samples[static_cast<size_t>(voice)]; taken != juce::File())
+            addSound(result, taken.getRelativePathFrom(folder).upToLastOccurrenceOf(".", false, false), taken, voice, 0.0f);
+
+    for (const auto& stem : stems)
+    {
+        if (result.sounds.size() >= 256)
+            break;
+
+        const auto& sound = byStem[stem].first;
+        addSound(result, sound.name, sound.file, sound.voice, 0.0f);
     }
 
     return result;
@@ -667,6 +879,25 @@ ImportResult importSfz(const juce::File& file)
     for (const auto& r : regions)
         if (! used.contains(r.sample.getFullPathName()) && r.sample.existsAsFile())
             result.unused.addIfNotAlreadyThere(r.sampleName);
+
+    for (int voice = 0; voice < numVoices; ++voice)
+        if (const auto& taken = result.samples[static_cast<size_t>(voice)]; taken != juce::File())
+            addSound(result, taken.getFileNameWithoutExtension(), taken, voice, result.tune[static_cast<size_t>(voice)]);
+
+    for (const auto& r : regions)
+    {
+        if (! r.sample.existsAsFile() || result.sounds.size() >= 256)
+            continue;
+
+        // The drum its name says, else the one on its notes.
+        auto voice = voiceForName(r.sampleName);
+
+        for (int v = 0; voice < 0 && v < numVoices; ++v)
+            if (noteForVoice(v) >= r.keyLow && noteForVoice(v) <= r.keyHigh)
+                voice = v;
+
+        addSound(result, r.sample.getFileNameWithoutExtension(), r.sample, voice, 0.0f);
+    }
 
     if (result.countMatched() == 0 && result.error.isEmpty())
         result.error = TRANS("None of its regions plays a General MIDI drum note (35 to 81).");
@@ -979,6 +1210,11 @@ ImportResult importSf2(const juce::File& file, const juce::File& extractTo)
     if (result.countMatched() == 0)
         result.error = TRANS("Its drum preset plays nothing on the General MIDI drum notes.");
 
+    for (int voice = 0; voice < numVoices; ++voice)
+        if (const auto& taken = result.samples[static_cast<size_t>(voice)]; taken != juce::File())
+            addSound(result, taken.getFileNameWithoutExtension().fromFirstOccurrenceOf(" - ", false, false), taken, voice,
+                     result.tune[static_cast<size_t>(voice)]);
+
     return result;
 }
 
@@ -1075,6 +1311,111 @@ std::vector<FoundKit> findKits(const juce::Array<juce::File>& places)
 
     std::sort(found.begin(), found.end(), [] (const FoundKit& a, const FoundKit& b) { return a.name.compareNatural(b.name) < 0; });
     return found;
+}
+
+std::array<ImportResult::Sound, numVoices> fillGaps(const SampleFiles& samples, const std::array<float, numVoices>& tune,
+                                                    const std::vector<ImportResult::Sound>& sounds)
+{
+    std::array<ImportResult::Sound, numVoices> fills {};
+    std::vector<juce::File> taken;
+
+    for (const auto& file : samples)
+        if (file != juce::File())
+            taken.push_back(file);
+
+    const auto isTaken = [&] (const juce::File& file) { return std::find(taken.begin(), taken.end(), file) != taken.end(); };
+
+    // Sounds no drum plays, closest first: the same drum, then its kin. A roll,
+    // a swish or a choke is that drum but stands in for no other.
+    const auto kin = [] (int voice) -> std::vector<int>
+    {
+        switch (voice)
+        {
+            case kick:       return { kick };
+            case snare:      return { snare, rim };
+            case rim:        return { rim, snare };
+            case clap:       return { clap, snare };
+            case closedHat:  return { closedHat, openHat };
+            case openHat:    return { openHat, closedHat };
+            case tomHigh:    return { tomHigh, tomMid, tomLow };
+            case tomMid:     return { tomMid, tomHigh, tomLow };
+            case tomLow:     return { tomLow, tomMid, tomHigh };
+            case crash:      return { crash, crash2 };
+            case crash2:     return { crash2, crash };
+            case ride:       return { ride };
+            case percussion: return { percussion };
+            default:         return { voice };
+        }
+    };
+
+    const auto oddFor = [] (const juce::String& name)
+    {
+        const auto lower = name.toLowerCase();
+        return lower.contains("roll") || lower.contains("swish") || lower.contains("choke") || lower.contains("flam");
+    };
+
+    // Drums whose own kind makes a stand-in: in rhythm order, so the rim
+    // takes the second snare before the clap would.
+    for (const auto voice : { kick, snare, rim, closedHat, openHat, tomHigh, tomMid, tomLow, crash, crash2, ride, percussion, clap })
+    {
+        if (samples[static_cast<size_t>(voice)] != juce::File())
+            continue;
+
+        const auto kinds = kin(voice);
+
+        for (size_t k = 0; k < kinds.size() && fills[static_cast<size_t>(voice)].file == juce::File(); ++k)
+            for (const auto& sound : sounds)
+                if (sound.voice == kinds[k] && ! isTaken(sound.file) && sound.file.existsAsFile() && (k == 0 || ! oddFor(sound.name)))
+                {
+                    fills[static_cast<size_t>(voice)] = sound;
+                    fills[static_cast<size_t>(voice)].voice = voice;
+                    taken.push_back(sound.file);
+                    break;
+                }
+
+        // The Perc pad takes a bell of any kind.
+        if (voice == percussion && fills[static_cast<size_t>(voice)].file == juce::File())
+            for (const auto& sound : sounds)
+                if (sound.name.containsIgnoreCase("bell") && ! isTaken(sound.file) && sound.file.existsAsFile())
+                {
+                    fills[static_cast<size_t>(voice)] = { sound.name, sound.file, voice, sound.tune };
+                    taken.push_back(sound.file);
+                    break;
+                }
+    }
+
+    // Still none: a tom or a crash from another, retuned to sit apart from it.
+    struct Retune { int voice, from; float semitones; };
+    static constexpr Retune retunes[] {
+        { tomMid, tomHigh, -3.0f }, { tomMid, tomLow, 3.0f },
+        { tomHigh, tomMid, 3.0f }, { tomHigh, tomLow, 5.0f },
+        { tomLow, tomMid, -3.0f }, { tomLow, tomHigh, -5.0f },
+        { crash2, crash, -2.0f }, { crash, crash2, 2.0f },
+    };
+
+    // From a drum's own sample before from another stand-in.
+    for (const auto fromFills : { false, true })
+        for (const auto& r : retunes)
+        {
+            auto& fill = fills[static_cast<size_t>(r.voice)];
+
+            if (samples[static_cast<size_t>(r.voice)] != juce::File() || fill.file != juce::File())
+                continue;
+
+            const auto own = samples[static_cast<size_t>(r.from)] != juce::File();
+
+            if (! own && ! fromFills)
+                continue;
+
+            const auto& from = own ? samples[static_cast<size_t>(r.from)] : fills[static_cast<size_t>(r.from)].file;
+            const auto fromTune = own ? tune[static_cast<size_t>(r.from)] : fills[static_cast<size_t>(r.from)].tune;
+
+            if (from != juce::File())
+                fill = { juce::String(voiceName(r.from)) + " " + (r.semitones > 0 ? "+" : "") + juce::String(r.semitones, 0) + " st",
+                         from, r.voice, juce::jlimit(-12.0f, 12.0f, fromTune + r.semitones) };
+        }
+
+    return fills;
 }
 
 bool canImport(const juce::File& source)

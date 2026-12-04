@@ -152,6 +152,9 @@ MainComponent::MainComponent(const UserPreferences& startWith)
         quitExternalApp(appIndex);
     });
 
+    // The editor's Grid chip is SNAP by another name: picked there, it is
+    // set here, and both show it.
+    editorPanel.onGridChosen = [this] (SnapUnit unit) { transportBar.setSnapUnit(unit); };
     transportBar.setSnapChangeCallback([this] (SnapUnit unit)
     {
         // Each editor resolves Line and Cell against its own zoom and grid.
@@ -353,6 +356,33 @@ MainComponent::MainComponent(const UserPreferences& startWith)
     // Driving the on-screen keyboard's state rather than the engine directly:
     // the keys light up and the live MIDI path is the same one the mouse and a
     // hardware controller already use, so there is only ever one route in.
+    // The step sequencer has a row for every drum of the kit on the track:
+    // DJR Drums' thirteen, or the four General MIDI ones for anything else.
+    // Rows arranged by hand - with its + and x - are the track's own and are
+    // saved with it.
+    editorPanel.getStepSequencer().setLanesProvider([this]
+    {
+        auto& steps = editorPanel.getStepSequencer();
+        auto* track = dynamic_cast<MidiTrack*>(getTrack(sessionState.getSelectedTrack()));
+        const auto kit = track != nullptr && dynamic_cast<DrumsProcessor*>(track->getInstrument()) != nullptr;
+        steps.setKitNames(kit);
+
+        if (track != nullptr)
+            if (auto own = StepSequencerView::lanesFromVar(track->getStepRows(), kit); ! own.empty())
+                return own;
+
+        return kit ? StepSequencerView::drumKitLanes() : StepSequencerView::defaultLanes();
+    });
+    editorPanel.getStepSequencer().onLanesEdited = [this] (const std::vector<StepSequencerView::Lane>& rows)
+    {
+        if (auto* track = dynamic_cast<MidiTrack*>(getTrack(sessionState.getSelectedTrack())))
+        {
+            track->setStepRows(rows.empty() ? juce::var() : StepSequencerView::lanesToVar(rows));
+            markDirty();
+        }
+    };
+    editorPanel.getStepSequencer().onAudition = [this] (int pitch) { strikeLiveNote(pitch, 0.85f); };
+
     typingKeyboard.onNoteOn = [this] (int note, float velocity)
     {
         editorPanel.getKeyboardState().noteOn(1, note, velocity);
@@ -486,6 +516,12 @@ MainComponent::MainComponent(const UserPreferences& startWith)
 
     // The header's panel shortcuts toggle exactly what View > Playlist and the
     // rest toggle; refreshMenuState() lights them, via onPanelStateChanged.
+    transportBar.setTidyPanelsCallback([this]
+    {
+        panelHost.resetLayout();
+        setStatusMessage(TRANS("Panels tidied."));
+    });
+
     transportBar.setPanelShortcutCallback([this] (TransportBar::PanelShortcut shortcut)
     {
         using Shortcut = TransportBar::PanelShortcut;
@@ -669,46 +705,89 @@ void MainComponent::layoutWorkspace()
 
 void MainComponent::buildDefaultPanelLayout(PanelHost& host, juce::Rectangle<int> area)
 {
-    // Playlist on top with the plugin rack beside it; editor and mixer side by
-    // side below. The mixer is only as wide as its strips: across the whole
-    // window half of it was empty, and the height it took left the playlist
-    // and the editor a few rows each on a laptop screen. Every panel is free
-    // to move from here.
-    //
-    // The lower row gets the height the strips need to show whole - EQ,
-    // inserts, fader, sends, M/S/R and the output - or a little over half,
-    // whichever is more, but the playlist never less than a usable 120 px.
-    const auto mixerWanted = mixerView.getPreferredHeight() + Metrics::panelTitleHeight + 1;
-    const auto lowerHeight = juce::jlimit(120, juce::jmax(120, area.getHeight() - 120 - gap),
-                                          juce::jmax(area.getHeight() * 55 / 100, mixerWanted));
-    const auto mixerWidth = juce::jlimit(240, juce::jmax(240, area.getWidth() * 54 / 100),
-                                         mixerView.getPreferredWidth() + 2);
-    const auto rightWidth = juce::jlimit(200, 320, area.getWidth() / 4);
-
-    auto remaining = area;
-    const auto lowerRow = remaining.removeFromBottom(lowerHeight);
-    remaining.removeFromBottom(gap);
-
-    const auto pluginsArea = remaining.removeFromRight(rightWidth);
-    remaining.removeFromRight(gap);
-
-    auto editorArea = lowerRow;
-    const auto mixerArea = editorArea.removeFromRight(mixerWidth);
-    editorArea.removeFromRight(gap);
-
+    // Only the open panels, side by side and never over each other, filling
+    // the workspace: playlist with the plugin rack beside it on top; editor,
+    // sample editor and mixer along the bottom. A row with nothing open in it
+    // gives its height to the other, a panel closed in a row its width to
+    // the rest of the row. Every panel is free to move from here.
+    const auto open = [&host] (const juce::String& id) { return host.isPanelOpen(id); };
     const auto place = [&host] (const juce::String& id, juce::Rectangle<int> bounds)
     {
         if (auto* panel = host.findPanel(id))
             panel->setRestoredBounds(bounds);
     };
 
-    place(playlistPanelId, remaining);
-    place(editorPanelId, editorArea);
-    place(pluginsPanelId, pluginsArea);
-    // Over the editor, but the width of the row: it is the same kind of work
-    // on the same clip, and a waveform wants the room.
-    place(samplePanelId, lowerRow);
-    place(mixerPanelId, mixerArea);
+    const auto playlist = open(playlistPanelId), plugins = open(pluginsPanelId);
+    const auto editor = open(editorPanelId), sample = open(samplePanelId), mixer = open(mixerPanelId);
+    const auto upper = playlist || plugins;
+    const auto lower = editor || sample || mixer;
+
+    // The lower row gets the height the strips need to show whole - EQ,
+    // inserts, fader, sends, M/S/R and the output - or a little over half,
+    // whichever is more, but the playlist never less than a usable 120 px.
+    const auto mixerWanted = mixerView.getPreferredHeight() + Metrics::panelTitleHeight + 1;
+    const auto lowerHeight = juce::jlimit(120, juce::jmax(120, area.getHeight() - 120 - gap),
+                                          juce::jmax(area.getHeight() * 55 / 100, mixerWanted));
+
+    auto upperRow = area;
+    juce::Rectangle<int> lowerRow;
+
+    if (upper && lower)
+    {
+        lowerRow = upperRow.removeFromBottom(lowerHeight);
+        upperRow.removeFromBottom(gap);
+    }
+    else if (lower)
+    {
+        lowerRow = area;
+    }
+
+    // Upper row: the rack a quarter of the width beside the playlist.
+    if (playlist && plugins)
+    {
+        const auto rightWidth = juce::jlimit(200, 320, area.getWidth() / 4);
+        place(pluginsPanelId, upperRow.removeFromRight(rightWidth));
+        upperRow.removeFromRight(gap);
+        place(playlistPanelId, upperRow);
+    }
+    else if (upper)
+    {
+        place(playlist ? playlistPanelId : pluginsPanelId, upperRow);
+    }
+
+    // Lower row: the mixer only as wide as its strips - across the whole
+    // window half of it was empty - and the editors sharing the rest.
+    if (lower)
+    {
+        juce::StringArray editors;
+
+        if (editor) editors.add(editorPanelId);
+        if (sample) editors.add(samplePanelId);
+
+        if (mixer && editors.isEmpty())
+        {
+            place(mixerPanelId, lowerRow);
+        }
+        else
+        {
+            if (mixer)
+            {
+                const auto mixerWidth = juce::jlimit(240, juce::jmax(240, area.getWidth() * 54 / 100),
+                                                     mixerView.getPreferredWidth() + 2);
+                place(mixerPanelId, lowerRow.removeFromRight(mixerWidth));
+                lowerRow.removeFromRight(gap);
+            }
+
+            const auto each = (lowerRow.getWidth() - gap * (editors.size() - 1)) / editors.size();
+
+            for (int i = 0; i < editors.size(); ++i)
+            {
+                const auto last = i == editors.size() - 1;
+                place(editors[i], last ? lowerRow : lowerRow.removeFromLeft(each));
+                lowerRow.removeFromLeft(gap);
+            }
+        }
+    }
 }
 
 void MainComponent::handleCommand(AppCommand command)
@@ -765,6 +844,7 @@ void MainComponent::handleCommand(AppCommand command)
             break;
 
         case AppCommand::toggleMetronome: toggleMetronome(); break;
+        case AppCommand::metronomeSettings: transportBar.showMetronomeSettings(); break;
         case AppCommand::countInOff:     setCountInBars(0); break;
         case AppCommand::countInOneBar:  setCountInBars(1); break;
         case AppCommand::countInTwoBars: setCountInBars(2); break;
@@ -1104,6 +1184,25 @@ int MainComponent::getBrowserPrimarySize() const noexcept
 
 bool MainComponent::keyPressed(const juce::KeyPress& key)
 {
+    // FL's piano roll keys still reach the roll after a click elsewhere took
+    // focus from it - only the ones nothing else in the window uses.
+    if (editorPanel.isShowing() && editorPanel.isPianoRollVisible())
+    {
+        const auto mods = key.getModifiers();
+        const auto letter = juce::CharacterFunctions::toLowerCase(static_cast<juce::juce_wchar>(key.getKeyCode()));
+        const auto ctrl = mods.isCtrlDown() || mods.isCommandDown();
+        const auto arrow = key.isKeyCode(juce::KeyPress::upKey) || key.isKeyCode(juce::KeyPress::downKey)
+                        || key.isKeyCode(juce::KeyPress::leftKey) || key.isKeyCode(juce::KeyPress::rightKey);
+        const auto rollKey = (ctrl && ! mods.isShiftDown() && (letter == 'a' || letter == 'd' || letter == 'b'))
+                          || (mods.isShiftDown() && ! ctrl && arrow)
+                          || (mods.isAltDown() && ! ctrl && (letter == 's' || letter == 'f' || letter == 'a'))
+                          || (mods.isAnyModifierKeyDown() == false
+                              && (key.isKeyCode(juce::KeyPress::pageUpKey) || key.isKeyCode(juce::KeyPress::pageDownKey)));
+
+        if (rollKey && editorPanel.handlePianoRollShortcut(key))
+            return true;
+    }
+
     if (key == juce::KeyPress::escapeKey)
     {
         if (preferencesDialog.isVisible())
@@ -1645,6 +1744,8 @@ juce::StringPairArray MainComponent::captureSessionSettings()
     // The count-in borrows the metronome; whether it is on is what it was.
     setFlag("metronome", waitingForCountIn ? metronomeWasEnabled : audioEngine.getMetronome().isEnabled());
     values.set("countInBars", juce::String(countInBars));
+    values.set("metronomeVolume", juce::String(audioEngine.getMetronome().getVolume(), 3));
+    values.set("metronomeSound", juce::String(static_cast<int>(audioEngine.getMetronome().getSound())));
     values.set("snap", getSnapUnitLabel(transportBar.getSnapUnit()));
     setFlag("velocityLane", editorPanel.isVelocityLaneVisible());
     values.set("velocityLaneHeight", juce::String(editorPanel.getVelocityLaneHeight()));
@@ -1676,6 +1777,12 @@ void MainComponent::applySessionSettings(const juce::StringPairArray& settings)
     audioEngine.getMetronome().setEnabled(metronomeOn);
     transportBar.setMetronomeActive(metronomeOn);
     countInBars = juce::jlimit(0, 8, settings.getValue("countInBars", juce::String(countInBars)).getIntValue());
+
+    if (const auto level = settings.getValue("metronomeVolume", {}); level.isNotEmpty())
+        audioEngine.getMetronome().setVolume(level.getFloatValue());
+
+    if (const auto sound = settings.getValue("metronomeSound", {}); sound.isNotEmpty())
+        audioEngine.getMetronome().setSound(static_cast<Metronome::Sound>(juce::jlimit(0, Metronome::numSounds - 1, sound.getIntValue())));
 
     auto count = 0;
     const auto* units = getSnapMenuOrder(count);
@@ -3399,6 +3506,9 @@ void MainComponent::synchroniseProjectState()
         // should that change, instead of keeping today's number.
         state.laneHeight = arrangementView.hasCustomRowHeight(i) ? arrangementView.getRowHeight(i) : 0;
 
+        if (const auto* midi = dynamic_cast<const MidiTrack*>(track))
+            state.stepRows = midi->getStepRows();
+
         auto* editableTrack = audioEngine.getMixer().getTrack(i);
 
         if (editableTrack != nullptr)
@@ -4011,6 +4121,9 @@ void MainComponent::applyProjectToSession()
         constexpr int formerDefaultRowHeight = 30;
         arrangementView.setRowHeight(i, projectTrack.laneHeight == formerDefaultRowHeight ? 0 : projectTrack.laneHeight);
 
+        if (auto* midi = dynamic_cast<MidiTrack*>(runtimeTrack))
+            midi->setStepRows(projectTrack.stepRows);
+
         if (auto* midiTrack = dynamic_cast<MidiTrack*>(runtimeTrack))
         {
             if (! projectTrack.patterns.isEmpty())
@@ -4109,6 +4222,19 @@ void MainComponent::syncDrumPads()
             if (auto* kit = dynamic_cast<DrumsProcessor*>(track->getInstrument()))
                 kitLive = mixer.liveTrackFor(*kit) >= 0;
 
+    // The computer's keys likewise: on the kit's track they are its drum keys
+    // wherever the focus is - the piano roll, the playlist - not only while
+    // its panel has it. (With the panel focused it reads them itself and the
+    // typing keyboard stands aside, see PluginKeyboard.)
+    juce::Array<TypingKeyboard::DrumKey> drumKeys;
+
+    if (kitLive)
+        for (int voice = 0; voice < drums::numVoices; ++voice)
+            if (const auto key = map.getKey(voice); key != drums::InputMap::noKey)
+                drumKeys.add({ key, drums::noteForVoice(voice) });
+
+    typingKeyboard.setDrumKeys(drumKeys);
+
     const auto wanted = kitLive ? static_cast<juce::int64>(map.getVersion()) : -2;
 
     if (wanted == appliedPadMap)
@@ -4140,6 +4266,15 @@ bool MainComponent::playAsLiveNote(const juce::AudioProcessor& plugin, int note,
     if (audioEngine.getMixer().liveTrackFor(plugin) < 0)
         return false;
 
+    strikeLiveNote(note, velocity);
+    return true;
+}
+
+void MainComponent::strikeLiveNote(int note, float velocity)
+{
+    if (! juce::isPositiveAndBelow(note, 128))
+        return;
+
     auto& keys = editorPanel.getKeyboardState();
 
     if (keys.isNoteOn(1, note))
@@ -4156,8 +4291,6 @@ bool MainComponent::playAsLiveNote(const juce::AudioProcessor& plugin, int note,
         if (safe != nullptr && safe->liveStrikeStamps[static_cast<size_t>(note)] == stamp)
             safe->editorPanel.getKeyboardState().noteOff(1, note, 0.0f);
     });
-
-    return true;
 }
 
 } // namespace djr
