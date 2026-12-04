@@ -43,6 +43,8 @@ public:
     void setPanelShortcutCallback(std::function<void(PanelShortcut)> callback);
     /** Which panels are open, so each shortcut lights up while its panel is. */
     void setPanelShortcutState(PanelShortcut shortcut, bool panelOpen);
+    /** The button beside the shortcuts that tidies the open panels. */
+    void setTidyPanelsCallback(std::function<void()> callback);
     void setRedoCallback(std::function<void()> callback);
     void setMetronomeToggleCallback(std::function<void()> callback);
     /** Lights the metronome button while the click is on. */
@@ -148,6 +150,8 @@ private:
         &playlistShortcut, &editorShortcut, &mixerShortcut, &pluginsShortcut, &insertChainShortcut
     };
     std::function<void(PanelShortcut)> panelShortcutCallback;
+    IconChipButton tidyButton { "Tidy panels - side by side, none over another", Icon::tiles };
+    std::function<void()> tidyPanelsCallback;
     juce::Rectangle<int> panelPod;
 
     juce::Rectangle<int> transportPod;

@@ -1,5 +1,7 @@
 #include "EditorPanel.h"
 
+#include "app/SnapSetting.h"
+
 #include "Icons.h"
 #include "Theme.h"
 
@@ -26,8 +28,8 @@ namespace
     constexpr int helperBadgeWidth = 116;
     constexpr int velocityToggleWidth = 64;
     constexpr int followButtonWidth = 22;
-    constexpr int fullQuantizeWidth = 82;
-    constexpr int compactQuantizeWidth = 32;
+    constexpr int fullGridWidth = 108;
+    constexpr int compactGridWidth = 70;
 }
 
 void EditorPanel::KeyboardBridge::handleNoteOn(juce::MidiKeyboardState*, int channel, int note, float velocity)
@@ -103,10 +105,10 @@ EditorPanel::EditorPanel(PianoRollModel& modelToUse, Transport& transport)
     followButton.setTooltip(TRANS("Follow playhead during playback"));
     addAndMakeVisible(followButton);
 
-    quantizeButton.setCornerSize(3.0f);
-    quantizeButton.addListener(this);
-    quantizeButton.setTooltip(TRANS("Pick a grid to quantize notes to (Ctrl+Q repeats it)"));
-    addAndMakeVisible(quantizeButton);
+    gridButton.setCornerSize(3.0f);
+    gridButton.addListener(this);
+    gridButton.setTooltip(TRANS("Grid: where notes land when you draw or move them - the same as SNAP at the top. Ctrl+Q moves the notes onto it."));
+    addAndMakeVisible(gridButton);
 
     // The roll only knows the chord stamp flipped; the badge showing that
     // lives here now, so this is the only way it finds out to repaint.
@@ -140,6 +142,7 @@ EditorPanel::EditorPanel(PianoRollModel& modelToUse, Transport& transport)
     keyboardState.addListener(&keyboardBridge);
     addAndMakeVisible(keyboard);
     pianoRoll.setHeldKeysState(&keyboardState);
+    pianoRoll.setPreviewKeysState(&keyboardState);
 
     buildToolButtons();
     refreshFollowButton();
@@ -196,12 +199,13 @@ void EditorPanel::refreshFollowButton()
     followButton.setIcon(pianoRoll.isFollowingPlayhead() ? Icon::chevronRight : Icon::minimise);
     // Following only means anything while the roll itself is on screen.
     followButton.setVisible(pianoRollVisible);
-    quantizeButton.setVisible(pianoRollVisible);
+    gridButton.setVisible(pianoRollVisible);
 }
 
 EditorPanel::~EditorPanel()
 {
     pianoRoll.setHeldKeysState(nullptr);
+    pianoRoll.setPreviewKeysState(nullptr);
     keyboardState.removeListener(&keyboardBridge);
     model.removeChangeListener(this);
     for (auto* button : toolButtons)
@@ -211,7 +215,7 @@ EditorPanel::~EditorPanel()
     stepSequencerTab.removeListener(this);
     velocityToggle.removeListener(this);
     followButton.removeListener(this);
-    quantizeButton.removeListener(this);
+    gridButton.removeListener(this);
 }
 
 void EditorPanel::paint(juce::Graphics& g)
@@ -246,24 +250,33 @@ void EditorPanel::paint(juce::Graphics& g)
 
     // Drawn as a chip like the Key | Chord badge, so it reads as something
     // to press rather than another label in the info cluster.
-    if (quantizeButton.isVisible())
+    if (gridButton.isVisible())
     {
-        const auto chip = quantizeButton.getBounds().toFloat();
+        const auto chip = gridButton.getBounds().toFloat();
         g.setColour(Theme::control());
         g.fillRoundedRectangle(chip, 3.0f);
         g.setColour(Theme::outlineStrong());
         g.drawRoundedRectangle(chip.reduced(0.5f), 3.0f, 1.0f);
-        auto content = quantizeButton.getBounds().reduced(6, 0);
+        auto content = gridButton.getBounds().reduced(6, 0);
         const auto caret = content.removeFromRight(8).toFloat().withSizeKeepingCentre(8.0f, 8.0f);
         g.setColour(Theme::text());
-        g.drawText(compactQuantize ? juce::String("Q") : TRANS("Quantize"), content, juce::Justification::centred, false);
+        if (! compactGrid)
+        {
+            g.setColour(Theme::mutedText());
+            g.setFont(Theme::caps(10.5f));
+            g.drawText(TRANS("GRID"), content.removeFromLeft(32), juce::Justification::centredLeft, false);
+        }
+
+        g.setColour(Theme::text());
+        g.setFont(Theme::ui(12.5f));
+        g.drawText(getSnapUnitLabel(gridUnit), content, compactGrid ? juce::Justification::centred : juce::Justification::centredLeft, false);
         g.setColour(Theme::mutedText());
         Icons::draw(g, Icon::caretDown, caret, 1.4f);
     }
 
     // Stop short of the follow button too, whether or not it is shown for the
     // current tab - its slot in the strip is reserved either way.
-    info = info.withRight(quantizeButton.getBounds().getX());
+    info = info.withRight(gridButton.getBounds().getX());
     drawDivider(info.removeFromRight(11));
 
     // Only an at-a-glance count, so it is the first thing to go when the
@@ -403,7 +416,7 @@ bool EditorPanel::usesTwoRows() const
     // own. Only the roll has tools; the step sequencer's strip always fits.
     const auto needed = getPatternLengthBounds().getRight() + 10
                       + toolButtons.size() * toolButtonPitch + 8 + helperBadgeWidth + 8
-                      + compactQuantizeWidth + 6 + followButtonWidth + velocityToggleWidth + 5;
+                      + compactGridWidth + 6 + followButtonWidth + velocityToggleWidth + 5;
 
     return pianoRollVisible && getWidth() < needed;
 }
@@ -461,6 +474,44 @@ void EditorPanel::setPatternLengthChangedCallback(std::function<void(double)> ca
 void EditorPanel::setSnapUnit(SnapUnit unit)
 {
     pianoRoll.setSnapUnit(unit);
+    gridUnit = unit;
+    repaint(gridButton.getBounds());
+}
+
+void EditorPanel::showGridMenu()
+{
+    auto count = 0;
+    const auto* units = getSnapMenuOrder(count);
+
+    juce::PopupMenu menu;
+    menu.addSectionHeader(TRANS("Grid for drawing and moving notes"));
+
+    for (int i = 0; i < count; ++i)
+        menu.addItem(i + 1, getSnapUnitLabel(units[i]), true, units[i] == gridUnit);
+
+    juce::Component::SafePointer<EditorPanel> safe(this);
+    menu.showMenuAsync(juce::PopupMenu::Options()
+                           .withTargetComponent(&gridButton)
+                           .withMinimumWidth(170)
+                           .withStandardItemHeight(21),
+                       [safe] (int chosen)
+    {
+        if (safe == nullptr || chosen <= 0)
+            return;
+
+        auto entries = 0;
+        const auto* order = getSnapMenuOrder(entries);
+
+        if (chosen > entries)
+            return;
+
+        const auto unit = order[chosen - 1];
+
+        if (safe->onGridChosen)
+            safe->onGridChosen(unit);
+        else
+            safe->setSnapUnit(unit);
+    });
 }
 
 void EditorPanel::setScale(const Scale& newScale)
@@ -699,9 +750,9 @@ void EditorPanel::resized()
     // with the browser and plugin panels open) they met and the badge was
     // painted over the middle of "Quantize". paint() drops the note count
     // first; if the full chip still does not fit, it shrinks to "Q".
-    compactQuantize = strip.getRight() - fullQuantizeWidth < getLeftClusterRight() + 8;
-    const auto quantizeWidth = compactQuantize ? compactQuantizeWidth : fullQuantizeWidth;
-    quantizeButton.setBounds(strip.removeFromRight(quantizeWidth).withSizeKeepingCentre(quantizeWidth, 18));
+    compactGrid = strip.getRight() - fullGridWidth < getLeftClusterRight() + 8;
+    const auto gridWidth = compactGrid ? compactGridWidth : fullGridWidth;
+    gridButton.setBounds(strip.removeFromRight(gridWidth).withSizeKeepingCentre(gridWidth, 18));
     strip.removeFromRight(4);
 
     // Tools sit after the pattern controls, in the gap before the note count.
@@ -846,6 +897,11 @@ void EditorPanel::setKeyboardMessageCallback(std::function<void(const juce::Midi
     keyboardBridge.onMessage = std::move(callback);
 }
 
+bool EditorPanel::handlePianoRollShortcut(const juce::KeyPress& key)
+{
+    return pianoRollVisible && pianoRoll.isShowing() && pianoRoll.handleShortcut(key);
+}
+
 void EditorPanel::quantizeNotes()
 {
     pianoRoll.quantizeSelectedNotes();
@@ -866,9 +922,9 @@ void EditorPanel::buttonClicked(juce::Button* button)
     {
         setVelocityLaneVisible(! velocityLaneVisible);
     }
-    else if (button == &quantizeButton)
+    else if (button == &gridButton)
     {
-        pianoRoll.showQuantizeMenu(localAreaToGlobal(quantizeButton.getBounds()));
+        showGridMenu();
     }
     else if (button == &followButton)
     {

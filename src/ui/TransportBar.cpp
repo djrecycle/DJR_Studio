@@ -350,6 +350,10 @@ TransportBar::TransportBar(AudioEngine& audioEngine)
         addAndMakeVisible(button);
     }
 
+    tidyButton.setIconInset(4.5f);
+    tidyButton.addListener(this);
+    addAndMakeVisible(tidyButton);
+
     transport.setLoopEnabled(patternMode);
     transport.setLoopRangeBeats(0.0, 16.0);
 
@@ -362,7 +366,7 @@ TransportBar::~TransportBar()
         &playButton, &stopButton, &recordButton, &loopButton,
         &tempoUpButton, &tempoDownButton,
         &patternButton, &songButton, &snapButton, &undoButton, &redoButton, &metronomeButton,
-        &metronomeMenuButton
+        &metronomeMenuButton, &tidyButton
     };
 
     for (auto* button : buttons)
@@ -430,7 +434,10 @@ void TransportBar::paint(juce::Graphics& g)
     drawPod(g, historyPod, Theme::panelAlt());
 
     if (! panelPod.isEmpty())
+    {
         drawPod(g, panelPod, Theme::panelAlt());
+        drawDivider(g, tidyButton.getX() - 5, panelPod);
+    }
 
     // Master meter -----------------------------------------------------------
     drawPod(g, masterPod, Theme::panelAlt());
@@ -516,7 +523,9 @@ void TransportBar::resized()
     constexpr int shortcutSize = 23;
     constexpr int shortcutGap = 3;
     const auto count = static_cast<int>(panelShortcuts.size());
-    const auto podWidth = 10 + count * shortcutSize + (count - 1) * shortcutGap;
+    // And the tidy button after a divider.
+    constexpr int tidyRoom = 9 + shortcutSize;
+    const auto podWidth = 10 + count * shortcutSize + (count - 1) * shortcutGap + tidyRoom;
     area.removeFromLeft(podGap);
     area.removeFromRight(podGap);
     const auto fits = area.getWidth() >= podWidth;
@@ -530,6 +539,9 @@ void TransportBar::resized()
         button->setBounds(shortcutRow.removeFromLeft(shortcutSize).withSizeKeepingCentre(shortcutSize, shortcutSize));
         shortcutRow.removeFromLeft(shortcutGap);
     }
+
+    tidyButton.setVisible(fits);
+    tidyButton.setBounds(shortcutRow.removeFromRight(shortcutSize).withSizeKeepingCentre(shortcutSize, shortcutSize));
 }
 
 void TransportBar::mouseDown(const juce::MouseEvent& event)
@@ -608,6 +620,14 @@ void TransportBar::mouseWheelMove(const juce::MouseEvent& event, const juce::Mou
 
 void TransportBar::buttonClicked(juce::Button* button)
 {
+    if (button == &tidyButton)
+    {
+        if (tidyPanelsCallback)
+            tidyPanelsCallback();
+
+        return;
+    }
+
     for (size_t i = 0; i < panelShortcuts.size(); ++i)
     {
         if (button == panelShortcuts[i])
@@ -760,6 +780,11 @@ void TransportBar::showSnapMenu()
 void TransportBar::setMetronomeToggleCallback(std::function<void()> callback)
 {
     metronomeToggleCallback = std::move(callback);
+}
+
+void TransportBar::setTidyPanelsCallback(std::function<void()> callback)
+{
+    tidyPanelsCallback = std::move(callback);
 }
 
 void TransportBar::showMetronomeSettings()

@@ -46,6 +46,15 @@ public:
     juce::Rectangle<int> getContentBounds() const;
     juce::String getPanelTitle() const;
 
+    /** Which edges a drag is moving: all four when the whole panel moves,
+        only the stretched ones when it is resized.
+    */
+    struct SnapEdges { bool top = false, left = false, bottom = false, right = false, moving = false; };
+    /** Pulls bounds being dragged or resized onto nearby edges - the
+        workspace's, the other panels' - like a magnet. Unset, nothing snaps.
+    */
+    std::function<juce::Rectangle<int>(const PanelWindow&, juce::Rectangle<int>, SnapEdges)> onSnap;
+
     std::function<void()> onCloseRequested;
     std::function<void(PanelWindow&)> onBroughtToFront;
     std::function<void(PanelWindow&)> onLayoutChanged;
@@ -76,8 +85,21 @@ private:
     TitleButton maximiseButton { "Perbesar penuh", Icon::restore };
     TitleButton closeButton { "Tutup panel", Icon::close };
 
+    /** The resize border's limits, plus the magnet on the edges it stretches. */
+    class SnappingConstrainer final : public juce::ComponentBoundsConstrainer
+    {
+    public:
+        explicit SnappingConstrainer(PanelWindow& owner) : panel(owner) {}
+        void checkBounds(juce::Rectangle<int>& bounds, const juce::Rectangle<int>& previous,
+                         const juce::Rectangle<int>& limits, bool stretchingTop, bool stretchingLeft,
+                         bool stretchingBottom, bool stretchingRight) override;
+
+    private:
+        PanelWindow& panel;
+    };
+
     std::unique_ptr<juce::ResizableBorderComponent> resizer;
-    juce::ComponentBoundsConstrainer constrainer;
+    SnappingConstrainer constrainer { *this };
     juce::ComponentDragger dragger;
 
     juce::Rectangle<int> restoredBounds;

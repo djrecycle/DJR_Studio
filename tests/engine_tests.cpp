@@ -39,6 +39,7 @@
 #include "ui/DrumsEditor.h"
 #include "app/TypingKeyboard.h"
 #include "ui/StepSequencerView.h"
+#include "ui/PianoRollView.h"
 #include "plugins/Lv2TtlInspector.h"
 #include "plugins/Lv2UiLibraryPinning.h"
 #include "plugins/PluginDialogGuard.h"
@@ -7307,6 +7308,190 @@ int main()
         folder.deleteRecursively();
     }
 
+    // --- Piano roll: a note clicked, drawn or dragged is heard, as in FL --------
+    {
+        djr::MidiClip clip;
+        djr::PianoRollModel model;
+        model.setTargetClip(&clip);
+        djr::Transport rollTransport;
+        djr::PianoRollView roll(model, rollTransport);
+        roll.setSize(900, 500);
+        juce::MidiKeyboardState heard;
+        roll.setPreviewKeysState(&heard);
+
+        const auto mouse = [&] (juce::Point<int> at, juce::Point<int> downAt)
+        {
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), at.toFloat(),
+                                    juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier), 1.0f, 0, 0, 0, 0,
+                                    &roll, &roll, juce::Time::getCurrentTime(), downAt.toFloat(), juce::Time::getCurrentTime(), 1, false);
+        };
+        const auto heldNotes = [&]
+        {
+            juce::Array<int> held;
+            for (int n = 0; n < 128; ++n)
+                if (heard.isNoteOn(1, n))
+                    held.add(n);
+            return held;
+        };
+
+        // Drawn: heard while the button is held, quiet once it is let go.
+        const juce::Point<int> spot { 300, 250 };
+        roll.setTool(djr::PianoRollView::Tool::draw);
+        roll.mouseDown(mouse(spot, spot));
+        const auto drawnPitch = model.getNotes().isEmpty() ? -1 : model.getNotes()[0].pitch;
+        const auto heardDrawing = heldNotes();
+        roll.mouseUp(mouse(spot, spot));
+        check(drawnPitch >= 0 && heardDrawing.size() == 1 && heardDrawing[0] == drawnPitch && heldNotes().isEmpty(),
+              "piano roll: a note drawn is heard while the mouse is held, and stops with it");
+
+        // Clicked and dragged down: the old pitch stops, the new one sounds.
+        roll.setTool(djr::PianoRollView::Tool::select);
+        roll.mouseDown(mouse(spot, spot));
+        const auto heardClick = heldNotes();
+        const juce::Point<int> lower { spot.x, spot.y + 60 };
+        roll.mouseDrag(mouse(lower, spot));
+        const auto movedPitch = model.getNotes()[0].pitch;
+        const auto heardDrag = heldNotes();
+        roll.mouseUp(mouse(lower, spot));
+        check(heardClick.size() == 1 && heardClick[0] == drawnPitch && movedPitch < drawnPitch
+                  && heardDrag.size() == 1 && heardDrag[0] == movedPitch && heldNotes().isEmpty(),
+              "piano roll: a note clicked is heard, dragged to a new pitch it is heard there instead");
+
+        // The key column plays its keys.
+        const juce::Point<int> key { 20, 250 };
+        roll.mouseDown(mouse(key, key));
+        const auto heardKey = heldNotes();
+        roll.mouseUp(mouse(key, key));
+        check(heardKey.size() == 1 && heldNotes().isEmpty(), "piano roll: a key clicked in the key column is heard");
+
+        // A note picked in one pattern is no selection in the next: Quantize
+        // there must pull every note in, not whatever sat at the same index.
+        {
+            roll.setPreviewKeysState(nullptr);
+            const auto ctrlClick = [&] (juce::Point<int> at)
+            {
+                return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), at.toFloat(),
+                                        juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::ctrlModifier),
+                                        1.0f, 0, 0, 0, 0, &roll, &roll, juce::Time::getCurrentTime(), at.toFloat(),
+                                        juce::Time::getCurrentTime(), 1, false);
+            };
+
+            roll.setTool(djr::PianoRollView::Tool::select);
+            roll.mouseDown(ctrlClick(lower));
+            roll.mouseUp(ctrlClick(lower));
+
+            djr::MidiClip otherPattern;
+            juce::Array<djr::MidiNote> offGrid;
+            offGrid.add({ 60, 0.8f, 1.1, 0.25 });
+            offGrid.add({ 62, 0.8f, 2.1, 0.25 });
+            offGrid.add({ 64, 0.8f, 3.1, 0.25 });
+            otherPattern.setNotes(offGrid);
+            model.setTargetClip(&otherPattern);
+
+            const auto moved = roll.quantizeSelectedNotes();
+            const auto after = model.getNotes();
+            auto allOnBeat = after.size() == 3;
+            for (const auto& note : after)
+                allOnBeat = allOnBeat && std::abs(note.startBeat - std::round(note.startBeat)) < 1.0e-9;
+
+            check(moved == 3 && allOnBeat,
+                  "quantize: a selection made in another pattern is dropped, so all of this one's notes are pulled in");
+
+            // A step toggled in the sequencer adds a note behind the roll's back:
+            // the selection made before it is gone, not shifted onto other notes.
+            const juce::Point<int> fresh { 520, 180 };
+            roll.setTool(djr::PianoRollView::Tool::draw);
+            roll.mouseDown(mouse(fresh, fresh));
+            roll.mouseUp(mouse(fresh, fresh));
+            roll.setTool(djr::PianoRollView::Tool::select);
+            const auto drawnCount = model.getNotes().size();
+            double drawnStart = -1.0;
+            for (const auto& note : model.getNotes())
+                if (note.pitch != 60 && note.pitch != 62 && note.pitch != 64)
+                    drawnStart = note.startBeat;
+            const juce::Point<int> onIt { roll.getKeyboardWidth() + juce::roundToInt((drawnStart + 0.1 - roll.getScrollBeats()) * roll.getPixelsPerBeat()),
+                                          fresh.y };
+            roll.mouseDown(ctrlClick(onIt));
+            roll.mouseUp(ctrlClick(onIt));
+
+            auto withMore = model.getNotes();
+            withMore.insert(0, { 72, 0.8f, 0.6, 0.25 });
+            withMore.insert(0, { 74, 0.8f, 1.6, 0.25 });
+            model.setNotes(withMore);
+            const auto pulledIn = roll.quantizeSelectedNotes();
+            auto everyNoteOnGrid = true;
+            for (const auto& note : model.getNotes())
+                everyNoteOnGrid = everyNoteOnGrid && std::abs(note.startBeat * 4.0 - std::round(note.startBeat * 4.0)) < 1.0e-9;
+            check(drawnCount == 4 && drawnStart >= 0.0 && pulledIn == 2 && everyNoteOnGrid,
+                  "quantize: after notes are added from elsewhere, the old selection is dropped and every note is pulled in");
+
+            model.setTargetClip(&clip);
+            roll.setPreviewKeysState(&heard);
+        }
+
+        // Recording: nothing slips into the take.
+        rollTransport.setRecording(true);
+        roll.mouseDown(mouse(lower, lower));
+        const auto heardRecording = heldNotes();
+        roll.mouseUp(mouse(lower, lower));
+        rollTransport.setRecording(false);
+        check(heardRecording.isEmpty(), "piano roll: no preview while recording, so it is not recorded");
+        roll.setPreviewKeysState(nullptr);
+    }
+
+    // --- Piano roll: FL's keys ------------------------------------------------
+    {
+        djr::MidiClip clip;
+        djr::PianoRollModel model;
+        model.setTargetClip(&clip);
+        djr::Transport keysTransport;
+        djr::PianoRollView roll(model, keysTransport);
+        roll.setSize(900, 500);
+
+        juce::Array<djr::MidiNote> three;
+        for (int i = 0; i < 3; ++i)
+            three.add({ 60, 0.8f, static_cast<double>(i), 0.25 });
+        model.setNotes(three);
+
+        const auto press = [&] (int keyCode, int modifiers) { return roll.keyPressed(juce::KeyPress(keyCode, juce::ModifierKeys(modifiers), 0)); };
+        constexpr auto ctrl = juce::ModifierKeys::ctrlModifier;
+        constexpr auto shift = juce::ModifierKeys::shiftModifier;
+
+        check(press('A', ctrl) && roll.getNumSelectedNotes() == 3, "keys: Ctrl+A selects every note");
+
+        press(juce::KeyPress::upKey, shift);
+        press(juce::KeyPress::rightKey, shift);
+        auto moved = model.getNotes();
+        check(moved[0].pitch == 61 && moved[2].pitch == 61 && std::abs(moved[0].startBeat - 0.25) < 1.0e-9
+                  && std::abs(moved[2].startBeat - 2.25) < 1.0e-9,
+              "keys: Shift+Up moves the selection a semitone, Shift+Right a grid step");
+
+        press(juce::KeyPress::downKey, shift);
+        press(juce::KeyPress::leftKey, shift);
+        moved = model.getNotes();
+        check(moved[0].pitch == 60 && std::abs(moved[0].startBeat) < 1.0e-9, "keys: Shift+Down and Shift+Left move it back");
+
+        check(press('D', ctrl) && roll.getNumSelectedNotes() == 0, "keys: Ctrl+D deselects");
+
+        // Nothing selected: Ctrl+B repeats every note, a bar on.
+        press('B', ctrl);
+        const auto doubled = model.getNotes();
+        check(doubled.size() == 6 && std::abs(doubled[3].startBeat - 4.0) < 1.0e-9 && std::abs(doubled[5].startBeat - 6.0) < 1.0e-9
+                  && roll.getNumSelectedNotes() == 3,
+              "keys: Ctrl+B duplicates the notes straight after themselves, on the next bar, and selects the copy");
+
+        press('X', ctrl);
+        const auto afterCut = model.getNotes().size();
+        press('V', ctrl);
+        check(afterCut == 3 && model.getNotes().size() == 6, "keys: Ctrl+X cuts the selection, Ctrl+V puts it back");
+
+        const auto before = roll.getPixelsPerBeat();
+        press(juce::KeyPress::pageUpKey, 0);
+        const auto zoomedIn = roll.getPixelsPerBeat();
+        press(juce::KeyPress::pageDownKey, 0);
+        check(zoomedIn > before && roll.getPixelsPerBeat() < zoomedIn, "keys: Page Up zooms in, Page Down out");
+    }
+
     // --- DJR Drums: the step sequencer and the typing keyboard -----------------
     {
         namespace dr = djr::drums;
@@ -7354,13 +7539,6 @@ int main()
         check(edited.size() == 13 && edited.back().pitch == 54 && edited.back().name == "Tambourine" && edited[2].pitch == dr::noteForVoice(dr::clap)
                   && kept.size() == 13 && kept.back().pitch == 54 && kept[0].name == "Kick" && clip.getNumNotes() == 1,
               "step sequencer: rows can be added and taken away, are kept with the track, and a row taken away leaves the clip's notes alone");
-
-        // In 3/4 a bar is twelve steps, its three beats set apart.
-        steps.setTimeSignature(3, 4);
-        const auto gap = view.getPadBoundsForTest(0, 4).getX() - view.getPadBoundsForTest(0, 3).getRight();
-        const auto inBeat = view.getPadBoundsForTest(0, 1).getX() - view.getPadBoundsForTest(0, 0).getRight();
-        check(gap > inBeat && view.getPadBoundsForTest(0, 11).getRight() <= view.getWidth(),
-              "step sequencer: a bar's beats are set apart from each other, and the bar still fits");
 
         kitAsked = false;
         view.setLanes(djr::StepSequencerView::defaultLanes());
@@ -8693,6 +8871,63 @@ int main()
         host.applyLayoutState(oldFormat);
         check(right->getRight() == 1366 && right->getBottom() == 700,
               "layout: an older project's layout is fitted too, from its panels' extent");
+    }
+
+    // --- Panels: tidied when one opens or closes, pulled onto edges ---------
+    {
+        juce::Component aContent, bContent, cContent;
+        djr::PanelHost host;
+        host.addPanel("a", "A", djr::Icon::grid, aContent);
+        host.addPanel("b", "B", djr::Icon::grid, bContent);
+        host.addPanel("c", "C", djr::Icon::grid, cContent);
+        // Open panels side by side, as the studio's own builder does by rows.
+        host.setLayoutBuilder([] (djr::PanelHost& h, juce::Rectangle<int> area)
+        {
+            juce::StringArray openIds;
+            for (const auto* id : { "a", "b", "c" })
+                if (h.isPanelOpen(id))
+                    openIds.add(id);
+
+            const auto each = openIds.isEmpty() ? 0 : area.getWidth() / openIds.size();
+            for (const auto& id : openIds)
+                h.findPanel(id)->setRestoredBounds(area.removeFromLeft(each));
+        });
+        host.setSize(900, 600);
+        host.resetLayout();
+
+        auto* a = host.findPanel("a");
+        auto* b = host.findPanel("b");
+        auto* c = host.findPanel("c");
+        check(a->getWidth() == 300 && b->getX() == 300 && c->getRight() == 900, "tidy: three open panels side by side");
+
+        host.setPanelOpen("b", false);
+        check(a->getWidth() == 450 && c->getX() == 450 && c->getRight() == 900,
+              "tidy: closing a panel gives its room to the others");
+
+        host.setPanelOpen("b", true);
+        check(a->getWidth() == 300 && b->getBounds() == juce::Rectangle<int>(300, 0, 300, 600) && c->getX() == 600,
+              "tidy: opening it again makes room for it");
+
+        // Dragged near the corner, it lands in it; far from any edge it stays put.
+        using Edges = djr::PanelWindow::SnapEdges;
+        const Edges moving { true, true, true, true, true };
+        check(host.snapPanelBounds(*b, { 8, 6, 250, 300 }, moving) == juce::Rectangle<int>(0, 0, 250, 300),
+              "magnet: a panel dragged within reach of the workspace's corner snaps into it");
+        check(host.snapPanelBounds(*b, { 150, 150, 300, 300 }, moving) == juce::Rectangle<int>(150, 150, 300, 300),
+              "magnet: out of reach of every edge, nothing moves");
+
+        // Resized towards a neighbour: its edge stops a gap away from it.
+        Edges rightEdge;
+        rightEdge.right = true;
+        check(host.snapPanelBounds(*b, { 300, 0, 292, 600 }, rightEdge).getRight() == c->getX() - djr::Metrics::gap,
+              "magnet: a resized edge stops a gap short of the panel next to it");
+        check(host.snapPanelBounds(*b, { 300, 0, 200, 600 }, rightEdge).getRight() == 500,
+              "magnet: and is left alone well short of it");
+
+        host.setTidyOnOpenClose(false);
+        a->setRestoredBounds({ 40, 40, 200, 200 });
+        host.setPanelOpen("c", false);
+        check(a->getBounds() == juce::Rectangle<int>(40, 40, 200, 200), "tidy: switched off, closing a panel moves nothing");
     }
 
     // The insert chain used to be a panel of its own under the plugins; it is

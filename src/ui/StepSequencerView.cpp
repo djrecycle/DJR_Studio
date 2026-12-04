@@ -264,11 +264,6 @@ void StepSequencerView::mouseExit(const juce::MouseEvent&)
     }
 }
 
-int StepSequencerView::getStepsPerBeat() const
-{
-    return juce::jmax(1, juce::roundToInt(1.0 / stepBeats));
-}
-
 void StepSequencerView::setLanesProvider(std::function<std::vector<Lane>()> provider)
 {
     lanesProvider = std::move(provider);
@@ -503,26 +498,13 @@ void StepSequencerView::paint(juce::Graphics& g)
                juce::Justification::centredLeft,
                false);
 
-    // Every other beat a shade lighter, so a bar reads as its beats: three
-    // groups in 3/4, four in 4/4.
-    const auto perBeat = getStepsPerBeat();
-
-    for (int beat = 1; beat * perBeat < getNumSteps(); beat += 2)
-    {
-        const auto first = getPadBounds(0, beat * perBeat);
-        const auto last = getPadBounds(0, juce::jmin(getNumSteps(), (beat + 1) * perBeat) - 1);
-        g.setColour(juce::Colours::white.withAlpha(0.03f));
-        g.fillRoundedRectangle(juce::Rectangle<int>(first.getX() - 3, contentPaddingY - 2, last.getRight() - first.getX() + 6,
-                                                    getLanesArea().getBottom() - contentPaddingY + 2).toFloat(), 5.0f);
-    }
-
-    // Step numbers, from 1 in every bar ------------------------------------------
+    // Step numbers -----------------------------------------------------------
     for (int step = 0; step < getNumSteps(); ++step)
     {
         const auto pad = getPadBounds(0, step);
-        g.setColour(step % perBeat == 0 ? Theme::text() : Theme::faintText());
+        g.setColour(step % 4 == 0 ? Theme::text() : Theme::faintText());
         g.setFont(Theme::mono(11.5f));
-        g.drawText(juce::String(step + 1),
+        g.drawText(juce::String(page * getNumSteps() + step + 1),
                    pad.withY(contentPaddingY).withHeight(numbersHeight - 6),
                    juce::Justification::centred,
                    false);
@@ -584,7 +566,7 @@ void StepSequencerView::paint(juce::Graphics& g)
         {
             const auto pad = getPadBounds(lane, step);
             const auto on = isStepOn(notes, lane, step);
-            const auto isDownbeat = step % getStepsPerBeat() == 0;
+            const auto isDownbeat = step % 4 == 0;
 
             auto background = on ? colour
                                  : (isDownbeat ? juce::Colour::fromString("ff1c2231")
@@ -755,8 +737,7 @@ int StepSequencerView::getPadSize() const
     const auto available = getHeight() - contentPaddingY * 2 - numbersHeight - (count - 1) * 3;
     // The bar has to fit across as well: beside the mixer the editor can be
     // narrower than sixteen full-size pads.
-    const auto beats = (getNumSteps() - 1) / juce::jmax(1, juce::roundToInt(1.0 / stepBeats));
-    const auto across = (getWidth() - contentPaddingX * 2 - cardWidth - 8 - beats * beatGap) / getNumSteps() - padGap;
+    const auto across = (getWidth() - contentPaddingX * 2 - cardWidth - 8) / getNumSteps() - padGap;
     // Down to a size still easy to click; any more rows than fit, scroll.
     const auto down = juce::jmax(minPadSize, available / count);
     return juce::jlimit(14, padSize, juce::jmin(across, down));
@@ -770,7 +751,7 @@ int StepSequencerView::getLaneGap() const
 juce::Rectangle<int> StepSequencerView::getPadBounds(int lane, int step) const
 {
     const auto size = getPadSize();
-    const auto x = contentPaddingX + cardWidth + padGap + step * (size + padGap) + (step / getStepsPerBeat()) * beatGap;
+    const auto x = contentPaddingX + cardWidth + padGap + step * (size + padGap);
     const auto y = getLanesArea().getY() + lane * (size + getLaneGap()) - scroll;
     return { x, y, size, size };
 }

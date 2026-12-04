@@ -2,6 +2,8 @@
 
 #include "Theme.h"
 
+#include <cstdlib>
+
 namespace djr
 {
 
@@ -36,6 +38,10 @@ PanelWindow& PanelHost::addPanel(const juce::String& panelId,
         notifyStateChanged();
     };
     panel->onBroughtToFront = [] (PanelWindow& source) { source.toFront(false); };
+    panel->onSnap = [this] (const PanelWindow& source, juce::Rectangle<int> bounds, PanelWindow::SnapEdges edges)
+    {
+        return snapPanelBounds(source, bounds, edges);
+    };
     panel->addMouseListener(this, true);
 
     addAndMakeVisible(panel);
@@ -67,9 +73,15 @@ void PanelHost::setPanelOpen(const juce::String& panelId, bool shouldBeOpen)
 
     panel->setVisible(shouldBeOpen);
 
+    // The rest make room for it, or close up the room it leaves.
+    if (tidyOnOpenClose)
+        retileOpenPanels();
+
     if (shouldBeOpen)
     {
-        keepPanelOnScreen(*panel);
+        if (panel->isMaximised() || panel->isRolledUp() || ! tidyOnOpenClose || ! layoutBuilder)
+            keepPanelOnScreen(*panel);
+
         panel->toFront(false);
     }
 
@@ -103,6 +115,58 @@ void PanelHost::resetLayout()
     userArranged = false;
     layoutSize = getLocalBounds();
     notifyStateChanged();
+}
+
+void PanelHost::retileOpenPanels()
+{
+    if (! layoutBuilder || getWidth() <= 0 || getHeight() <= 0)
+        return;
+
+    const juce::ScopedValueSetter<bool> guard(applyingLayout, true);
+    layoutBuilder(*this, getLocalBounds());
+    userArranged = false;
+    layoutSize = getLocalBounds();
+}
+
+juce::Rectangle<int> PanelHost::snapPanelBounds(const PanelWindow& panel, juce::Rectangle<int> bounds,
+                                                PanelWindow::SnapEdges edges) const
+{
+    juce::Array<int> xs { 0, getWidth() }, ys { 0, getHeight() };
+
+    for (const auto* other : panels)
+    {
+        if (other == &panel || ! other->isVisible() || other->isMaximised())
+            continue;
+
+        const auto o = other->getBounds();
+        xs.addArray({ o.getX(), o.getRight(), o.getX() - Metrics::gap, o.getRight() + Metrics::gap });
+        ys.addArray({ o.getY(), o.getBottom(), o.getY() - Metrics::gap, o.getBottom() + Metrics::gap });
+    }
+
+    // The shortest pull onto a line within reach, or none.
+    const auto pull = [] (const juce::Array<int>& lines, int edge)
+    {
+        auto best = snapReach + 1;
+
+        for (const auto line : lines)
+            if (std::abs(line - edge) < std::abs(best))
+                best = line - edge;
+
+        return std::abs(best) <= snapReach ? best : 0;
+    };
+
+    const auto shorter = [] (int a, int b) { return a == 0 ? b : b == 0 ? a : (std::abs(a) <= std::abs(b) ? a : b); };
+
+    if (edges.moving)
+        return bounds.translated(shorter(pull(xs, bounds.getX()), pull(xs, bounds.getRight())),
+                                 shorter(pull(ys, bounds.getY()), pull(ys, bounds.getBottom())));
+
+    if (edges.left)   bounds.setLeft(bounds.getX() + pull(xs, bounds.getX()));
+    if (edges.right)  bounds.setRight(bounds.getRight() + pull(xs, bounds.getRight()));
+    if (edges.top)    bounds.setTop(bounds.getY() + pull(ys, bounds.getY()));
+    if (edges.bottom) bounds.setBottom(bounds.getBottom() + pull(ys, bounds.getBottom()));
+
+    return bounds;
 }
 
 juce::var PanelHost::getLayoutState() const

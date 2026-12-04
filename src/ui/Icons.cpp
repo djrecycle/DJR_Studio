@@ -193,6 +193,13 @@ juce::Path Icons::path(Icon icon, juce::Rectangle<float> bounds)
             p.lineTo(px(0.90f), py(0.60f));
             break;
 
+        case Icon::tiles:
+            // Panels tidied side by side: a tall one, two stacked beside it.
+            p.addRoundedRectangle(px(0.12f), py(0.14f), w * 0.40f, h * 0.72f, w * 0.06f);
+            p.addRoundedRectangle(px(0.58f), py(0.14f), w * 0.30f, h * 0.33f, w * 0.06f);
+            p.addRoundedRectangle(px(0.58f), py(0.53f), w * 0.30f, h * 0.33f, w * 0.06f);
+            break;
+
         case Icon::grid:
             p.addRoundedRectangle(px(0.13f), py(0.13f), w * 0.30f, h * 0.30f, w * 0.06f);
             p.addRoundedRectangle(px(0.57f), py(0.13f), w * 0.30f, h * 0.30f, w * 0.06f);

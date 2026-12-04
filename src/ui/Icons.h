@@ -40,6 +40,7 @@ enum class Icon
     redo,
     popOut,
     keyboard,
+    tiles,
 
     // Playlist tools
     magnet,

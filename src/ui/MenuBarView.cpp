@@ -193,7 +193,7 @@ void MenuBarView::showMenuFor(int menuIndex, juce::Button& source)
             menu.addItem(29, "Insert Chain", true, viewState.insertChainVisible);
             menu.addItem(31, "Sample Editor", true, viewState.sampleEditorVisible);
             menu.addSeparator();
-            menu.addItem(30, "Reset Panel Layout");
+            menu.addItem(30, TRANS("Tidy Panels"));
             menu.addSeparator();
             menu.addItem(21, "Velocity Lane", true, viewState.velocityLaneVisible);
             menu.addItem(22, "Browser", true, viewState.browserVisible);

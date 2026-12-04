@@ -95,9 +95,6 @@ private:
     void changeListenerCallback(juce::ChangeBroadcaster* source) override;
     void timerCallback() override;
     int getPadSize() const;
-    /** Steps in a beat, and the room between one beat's steps and the next's. */
-    int getStepsPerBeat() const;
-    static constexpr int beatGap = 7;
     void showAddMenu();
     int getLaneGap() const;
     /** The rows' area under the step numbers, and how far they are scrolled. */
