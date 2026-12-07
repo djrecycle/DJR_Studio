@@ -98,8 +98,8 @@ public:
         when there is nothing to write.
     */
     juce::File writeToNewFile();
-    /** Copies an edit made to the clip back over the audio it was built from,
-        so the two never drift apart.
+    /** Marks an edit made to the clip as needing to be written. The clip is
+        the one copy of the audio; a recording started later continues it.
     */
     void commitClipEdits();
 
@@ -124,6 +124,12 @@ public:
     juce::String getRedoName() const;
     bool undo();
     bool redo();
+
+    /** How much audio this editor holds in memory, in bytes: the clip, the
+        capture store and every undo and redo step, a buffer shared by two of
+        them counted once. What the memory tests measure.
+    */
+    size_t getHeldAudioBytes() const;
 
     /** What "Set project tempo" on a detected tempo calls: the host's. */
     void setTempoCallback(std::function<void(double)> callback) { tempoCallback = std::move(callback); }
@@ -185,8 +191,13 @@ public:
 private:
     /** Drains the ring and, when enough has arrived, rebuilds the clip. */
     void timerCallback() override;
-    /** Replaces the clip with the capture as it now stands. */
+    /** Replaces the clip with the capture as it now stands. Once the capture
+        has stopped its audio moves into the clip rather than being copied:
+        the store is only needed while a take is growing.
+    */
     void rebuildClip();
+    /** The clip, made from audio already in memory, as the one being edited. */
+    void installClip(std::unique_ptr<AudioClip> clip);
     /** How often the clip may be rebuilt, in milliseconds.
 
         Rebuilding copies the whole capture and re-reads it for peaks, so the
@@ -202,20 +213,43 @@ private:
     /** Writes what is being edited to `file` as a wav. Empty on success. */
     juce::String writeEditedAudioTo(const juce::File& file);
 
-    /** The audio and its name at one undo step; empty audio is "nothing". */
+    /** The audio and its name at one undo step; empty audio is "nothing".
+
+        A step is first the whole audio as it was - shared with the clip, not
+        copied, since a clip's buffer never changes once made. Once the step
+        above it is taken it becomes a difference instead: only the part that
+        was changed, plus how much of the state above it it shares at either
+        end. A fade on two seconds of a four-minute file keeps two seconds.
+    */
     struct UndoStep
     {
         juce::String name;
+        /** The whole audio, or with `partial` only the part that differs. */
         std::shared_ptr<const juce::AudioBuffer<float>> audio;
         double sampleRate = 0.0;
         juce::String editedName;
+        bool partial = false;
+        /** With `partial`: samples taken from the start and the end of the
+            state above, and that state's length, so a mismatch is caught. */
+        int keptStart = 0, keptEnd = 0, baseLength = 0;
         size_t bytes() const noexcept;
     };
     std::vector<UndoStep> undoSteps, redoSteps;
     UndoStep currentStep(const juce::String& name) const;
     void restoreStep(const UndoStep& step);
+    /** Pushes `step` on `stack`, first turning the step under it into a
+        difference from it. */
+    static void pushStep(std::vector<UndoStep>& stack, UndoStep step);
+    /** Turns `below` into its difference from `above`, the state it is
+        undone from, when that saves anything. */
+    static void compact(UndoStep& below, const UndoStep& above);
+    /** `step`'s whole audio, rebuilt from `above` when it is partial; null
+        when `above` is not the state it was taken against. */
+    static std::shared_ptr<const juce::AudioBuffer<float>> wholeAudio(const UndoStep& step, const UndoStep& above);
+    /** Moves one step from `from` to `to`, the current audio going the other way. */
+    bool stepAcross(std::vector<UndoStep>& from, std::vector<UndoStep>& to);
     /** Drops the oldest steps past this much audio held for undo. */
-    static constexpr size_t maxUndoBytes = 256u * 1024u * 1024u;
+    static constexpr size_t maxUndoBytes = 128u * 1024u * 1024u;
 
     /** Playback: the message thread owns the buffer, the audio thread only
         borrows it inside a try-lock, so no reference is ever let go there. */

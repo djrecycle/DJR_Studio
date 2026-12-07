@@ -75,6 +75,19 @@ public:
 
     /** How far back you can go before the oldest step is dropped. */
     static constexpr int maxDepth = 64;
+    /** How much audio the history may keep alive on its own - the buffers
+        destructive sample edits replaced, which nothing on the timeline uses
+        any more. Past it the oldest steps go, as they do past maxDepth -
+        checked as each step is taken, so the edit after it can go over by
+        what that one edit replaced. A
+        reverse of a long take is a whole new copy of it, and sixty-four of
+        those do not fit in a laptop's memory.
+    */
+    static constexpr size_t maxAudioBytes = 256u * 1024u * 1024u;
+
+    /** The audio only the history holds, in bytes; a buffer the timeline
+        still plays, or two steps share, is counted once or not at all. */
+    size_t getHeldAudioBytes() const;
 
 private:
     struct TrackState

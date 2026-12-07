@@ -345,18 +345,40 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PluginShell)
 };
 
-class PluginWindow final : public juce::DocumentWindow
+/** Where a plugin is shown: its own window, or a panel inside the app's. */
+class PluginView
 {
 public:
-    PluginWindow(juce::AudioProcessor* processor, Track* track);
+    virtual ~PluginView() = default;
+    /** The generator this was opened for, or nullptr for a channel that has
+        none. Together with getTrack() it is what identifies one.
+    */
+    virtual juce::AudioProcessor* getProcessor() noexcept = 0;
+    virtual Track* getTrack() noexcept = 0;
+    /** Shows it, in front, with the keyboard. */
+    virtual void present() = 0;
+};
+
+/** A plugin whose GUI is its own native window - an LV2 or VST3 one - in a
+    window of its own: a native child window cannot be clipped or covered by
+    anything drawn inside the app's window, so it cannot live there.
+
+    It is kept off the taskbar and over the app's window, as its tool window:
+    one app, one entry on the desktop.
+*/
+class PluginWindow final : public juce::DocumentWindow,
+                           public PluginView
+{
+public:
+    /** `owner`, given, is what the window is kept above. */
+    PluginWindow(juce::AudioProcessor* processor, Track* track, juce::Component* owner = nullptr);
     ~PluginWindow() override;
 
-    /** The generator this window was opened for, or nullptr for a channel that
-        has none. Together with getTrack() it is what identifies a window.
-    */
-    juce::AudioProcessor* getProcessor() noexcept;
-    Track* getTrack() noexcept;
+    juce::AudioProcessor* getProcessor() noexcept override;
+    Track* getTrack() noexcept override;
+    void present() override;
     void closeButtonPressed() override;
+    int getDesktopWindowStyleFlags() const override;
     /** A detached editor's window comes and goes with this one. */
     void visibilityChanged() override;
 
@@ -370,6 +392,48 @@ private:
     /** One for all plugin windows, for as long as there are any. */
     juce::SharedResourcePointer<PluginDialogGuard> dialogGuard;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PluginWindow)
+};
+
+class PanelHost;
+class PanelWindow;
+
+/** One of DJR's own plugins - or an empty channel - in a panel inside the
+    app's window, like the playlist and the mixer: everything in it is drawn
+    by this app, so it needs no window of its own. Closing it lets go of its
+    GUI; the plugin itself, and everything set on it, stays.
+*/
+class PluginPanel final : public PluginView
+{
+public:
+    PluginPanel(juce::AudioProcessor* processor, Track* track, PanelHost& host);
+    ~PluginPanel() override;
+
+    /** Whether `processor` opens in a panel rather than a window of its own. */
+    static bool opensInApp(juce::AudioProcessor* processor);
+
+    juce::AudioProcessor* getProcessor() noexcept override;
+    Track* getTrack() noexcept override;
+    void present() override;
+
+    PanelWindow& getPanel() noexcept { return *panel; }
+    PluginShell& getShell() noexcept { return *shell; }
+
+    /** Its close button was pressed. It is hidden already; the owner lets go
+        of it once the click is over.
+    */
+    std::function<void(PluginPanel&)> onClose;
+
+private:
+    /** The panel sized for the shell's page, inside the workspace. */
+    void fitToShell(bool keepPosition);
+
+    juce::AudioProcessor* audioProcessor = nullptr;
+    Track* channelTrack = nullptr;
+    PanelHost& host;
+    std::unique_ptr<PluginShell> shell;
+    std::unique_ptr<PanelWindow> panel;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PluginPanel)
 };
 
 } // namespace djr

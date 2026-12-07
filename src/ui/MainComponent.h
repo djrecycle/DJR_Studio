@@ -409,7 +409,9 @@ private:
     std::unique_ptr<juce::TooltipWindow> tooltipWindow;
     std::unique_ptr<juce::FileChooser> fileChooser;
     std::unique_ptr<SessionWindow> sessionWindow;
-    std::vector<std::unique_ptr<PluginWindow>> pluginWindows;
+    /** What each open plugin is shown in: a panel for DJR's own, a window of
+        its own for one with a native GUI. */
+    std::vector<std::unique_ptr<PluginView>> pluginWindows;
 
     ExportManager exportManager;
     TrackRenderer trackRenderer;

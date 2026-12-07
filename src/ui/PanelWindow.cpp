@@ -321,6 +321,18 @@ juce::Rectangle<int> PanelWindow::getRestoredBounds() const noexcept
     return restoredBounds;
 }
 
+void PanelWindow::setContentSize(int width, int height)
+{
+    // The inverse of getContentBounds(): a pixel each side and under, the
+    // title bar on top.
+    setSize(width + 2, height + titleBarHeight + 1);
+}
+
+void PanelWindow::setMinimumContentSize(int width, int height)
+{
+    constrainer.setMinimumSize(juce::jmax(180, width + 2), juce::jmax(titleBarHeight + 40, height + titleBarHeight + 1));
+}
+
 juce::Rectangle<int> PanelWindow::getContentBounds() const
 {
     if (rolledUp)

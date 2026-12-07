@@ -130,6 +130,26 @@ std::unique_ptr<AudioClip> AudioClip::createFromBuffer(const juce::String& name,
     return clip;
 }
 
+std::unique_ptr<AudioClip> AudioClip::createFromSharedBuffer(const juce::String& name,
+                                                             std::shared_ptr<const juce::AudioBuffer<float>> audio,
+                                                             double sampleRate)
+{
+    if (audio == nullptr || audio->getNumSamples() <= 0 || sampleRate <= 0.0)
+        return nullptr;
+
+    if (audio->getNumChannels() > 2)
+        return createFromBuffer(name, *audio, audio->getNumSamples(), sampleRate);
+
+    std::unique_ptr<AudioClip> clip(new AudioClip());
+    clip->name = name;
+    clip->clipSampleRate = sampleRate;
+    clip->sourceLengthSeconds = audio->getNumSamples() / sampleRate;
+    clip->samples = std::move(audio);
+    clip->playLengthSeconds.store(clip->sourceLengthSeconds, std::memory_order_release);
+    clip->buildPeaks();
+    return clip;
+}
+
 const juce::String& AudioClip::getName() const noexcept
 {
     return name;

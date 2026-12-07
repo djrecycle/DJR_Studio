@@ -23,6 +23,15 @@ public:
                           juce::Component& content);
 
     PanelWindow* findPanel(const juce::String& panelId) const;
+
+    /** Shows `panel` in the workspace without making it part of the layout:
+        not tiled, not saved with the project, not owned. For a plugin's
+        window, which comes and goes with the plugin. It still snaps, comes
+        forward when clicked and is kept on screen.
+    */
+    void addFloatingPanel(PanelWindow& panel);
+    void removeFloatingPanel(PanelWindow& panel);
+    int getNumFloatingPanels() const noexcept { return floatingPanels.size(); }
     juce::StringArray getPanelIds() const;
 
     bool isPanelOpen(const juce::String& panelId) const;
@@ -99,6 +108,7 @@ private:
     void fitLayoutToHost();
 
     juce::OwnedArray<PanelWindow> panels;
+    juce::Array<PanelWindow*> floatingPanels;
     juce::StringArray panelIds;
     std::function<void(PanelHost&, juce::Rectangle<int>)> layoutBuilder;
     /** Until the user arranges a panel by hand, resizing the host re-tiles. */

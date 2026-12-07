@@ -2129,6 +2129,88 @@ int main()
         check(! editor.isPlayingBack() && editor.getPlaybackPosition() < 0.0, "audio editor playback: stops when told");
     }
 
+    // --- DJR Audio Editor: what it keeps in memory ---------------------------
+    {
+        djr::AudioEditorProcessor editor;
+        editor.prepareToPlay(48000.0, 64);
+        constexpr int length = 48000 * 20;
+        constexpr size_t audioBytes = size_t(length) * 2u * sizeof(float);
+        juce::AudioBuffer<float> song(2, length);
+
+        for (int i = 0; i < length; ++i)
+        {
+            song.setSample(0, i, 0.5f * std::sin(float(i) * 0.013f));
+            song.setSample(1, i, 0.4f * std::sin(float(i) * 0.021f + 1.0f));
+        }
+
+        auto sameAs = [] (const djr::AudioClip* clip, const juce::AudioBuffer<float>& expected)
+        {
+            juce::AudioBuffer<float> held;
+
+            if (clip == nullptr || ! clip->copySamples(0, clip->getNumSourceSamples(), held)
+                || held.getNumSamples() != expected.getNumSamples() || held.getNumChannels() != expected.getNumChannels())
+                return false;
+
+            for (int channel = 0; channel < held.getNumChannels(); ++channel)
+                for (int i = 0; i < held.getNumSamples(); ++i)
+                    if (held.getSample(channel, i) != expected.getSample(channel, i))
+                        return false;
+
+            return true;
+        };
+        auto current = [&] { juce::AudioBuffer<float> held; editor.getEditedClip()->copySamples(0, editor.getEditedClip()->getNumSourceSamples(), held); return held; };
+
+        editor.pushUndo("Load");
+        editor.adoptAudio(song, length, 48000.0, "song");
+        check(editor.getHeldAudioBytes() <= audioBytes + audioBytes / 50,
+              "audio editor memory: a loaded file is held once, not once for the capture and again for the clip");
+
+        // Three small edits on a long file: each step should cost what it changed.
+        const auto loaded = current();
+        editor.pushUndo("Fade in");
+        editor.getEditedClip()->applySampleEdit(djr::AudioClip::SampleEdit::fadeIn, 1000, 2000);
+        editor.commitClipEdits();
+        const auto faded = current();
+        editor.pushUndo("Delete");
+        editor.getEditedClip()->spliceSamples(100000, 4800, nullptr, 0);
+        editor.commitClipEdits();
+        const auto cut = current();
+        editor.pushUndo("Reverse");
+        editor.getEditedClip()->applySampleEdit(djr::AudioClip::SampleEdit::reverse, 200000, 4800);
+        editor.commitClipEdits();
+        const auto reversed = current();
+
+        check(editor.getHeldAudioBytes() <= audioBytes + audioBytes / 20,
+              "audio editor memory: undo keeps what each edit changed, not a copy of the whole file per step");
+
+        check(editor.undo() && sameAs(editor.getEditedClip(), cut), "audio editor memory: undo of the reverse gives back the audio exactly");
+        check(editor.undo() && sameAs(editor.getEditedClip(), faded), "audio editor memory: undo of the cut gives back the audio exactly");
+        check(editor.undo() && sameAs(editor.getEditedClip(), loaded), "audio editor memory: undo of the fade gives back the audio exactly");
+        check(editor.redo() && sameAs(editor.getEditedClip(), faded) && editor.redo() && sameAs(editor.getEditedClip(), cut)
+                  && editor.redo() && sameAs(editor.getEditedClip(), reversed),
+              "audio editor memory: and redo walks forward through the same audio");
+        check(editor.undo() && editor.undo() && sameAs(editor.getEditedClip(), faded),
+              "audio editor memory: back again after a redo, still exact");
+
+        // An edit after an undo starts a new branch, and the steps under it still hold.
+        editor.pushUndo("Gain");
+        editor.getEditedClip()->applySampleEdit(djr::AudioClip::SampleEdit::reverse, 50, 500);
+        editor.commitClipEdits();
+        check(! editor.canRedo() && editor.undo() && sameAs(editor.getEditedClip(), faded)
+                  && editor.undo() && sameAs(editor.getEditedClip(), loaded),
+              "audio editor memory: an edit after undo, undone, leads back down the same steps");
+
+        // A recording after a load still continues the audio on screen.
+        editor.toggleCapture();
+        juce::AudioBuffer<float> block(2, 64);
+        block.clear();
+        juce::MidiBuffer none;
+        editor.processBlock(block, none);
+        editor.toggleCapture();
+        check(editor.getEditedClip() != nullptr && editor.getEditedClip()->getNumSourceSamples() == length + 64,
+              "audio editor memory: a capture after a load still appends to what is on screen");
+    }
+
     // --- DJR Drums' Demo tab: the grooves, their preview, the drop ----------
     {
         namespace dr = djr::drums;
@@ -3758,6 +3840,38 @@ int main()
         old.fromVar(juce::var(legacy));
         check(old.timeSigNumerator == 4 && old.timeSigDenominator == 4,
               "a project saved before signatures existed opens as 4/4");
+    }
+
+    // --- Undo: what destructive sample edits leave in memory ----------------
+    {
+        djr::Mixer audioMixer;
+        audioMixer.prepare(48000.0, 64);
+        auto* audioTrack = dynamic_cast<djr::AudioTrack*>(audioMixer.addTrack(std::make_unique<djr::AudioTrack>("Vocal")));
+        constexpr int length = 48000 * 60;
+        constexpr size_t clipBytes = size_t(length) * 2u * sizeof(float);
+        juce::AudioBuffer<float> take(2, length);
+
+        for (int i = 0; i < length; ++i)
+            for (int channel = 0; channel < 2; ++channel)
+                take.setSample(channel, i, 0.3f * std::sin(float(i) * (0.01f + 0.005f * float(channel))));
+
+        audioTrack->addClip(djr::AudioClip::createFromBuffer("take", take, length, 48000.0));
+        djr::EditHistory history(audioMixer);
+
+        // Each reverse of the whole clip makes a new buffer; the history keeps
+        // the old one alive. Twenty of them is 460 MB unless something says no.
+        for (int step = 0; step < 20; ++step)
+        {
+            history.pushSnapshot("Reverse");
+            audioTrack->getClip(0)->applySampleEdit(djr::AudioClip::SampleEdit::reverse);
+        }
+
+        // Trimmed when a step is taken, before its edit: the edit that follows
+        // can put it over by the one buffer it replaced, and no more.
+        check(history.getHeldAudioBytes() <= djr::EditHistory::maxAudioBytes + clipBytes,
+              "undo memory: destructive sample edits keep no more old audio than the history's budget");
+        check(history.canUndo() && history.undo(),
+              "undo memory: and the steps within it still undo");
     }
 
     // --- Undo and redo ------------------------------------------------------
@@ -9855,6 +9969,51 @@ int main()
         host.applyLayoutState(oldFormat);
         check(right->getRight() == 1366 && right->getBottom() == 700,
               "layout: an older project's layout is fitted too, from its panels' extent");
+    }
+
+    // --- Plugin panels: DJR's own plugins open inside the app's window -------
+    {
+        juce::Component playlistContent;
+        djr::PanelHost host;
+        host.addPanel("playlist", "Playlist", djr::Icon::grid, playlistContent);
+        host.setLayoutBuilder([] (djr::PanelHost& h, juce::Rectangle<int> area)
+        {
+            h.findPanel("playlist")->setRestoredBounds(area);
+        });
+        host.setSize(1300, 700);
+        const auto layoutBefore = juce::JSON::toString(host.getLayoutState());
+        const auto childrenBefore = host.getNumChildComponents();
+
+        djr::AudioEditorProcessor editor;
+        editor.prepareToPlay(48000.0, 64);
+        check(djr::PluginPanel::opensInApp(&editor) && djr::PluginPanel::opensInApp(nullptr),
+              "plugin panels: DJR's own plugins and an empty channel open inside the app");
+
+        {
+            djr::PluginPanel panel(&editor, nullptr, host);
+            auto& window = panel.getPanel();
+            panel.present();
+
+            check(window.getParentComponent() == &host && window.isVisible() && ! host.getPanelIds().contains("DJR Audio Editor"),
+                  "plugin panels: shown in the workspace, not added to its panels");
+            check(window.getContentBounds().getWidth() == panel.getShell().getWidth()
+                      && host.getLocalBounds().contains(window.getBounds()),
+                  "plugin panels: the shell fills the panel, and the panel is inside the workspace");
+            check(juce::JSON::toString(host.getLayoutState()) == layoutBefore,
+                  "plugin panels: not part of the layout a project saves");
+
+            host.setSize(700, 400);
+            check(host.getLocalBounds().contains(window.getBounds().withSize(window.getWidth() / 2, 20)),
+                  "plugin panels: kept on screen when the window gets smaller");
+
+            auto closed = false;
+            panel.onClose = [&closed] (djr::PluginPanel&) { closed = true; };
+            window.onCloseRequested();
+            check(closed && ! window.isVisible(), "plugin panels: the X hides it and tells the owner");
+        }
+
+        check(host.getNumChildComponents() == childrenBefore && host.getNumFloatingPanels() == 0,
+              "plugin panels: closed, the panel and its GUI are gone from the workspace");
     }
 
     // --- Slip: the offset inside a clip moves by grid steps ------------------

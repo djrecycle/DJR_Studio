@@ -75,6 +75,13 @@ public:
     */
     void adopt(const juce::AudioBuffer<float>& source, int numSamples, double sourceSampleRate);
 
+    /** Message thread, not while capturing. Hands the audio over, exactly as
+        long as what was captured, and leaves the store empty - for an owner
+        that keeps the audio elsewhere between takes and adopts it back before
+        the next one. The rate stays.
+    */
+    juce::AudioBuffer<float> releaseAudio();
+
     /** Audio thread. Copies the block into the ring when armed, and returns
         having done nothing when not.
     */
