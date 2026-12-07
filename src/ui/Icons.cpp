@@ -312,6 +312,128 @@ juce::Path Icons::path(Icon icon, juce::Rectangle<float> bounds)
             p.lineTo(px(0.52f), py(0.40f));
             break;
 
+        case Icon::cut:
+            // Scissors: two finger rings, the blades crossing above them.
+            p.addEllipse(px(0.14f), py(0.62f), w * 0.26f, h * 0.26f);
+            p.addEllipse(px(0.60f), py(0.62f), w * 0.26f, h * 0.26f);
+            p.startNewSubPath(px(0.36f), py(0.64f));
+            p.lineTo(px(0.74f), py(0.12f));
+            p.startNewSubPath(px(0.64f), py(0.64f));
+            p.lineTo(px(0.26f), py(0.12f));
+            break;
+
+        case Icon::copy:
+            // A sheet, and the corner of the one it was copied from behind it.
+            p.addRoundedRectangle(px(0.34f), py(0.32f), w * 0.50f, h * 0.54f, w * 0.07f);
+            p.startNewSubPath(px(0.26f), py(0.68f));
+            p.lineTo(px(0.16f), py(0.68f));
+            p.lineTo(px(0.16f), py(0.14f));
+            p.lineTo(px(0.64f), py(0.14f));
+            p.lineTo(px(0.64f), py(0.24f));
+            break;
+
+        case Icon::paste:
+            // A clipboard with lines of what is on it.
+            p.addRoundedRectangle(px(0.20f), py(0.18f), w * 0.60f, h * 0.70f, w * 0.07f);
+            p.addRoundedRectangle(px(0.36f), py(0.10f), w * 0.28f, h * 0.15f, w * 0.04f);
+            p.startNewSubPath(px(0.34f), py(0.48f));
+            p.lineTo(px(0.66f), py(0.48f));
+            p.startNewSubPath(px(0.34f), py(0.66f));
+            p.lineTo(px(0.56f), py(0.66f));
+            break;
+
+        case Icon::trash:
+            p.startNewSubPath(px(0.16f), py(0.24f));
+            p.lineTo(px(0.84f), py(0.24f));
+            p.startNewSubPath(px(0.40f), py(0.24f));
+            p.lineTo(px(0.40f), py(0.12f));
+            p.lineTo(px(0.60f), py(0.12f));
+            p.lineTo(px(0.60f), py(0.24f));
+            p.startNewSubPath(px(0.24f), py(0.24f));
+            p.lineTo(px(0.30f), py(0.88f));
+            p.lineTo(px(0.70f), py(0.88f));
+            p.lineTo(px(0.76f), py(0.24f));
+            p.startNewSubPath(px(0.44f), py(0.40f));
+            p.lineTo(px(0.44f), py(0.74f));
+            p.startNewSubPath(px(0.56f), py(0.40f));
+            p.lineTo(px(0.56f), py(0.74f));
+            break;
+
+        case Icon::trim:
+            // Brackets round a stretch of wave: keep only this.
+            p.startNewSubPath(px(0.30f), py(0.14f));
+            p.lineTo(px(0.14f), py(0.14f));
+            p.lineTo(px(0.14f), py(0.86f));
+            p.lineTo(px(0.30f), py(0.86f));
+            p.startNewSubPath(px(0.70f), py(0.14f));
+            p.lineTo(px(0.86f), py(0.14f));
+            p.lineTo(px(0.86f), py(0.86f));
+            p.lineTo(px(0.70f), py(0.86f));
+            p.startNewSubPath(px(0.30f), cy);
+            p.lineTo(px(0.40f), py(0.30f));
+            p.lineTo(px(0.50f), py(0.70f));
+            p.lineTo(px(0.60f), py(0.34f));
+            p.lineTo(px(0.70f), cy);
+            break;
+
+        case Icon::insertSilence:
+            // A plus over a flat stretch between two marks.
+            p.startNewSubPath(cx, py(0.10f));
+            p.lineTo(cx, py(0.44f));
+            p.startNewSubPath(px(0.33f), py(0.27f));
+            p.lineTo(px(0.67f), py(0.27f));
+            p.startNewSubPath(px(0.10f), py(0.70f));
+            p.lineTo(px(0.90f), py(0.70f));
+            p.startNewSubPath(px(0.10f), py(0.56f));
+            p.lineTo(px(0.10f), py(0.84f));
+            p.startNewSubPath(px(0.90f), py(0.56f));
+            p.lineTo(px(0.90f), py(0.84f));
+            break;
+
+        case Icon::zoomSelection:
+            // A lens with a selection's brackets in it.
+            p.addEllipse(px(0.12f), py(0.12f), w * 0.56f, h * 0.56f);
+            p.startNewSubPath(px(0.64f), py(0.64f));
+            p.lineTo(px(0.88f), py(0.88f));
+            p.startNewSubPath(px(0.36f), py(0.28f));
+            p.lineTo(px(0.28f), py(0.28f));
+            p.lineTo(px(0.28f), py(0.52f));
+            p.lineTo(px(0.36f), py(0.52f));
+            p.startNewSubPath(px(0.44f), py(0.28f));
+            p.lineTo(px(0.52f), py(0.28f));
+            p.lineTo(px(0.52f), py(0.52f));
+            p.lineTo(px(0.44f), py(0.52f));
+            break;
+
+        case Icon::normalise:
+            // Bars of different heights, the tallest reaching the full-scale line.
+            p.startNewSubPath(px(0.10f), py(0.14f));
+            p.lineTo(px(0.90f), py(0.14f));
+            p.startNewSubPath(px(0.24f), py(0.86f));
+            p.lineTo(px(0.24f), py(0.54f));
+            p.startNewSubPath(px(0.42f), py(0.86f));
+            p.lineTo(px(0.42f), py(0.26f));
+            p.startNewSubPath(px(0.60f), py(0.86f));
+            p.lineTo(px(0.60f), py(0.42f));
+            p.startNewSubPath(px(0.78f), py(0.86f));
+            p.lineTo(px(0.78f), py(0.62f));
+            break;
+
+        case Icon::reverse:
+            // An arrow pointing back, over a stretch of wave.
+            p.startNewSubPath(px(0.86f), py(0.28f));
+            p.lineTo(px(0.16f), py(0.28f));
+            p.startNewSubPath(px(0.30f), py(0.14f));
+            p.lineTo(px(0.16f), py(0.28f));
+            p.lineTo(px(0.30f), py(0.42f));
+            p.startNewSubPath(px(0.14f), py(0.70f));
+            p.lineTo(px(0.28f), py(0.56f));
+            p.lineTo(px(0.42f), py(0.84f));
+            p.lineTo(px(0.56f), py(0.58f));
+            p.lineTo(px(0.70f), py(0.80f));
+            p.lineTo(px(0.86f), py(0.66f));
+            break;
+
         case Icon::plus:
             p.startNewSubPath(cx, py(0.18f));
             p.lineTo(cx, py(0.82f));

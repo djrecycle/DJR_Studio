@@ -103,6 +103,28 @@ public:
     */
     void commitClipEdits();
 
+    // Playback of the audio being edited - message thread ---------------------
+    /** Plays the clip's source samples from `firstSample` up to `endSample`,
+        out of this insert's output alongside whatever passes through, and
+        round again from `firstSample` with `loop`. */
+    void startPlayback(int firstSample, int endSample, bool loop);
+    void stopPlayback();
+    bool isPlayingBack() const noexcept;
+    /** Where playback is, in the clip's source samples; -1 when stopped. */
+    double getPlaybackPosition() const noexcept;
+
+    // Undo - message thread ------------------------------------------------------
+    /** Keeps the audio as it is now, as the step `name` undoes. Called before
+        every edit, a load, a clear and a take. Forgets what could be redone. */
+    void pushUndo(const juce::String& name);
+    bool canUndo() const noexcept { return ! undoSteps.empty(); }
+    bool canRedo() const noexcept { return ! redoSteps.empty(); }
+    /** The name of the step undo() would take back, or redo() put back. */
+    juce::String getUndoName() const;
+    juce::String getRedoName() const;
+    bool undo();
+    bool redo();
+
     /** Arms the capture, or stops it and shows what was caught. */
     void toggleCapture();
     /** Throws the capture away, back to the empty editor. */
@@ -169,6 +191,32 @@ private:
     juce::File getWorkingFolder() const;
     /** Writes what is being edited to `file` as a wav. Empty on success. */
     juce::String writeEditedAudioTo(const juce::File& file);
+
+    /** The audio and its name at one undo step; empty audio is "nothing". */
+    struct UndoStep
+    {
+        juce::String name;
+        std::shared_ptr<const juce::AudioBuffer<float>> audio;
+        double sampleRate = 0.0;
+        juce::String editedName;
+        size_t bytes() const noexcept;
+    };
+    std::vector<UndoStep> undoSteps, redoSteps;
+    UndoStep currentStep(const juce::String& name) const;
+    void restoreStep(const UndoStep& step);
+    /** Drops the oldest steps past this much audio held for undo. */
+    static constexpr size_t maxUndoBytes = 256u * 1024u * 1024u;
+
+    /** Playback: the message thread owns the buffer, the audio thread only
+        borrows it inside a try-lock, so no reference is ever let go there. */
+    juce::SpinLock playLock;
+    std::shared_ptr<const juce::AudioBuffer<float>> playAudio;   // under playLock
+    double playPosition = 0.0, playStep = 1.0;                  // under playLock
+    int playFirst = 0, playEnd = 0;                             // under playLock
+    bool playLoop = false, playActive = false;                  // under playLock
+    std::atomic<double> shownPlayPosition { -1.0 };
+    double hostSampleRate = 44100.0;
+    void renderPlayback(juce::AudioBuffer<float>& buffer);
 
     SampleCapture capture;
     juce::AudioFormatManager audioFormats;

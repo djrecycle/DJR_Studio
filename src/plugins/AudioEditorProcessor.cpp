@@ -1,5 +1,7 @@
 #include "AudioEditorProcessor.h"
 
+#include "app/UserPreferences.h"
+
 #include "ui/SampleEditorView.h"
 
 namespace djr
@@ -23,8 +25,33 @@ namespace
             // and a pointer taken once would outlive it.
             view.setClipSource([this] { return processor.getEditedClip(); }, "DJR Audio Editor");
             view.setEmptyMessage(TRANS("Press Record, then play: what passes through this insert lands here."));
-            view.setCaptureCallbacks([this] { processor.toggleCapture(); },
-                                     [this] { processor.clearCapture(); });
+            // A take, a clear and a load are each a step back, like an edit.
+            view.setCaptureCallbacks([this]
+                                     {
+                                         if (! processor.isCapturing())
+                                             processor.pushUndo(TRANS("Record"));
+
+                                         processor.toggleCapture();
+                                         view.refresh();
+                                     },
+                                     [this]
+                                     {
+                                         processor.stopPlayback();
+                                         processor.pushUndo(TRANS("Clear"));
+                                         processor.clearCapture();
+                                         view.refresh();
+                                     });
+
+            view.setPlaybackCallbacks([this] (int first, int end, bool loop) { processor.startPlayback(first, end, loop); },
+                                      [this] { processor.stopPlayback(); },
+                                      [this] { return processor.getPlaybackPosition(); });
+
+            view.setUndoCallbacks([this] { if (processor.undo()) afterUndo(TRANS("Undone: ") + processor.getRedoName()); },
+                                  [this] { if (processor.redo()) afterUndo(TRANS("Redone: ") + processor.getUndoName()); },
+                                  [this] { return processor.canUndo() && ! processor.isCapturing(); },
+                                  [this] { return processor.canRedo() && ! processor.isCapturing(); });
+
+            view.setBeforeEditCallback([this] (const juce::String& name) { processor.pushUndo(name); });
 
             // A capture has no file behind it, so an export starts wherever the
             // machine keeps music rather than beside a source that is not there.
@@ -66,7 +93,8 @@ namespace
             // Wide enough that the header still has room for the name and for
             // whatever the last action has to report, once the buttons have
             // taken their share. At 760 the two were squeezed to an ellipsis.
-            setSize(980, 430);
+            setSize(980, 480);
+            followTooltipPreference();
 
             // Ten a second is enough to read a timer by and slow enough that
             // the redraw is free; the clip behind it is rebuilt on its own,
@@ -97,6 +125,8 @@ namespace
                     if (file == juce::File())
                         return;
 
+                    processor.stopPlayback();
+                    processor.pushUndo(TRANS("Load"));
                     const auto error = processor.loadFile(file);
                     view.setNotice(error.isEmpty() ? TRANS("Loaded: ") + file.getFileName() : error);
                     refreshFromProcessor();
@@ -105,7 +135,15 @@ namespace
 
         void timerCallback() override
         {
+            followTooltipPreference();
             refreshFromProcessor();
+        }
+
+        void afterUndo(const juce::String& message)
+        {
+            refreshFromProcessor();
+            view.refresh();
+            view.setNotice(message);
         }
 
         void refreshFromProcessor()
@@ -139,6 +177,27 @@ namespace
 
         AudioEditorProcessor& processor;
         SampleEditorView view;
+        /** This window's own: the app's only shows tips in the app's window.
+            Made and dropped as the app's tooltip preference says. */
+        std::unique_ptr<juce::TooltipWindow> tooltips;
+
+        void followTooltipPreference()
+        {
+            if (Tooltips::areOn() == (tooltips != nullptr))
+                return;
+
+            if (Tooltips::areOn())
+            {
+                // Not opaque: JUCE makes it so, and its rounded corners would
+                // leave the pixels past them unpainted.
+                tooltips = std::make_unique<juce::TooltipWindow>(this, 600);
+                tooltips->setOpaque(false);
+            }
+            else
+            {
+                tooltips = nullptr;
+            }
+        }
         /** Kept alive while it is on screen; the chooser runs asynchronously. */
         std::unique_ptr<juce::FileChooser> fileChooser;
         int seenVersion = -1;
@@ -299,6 +358,8 @@ const juce::String AudioEditorProcessor::getName() const
 
 void AudioEditorProcessor::prepareToPlay(double sampleRate, int)
 {
+    hostSampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
+
     // Sizing the ring allocates, which is why it happens here rather than in
     // processBlock. Nothing else is touched: this runs on the host's audio
     // side, and the captured audio and the clip built from it belong to the
@@ -317,6 +378,214 @@ void AudioEditorProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
     // changing what it watches, and the channels past the ones we declared are
     // the host's, not ours - so nothing is cleared either.
     capture.captureBlock(buffer);
+
+    // Added after the capture has had its look, so a take never records the
+    // editor's own playback of the last one.
+    renderPlayback(buffer);
+}
+
+void AudioEditorProcessor::renderPlayback(juce::AudioBuffer<float>& buffer)
+{
+    const juce::SpinLock::ScopedTryLockType lock(playLock);
+
+    if (! lock.isLocked() || ! playActive || playAudio == nullptr)
+        return;
+
+    const auto& audio = *playAudio;
+    const auto sourceChannels = audio.getNumChannels();
+    const auto outChannels = juce::jmin(2, buffer.getNumChannels());
+    const auto last = juce::jmin(playEnd, audio.getNumSamples()) - 1;
+
+    if (sourceChannels <= 0 || last <= playFirst)
+    {
+        playActive = false;
+        shownPlayPosition.store(-1.0);
+        return;
+    }
+
+    for (int i = 0; i < buffer.getNumSamples(); ++i)
+    {
+        if (playPosition >= playEnd)
+        {
+            if (! playLoop)
+            {
+                playActive = false;
+                shownPlayPosition.store(-1.0);
+                return;
+            }
+
+            playPosition = playFirst + std::fmod(playPosition - playEnd, static_cast<double>(playEnd - playFirst));
+        }
+
+        const auto index = static_cast<int>(playPosition);
+        const auto fraction = static_cast<float>(playPosition - index);
+        const auto next = juce::jmin(index + 1, last);
+
+        for (int channel = 0; channel < outChannels; ++channel)
+        {
+            const auto* source = audio.getReadPointer(juce::jmin(channel, sourceChannels - 1));
+            const auto value = source[index] + (source[next] - source[index]) * fraction;
+            buffer.addSample(channel, i, value);
+        }
+
+        playPosition += playStep;
+    }
+
+    shownPlayPosition.store(playPosition);
+}
+
+void AudioEditorProcessor::startPlayback(int firstSample, int endSample, bool loop)
+{
+    auto audio = capturedClip != nullptr ? capturedClip->getSharedSamples() : nullptr;
+
+    if (audio == nullptr)
+        return;
+
+    firstSample = juce::jlimit(0, audio->getNumSamples(), firstSample);
+    endSample = juce::jlimit(firstSample, audio->getNumSamples(), endSample);
+
+    if (endSample - firstSample < 2)
+        return;
+
+    // The old buffer is let go of here, on this thread, once the audio thread
+    // can no longer be looking at it.
+    std::shared_ptr<const juce::AudioBuffer<float>> previous;
+
+    {
+        const juce::SpinLock::ScopedLockType lock(playLock);
+        previous = std::move(playAudio);
+        playAudio = std::move(audio);
+        playFirst = firstSample;
+        playEnd = endSample;
+        playPosition = firstSample;
+        playStep = capturedClip->getClipSampleRate() / hostSampleRate;
+        playLoop = loop;
+        playActive = true;
+    }
+
+    shownPlayPosition.store(firstSample);
+}
+
+void AudioEditorProcessor::stopPlayback()
+{
+    std::shared_ptr<const juce::AudioBuffer<float>> previous;
+
+    {
+        const juce::SpinLock::ScopedLockType lock(playLock);
+        previous = std::move(playAudio);
+        playActive = false;
+    }
+
+    shownPlayPosition.store(-1.0);
+}
+
+bool AudioEditorProcessor::isPlayingBack() const noexcept
+{
+    return shownPlayPosition.load() >= 0.0;
+}
+
+double AudioEditorProcessor::getPlaybackPosition() const noexcept
+{
+    return shownPlayPosition.load();
+}
+
+size_t AudioEditorProcessor::UndoStep::bytes() const noexcept
+{
+    return audio != nullptr ? static_cast<size_t>(audio->getNumChannels()) * static_cast<size_t>(audio->getNumSamples()) * sizeof(float)
+                            : 0u;
+}
+
+AudioEditorProcessor::UndoStep AudioEditorProcessor::currentStep(const juce::String& name) const
+{
+    UndoStep step;
+    step.name = name;
+    step.editedName = editedName;
+
+    if (capturedClip != nullptr)
+    {
+        int first = 0;
+        int length = 0;
+        capturedClip->getPlayedRegion(first, length);
+        juce::AudioBuffer<float> audio;
+
+        if (length > 0 && capturedClip->copySamples(first, length, audio))
+        {
+            step.audio = std::make_shared<const juce::AudioBuffer<float>>(std::move(audio));
+            step.sampleRate = capturedClip->getClipSampleRate();
+        }
+    }
+
+    return step;
+}
+
+void AudioEditorProcessor::restoreStep(const UndoStep& step)
+{
+    stopPlayback();
+
+    if (step.audio == nullptr)
+    {
+        clearCapture();
+        return;
+    }
+
+    editedName = step.editedName;
+    capture.adopt(*step.audio, step.audio->getNumSamples(), step.sampleRate);
+    // A new file for it, as for a new take: one on the timeline may still be
+    // playing the file the last save wrote.
+    savedAudioFileName = {};
+    rebuildClip();
+}
+
+void AudioEditorProcessor::pushUndo(const juce::String& name)
+{
+    undoSteps.push_back(currentStep(name));
+    redoSteps.clear();
+
+    // Within the budget, oldest first - but the step just taken always stays.
+    size_t total = 0;
+
+    for (const auto& step : undoSteps)
+        total += step.bytes();
+
+    while (undoSteps.size() > 1 && total > maxUndoBytes)
+    {
+        total -= undoSteps.front().bytes();
+        undoSteps.erase(undoSteps.begin());
+    }
+}
+
+juce::String AudioEditorProcessor::getUndoName() const
+{
+    return undoSteps.empty() ? juce::String() : undoSteps.back().name;
+}
+
+juce::String AudioEditorProcessor::getRedoName() const
+{
+    return redoSteps.empty() ? juce::String() : redoSteps.back().name;
+}
+
+bool AudioEditorProcessor::undo()
+{
+    if (undoSteps.empty() || capture.isCapturing())
+        return false;
+
+    auto step = std::move(undoSteps.back());
+    undoSteps.pop_back();
+    redoSteps.push_back(currentStep(step.name));
+    restoreStep(step);
+    return true;
+}
+
+bool AudioEditorProcessor::redo()
+{
+    if (redoSteps.empty() || capture.isCapturing())
+        return false;
+
+    auto step = std::move(redoSteps.back());
+    redoSteps.pop_back();
+    undoSteps.push_back(currentStep(step.name));
+    restoreStep(step);
+    return true;
 }
 
 double AudioEditorProcessor::getTailLengthSeconds() const

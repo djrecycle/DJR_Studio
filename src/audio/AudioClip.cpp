@@ -573,7 +573,8 @@ juce::var AudioClip::toVar() const
     for (const auto& record : getSampleEdits())
     {
         auto* editObject = new juce::DynamicObject();
-        editObject->setProperty("edit", record.edit == SampleEdit::reverse ? "reverse" : "normalise");
+        editObject->setProperty("edit", record.edit == SampleEdit::reverse ? "reverse"
+                                         : record.edit == SampleEdit::silence ? "silence" : "normalise");
         editObject->setProperty("offset", record.offsetSeconds);
         editObject->setProperty("length", record.lengthSeconds);
         editArray.add(juce::var(editObject));
@@ -622,9 +623,10 @@ void AudioClip::applyStateFromVar(const juce::var& value)
                 continue;
 
             SampleEditRecord record;
-            record.edit = editObject->getProperty("edit").toString() == "reverse"
-                ? SampleEdit::reverse
-                : SampleEdit::normalise;
+            const auto kind = editObject->getProperty("edit").toString();
+            record.edit = kind == "reverse" ? SampleEdit::reverse
+                        : kind == "silence" ? SampleEdit::silence
+                                            : SampleEdit::normalise;
             record.offsetSeconds = static_cast<double>(editObject->getProperty("offset"));
             record.lengthSeconds = static_cast<double>(editObject->getProperty("length"));
 
@@ -685,6 +687,7 @@ std::unique_ptr<AudioClip> AudioClip::duplicate() const
     copy->samples = samples;   // shared, not copied
     copy->peaks = peaks;
     copy->sampleEdits = sampleEdits;
+    copy->ownAudio = ownAudio;
     copy->clipSampleRate = clipSampleRate;
     copy->sourceLengthSeconds = sourceLengthSeconds;
 
@@ -940,6 +943,14 @@ juce::File AudioClip::exportPlayedRegion(const juce::File& file,
 
 bool AudioClip::canApplySampleEdit(SampleEdit edit) const
 {
+    int first = 0;
+    int length = 0;
+    getPlayedRegion(first, length);
+    return canApplySampleEdit(edit, first, length);
+}
+
+bool AudioClip::canApplySampleEdit(SampleEdit edit, int firstSample, int numSamples) const
+{
     std::shared_ptr<const juce::AudioBuffer<float>> current;
 
     {
@@ -950,15 +961,26 @@ bool AudioClip::canApplySampleEdit(SampleEdit edit) const
     if (current == nullptr || clipSampleRate <= 0.0)
         return false;
 
-    int first = 0;
-    int length = 0;
-    getPlayedRegion(first, length);
+    int playedFirst = 0;
+    int playedLength = 0;
+    getPlayedRegion(playedFirst, playedLength);
+    const auto first = juce::jlimit(playedFirst, playedFirst + playedLength, firstSample);
+    const auto length = juce::jlimit(0, playedFirst + playedLength - first, numSamples);
 
     if (length <= 0)
         return false;
 
     if (edit == SampleEdit::reverse)
         return length > 1;
+
+    if (edit == SampleEdit::silence)
+    {
+        for (int channel = 0; channel < current->getNumChannels(); ++channel)
+            if (current->getMagnitude(channel, first, length) > 0.0f)
+                return true;
+
+        return false;
+    }
 
     auto peak = 0.0f;
 
@@ -1012,12 +1034,31 @@ bool AudioClip::editSamples(SampleEdit edit, double offsetSeconds, double length
         // stereo image, which is not what normalising is for.
         edited.applyGain(first, length, 1.0f / peak);
     }
+    else if (edit == SampleEdit::silence)
+    {
+        auto any = false;
+
+        for (int channel = 0; channel < edited.getNumChannels(); ++channel)
+            any = any || edited.getMagnitude(channel, first, length) > 0.0f;
+
+        if (! any)
+            return false;
+
+        for (int channel = 0; channel < edited.getNumChannels(); ++channel)
+            edited.clear(channel, first, length);
+    }
     else
     {
         for (int channel = 0; channel < edited.getNumChannels(); ++channel)
             edited.reverse(channel, first, length);
     }
 
+    replaceSamples(std::move(edited));
+    return true;
+}
+
+void AudioClip::replaceSamples(juce::AudioBuffer<float>&& edited)
+{
     auto replacement = std::make_shared<const juce::AudioBuffer<float>>(std::move(edited));
 
     // Free whatever the audio thread parked from an earlier block before
@@ -1040,20 +1081,36 @@ bool AudioClip::editSamples(SampleEdit edit, double offsetSeconds, double length
     }
 
     buildPeaks();
-    return true;
 }
 
 bool AudioClip::applySampleEdit(SampleEdit edit)
 {
-    const auto offset = getSourceOffsetSeconds();
-    const auto length = getPlayLengthSeconds();
+    int first = 0;
+    int length = 0;
+    getPlayedRegion(first, length);
+    return applySampleEdit(edit, first, length);
+}
 
-    if (! editSamples(edit, offset, length))
+bool AudioClip::applySampleEdit(SampleEdit edit, int firstSample, int numSamples)
+{
+    if (clipSampleRate <= 0.0)
         return false;
 
-    // Playing the region backwards puts its end at its start, so the fade that
-    // was easing it in is now what eases it out.
-    if (edit == SampleEdit::reverse)
+    int playedFirst = 0;
+    int playedLength = 0;
+    getPlayedRegion(playedFirst, playedLength);
+    const auto first = juce::jlimit(playedFirst, playedFirst + playedLength, firstSample);
+    const auto length = juce::jlimit(0, playedFirst + playedLength - first, numSamples);
+    const auto offset = first / clipSampleRate;
+    const auto seconds = length / clipSampleRate;
+
+    if (length <= 0 || ! editSamples(edit, offset, seconds))
+        return false;
+
+    // Playing the whole region backwards puts its end at its start, so the
+    // fade that was easing it in is now what eases it out. A part of it
+    // reversed leaves the clip's edges where they were.
+    if (edit == SampleEdit::reverse && first == playedFirst && length == playedLength)
     {
         const auto fadeIn = getFadeInSeconds();
         setFadeInSeconds(getFadeOutSeconds());
@@ -1061,8 +1118,96 @@ bool AudioClip::applySampleEdit(SampleEdit edit)
     }
 
     const juce::SpinLock::ScopedLockType scoped(sampleLock);
-    sampleEdits.push_back({ edit, offset, length });
+    sampleEdits.push_back({ edit, offset, seconds });
     return true;
+}
+
+bool AudioClip::spliceSamples(int firstSample, int numToRemove, const juce::AudioBuffer<float>* insert, int numToInsert)
+{
+    std::shared_ptr<const juce::AudioBuffer<float>> current;
+
+    {
+        const juce::SpinLock::ScopedLockType scoped(sampleLock);
+        current = samples;
+    }
+
+    if (current == nullptr || clipSampleRate <= 0.0)
+        return false;
+
+    int playedFirst = 0;
+    int playedLength = 0;
+    getPlayedRegion(playedFirst, playedLength);
+    const auto playedEnd = playedFirst + playedLength;
+
+    numToInsert = insert != nullptr ? juce::jlimit(0, insert->getNumSamples(), numToInsert) : juce::jmax(0, numToInsert);
+
+    if (firstSample < playedFirst || firstSample > playedEnd || numToRemove < 0 || firstSample + numToRemove > playedEnd
+        || (numToRemove == 0 && numToInsert == 0))
+        return false;
+
+    const auto newPlayed = playedLength - numToRemove + numToInsert;
+
+    if (newPlayed < static_cast<int>(std::ceil(minimumLengthSeconds * clipSampleRate)))
+        return false;
+
+    const auto total = current->getNumSamples();
+    const auto channels = current->getNumChannels();
+    juce::AudioBuffer<float> edited(channels, total - numToRemove + numToInsert);
+    edited.clear();
+
+    for (int channel = 0; channel < channels; ++channel)
+    {
+        edited.copyFrom(channel, 0, *current, channel, 0, firstSample);
+        edited.copyFrom(channel, firstSample + numToInsert, *current, channel, firstSample + numToRemove,
+                        total - firstSample - numToRemove);
+    }
+
+    // What goes in, its channels matched to the clip's: no insert is silence.
+    if (insert != nullptr && numToInsert > 0)
+    {
+        const auto from = insert->getNumChannels();
+
+        for (int channel = 0; channel < channels; ++channel)
+        {
+            if (from == channels || from == 1)
+            {
+                edited.copyFrom(channel, firstSample, *insert, from == 1 ? 0 : channel, 0, numToInsert);
+            }
+            else
+            {
+                // More channels than the clip: their average, so nothing is lost.
+                for (int source = 0; source < from; ++source)
+                    edited.addFrom(channel, firstSample, *insert, source, 0, numToInsert, 1.0f / static_cast<float>(from));
+            }
+        }
+    }
+
+    replaceSamples(std::move(edited));
+    sourceLengthSeconds = (total - numToRemove + numToInsert) / clipSampleRate;
+    playLengthSeconds.store(newPlayed / clipSampleRate, std::memory_order_release);
+    clampFadesToLength();
+
+    // The records rebuild from the file; this cannot be, so they are part of
+    // the audio now.
+    {
+        const juce::SpinLock::ScopedLockType scoped(sampleLock);
+        sampleEdits.clear();
+    }
+
+    ownAudio = true;
+    return true;
+}
+
+std::shared_ptr<const juce::AudioBuffer<float>> AudioClip::getSharedSamples() const
+{
+    const juce::SpinLock::ScopedLockType scoped(sampleLock);
+    return samples;
+}
+
+void AudioClip::setSourceFile(const juce::File& file)
+{
+    sourceFile = file;
+    ownAudio = false;
 }
 
 void AudioClip::buildPeaks()

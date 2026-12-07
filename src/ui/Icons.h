@@ -50,7 +50,18 @@ enum class Icon
     slip,
     slice,
     marquee,
-    zoom
+    zoom,
+
+    // Sample editor edits
+    cut,
+    copy,
+    paste,
+    trash,
+    trim,
+    insertSilence,
+    zoomSelection,
+    normalise,
+    reverse
 };
 
 /** Vector icon set matching the SVG shapes used in the DJR_Studio redesign. */

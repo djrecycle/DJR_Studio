@@ -1,5 +1,7 @@
 #include "UserPreferences.h"
 
+#include <atomic>
+
 #include "Settings.h"
 #include "UiScale.h"
 
@@ -116,6 +118,24 @@ UserPreferences UserPreferences::forSession(const juce::StringPairArray& session
 void UserPreferences::save() const
 {
     Settings::setAll(toValues());
+}
+
+namespace Tooltips
+{
+    namespace
+    {
+        std::atomic<bool> shown { true };
+    }
+
+    bool areOn() noexcept
+    {
+        return shown.load();
+    }
+
+    void setOn(bool shouldShow) noexcept
+    {
+        shown.store(shouldShow);
+    }
 }
 
 } // namespace djr

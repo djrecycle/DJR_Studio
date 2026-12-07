@@ -46,4 +46,13 @@ struct UserPreferences
     static UserPreferences forSession(const juce::StringPairArray& sessionSettings);
 };
 
+/** Whether the app is showing tooltips now - set by the app as the preference
+    changes, read by windows of their own (a built-in plugin's), each of which
+    needs its own tooltip window: one only shows tips in the window it is in. */
+namespace Tooltips
+{
+    bool areOn() noexcept;
+    void setOn(bool shouldShow) noexcept;
+}
+
 } // namespace djr

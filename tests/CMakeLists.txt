@@ -50,6 +50,10 @@ target_sources(djr_studio_engine_tests PRIVATE
     # A note clicked or dragged in the piano roll is heard: which key is held, when.
     ${CMAKE_SOURCE_DIR}/src/ui/PianoRollView.cpp
     ${CMAKE_SOURCE_DIR}/src/ui/ZoomScrollBar.cpp
+    # The sample editor's selection and edits - cut, paste, trim, silence -
+    # and DJR Audio Editor's undo and playback: plain buffers, no window.
+    ${CMAKE_SOURCE_DIR}/src/ui/SampleEditorView.cpp
+    ${CMAKE_SOURCE_DIR}/src/plugins/AudioEditorProcessor.cpp
     ${CMAKE_SOURCE_DIR}/src/app/TypingKeyboard.cpp
     # Which dialog to bring back is a plain decision; only the thread around
     # it needs an X server.

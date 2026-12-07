@@ -1,5 +1,7 @@
 #include "DrumsEditor.h"
 
+#include "DJRLookAndFeel.h"
+
 #include "DrumsBinaryData.h"
 #include "plugins/DrumsProcessor.h"
 #include "plugins/drums/DrumInputMap.h"
@@ -1114,6 +1116,7 @@ private:
         }
 
         auto* window = new juce::AlertWindow(TRANS("Save kit"), TRANS("A name for this kit:"), juce::MessageBoxIconType::NoIcon, this);
+        DJRLookAndFeel::makeRounded(*window, this);
         const auto current = drums.getCurrentKit();
         const auto suggestion = current >= 0 && ! drums.getKits()[static_cast<size_t>(current)].isFactory() ? drums.getKitName()
                                                                                                           : juce::String();

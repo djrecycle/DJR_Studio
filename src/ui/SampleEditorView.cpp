@@ -11,7 +11,18 @@ namespace djr
 
 namespace
 {
-    constexpr int headerHeight = 34;
+    /** Two rows of buttons, then a line saying where everything is. */
+    constexpr int toolbarRowHeight = 30;
+    constexpr int toolbarHeight = 2 * toolbarRowHeight + 2;
+    constexpr int infoHeight = 18;
+    constexpr int headerHeight = toolbarHeight + infoHeight;
+    /** How near a selection's edge a press has to be to take hold of it. */
+    constexpr int edgeGrabPixels = 5;
+    /** How far either way a zero crossing is looked for. */
+    constexpr double zeroCrossingSeconds = 0.004;
+
+    juce::AudioBuffer<float> clipboardAudio;
+    double clipboardRate = 0.0;
     constexpr int rulerHeight = 18;
     constexpr int edgePadding = 8;
     /** Below this many pixels per sample the samples are drawn as a line; above
@@ -27,15 +38,42 @@ namespace
 SampleEditorView::SampleEditorView()
 {
     detectButton.setStyle(PillButton::Style::outline);
-    normaliseButton.setStyle(PillButton::Style::outline);
-    reverseButton.setStyle(PillButton::Style::outline);
     fitButton.setStyle(PillButton::Style::ghost);
 
-    for (auto* button : { &detectButton, &normaliseButton, &reverseButton, &exportButton, &fitButton })
+    for (auto* button : std::initializer_list<juce::Button*> { &detectButton, &normaliseButton, &reverseButton, &exportButton, &fitButton })
     {
         button->addListener(this);
         addAndMakeVisible(button);
     }
+
+    cutButton.setTooltip(TRANS("Cut - take the selection out and keep it to paste (Ctrl+X)"));
+    copyButton.setTooltip(TRANS("Copy - keep the selection to paste (Ctrl+C)"));
+    pasteButton.setTooltip(TRANS("Paste - at the cursor, or over the selection (Ctrl+V)"));
+    deleteButton.setTooltip(TRANS("Delete - take the selection out, closing the gap (Del)"));
+    trimButton.setTooltip(TRANS("Trim - keep only the selection (Ctrl+Del)"));
+    silenceButton.setTooltip(TRANS("Silence - make the selection silent, keeping its length (Shift+Del)"));
+    insertSilenceButton.setTooltip(TRANS("Insert silence - as long as the selection, or a second at the cursor (Ins)"));
+    normaliseButton.setTooltip(TRANS("Normalize - bring the loudest peak of the selection, or of all of it, to full scale"));
+    reverseButton.setTooltip(TRANS("Reverse - turn the selection, or all of it, backwards"));
+    zoomSelectionButton.setTooltip(TRANS("Zoom to the selection - fit it to the window"));
+
+    for (auto* button : { &cutButton, &copyButton, &pasteButton, &deleteButton, &trimButton, &silenceButton,
+                          &insertSilenceButton, &zoomSelectionButton })
+    {
+        button->addListener(this);
+        addAndMakeVisible(button);
+    }
+
+    // Shown when the host says what they drive.
+    for (auto* button : { &playButton, &loopButton, &stopButton, &undoButton, &redoButton })
+    {
+        button->addListener(this);
+        addChildComponent(button);
+    }
+
+    snapButton.addListener(this);
+    snapButton.setHighlighted(snapToZero);
+    addAndMakeVisible(snapButton);
 
     // Added as hidden children: whether they belong here is the host's answer,
     // and the panel never asks.
@@ -57,12 +95,20 @@ SampleEditorView::SampleEditorView()
     horizontalBar.onRangeChanged = [this] (double start, double size) { applyViewRange(start, size); };
     addAndMakeVisible(horizontalBar);
 
-    setWantsKeyboardFocus(false);
+    // For the editing keys; a key it has no use for goes on to the host.
+    setWantsKeyboardFocus(true);
 }
 
 SampleEditorView::~SampleEditorView()
 {
-    for (auto* button : { &detectButton, &normaliseButton, &reverseButton, &exportButton, &fitButton })
+    for (auto* button : { &cutButton, &copyButton, &pasteButton, &deleteButton, &trimButton, &silenceButton,
+                          &insertSilenceButton, &zoomSelectionButton })
+        button->removeListener(this);
+
+    for (auto* button : { &playButton, &loopButton, &stopButton, &undoButton, &redoButton, &snapButton })
+        button->removeListener(this);
+
+    for (auto* button : std::initializer_list<juce::Button*> { &detectButton, &normaliseButton, &reverseButton, &exportButton, &fitButton })
         button->removeListener(this);
 
     for (auto* button : { &recordButton, &clearButton, &loadButton, &sendButton })
@@ -78,6 +124,11 @@ void SampleEditorView::setClipSource(std::function<AudioClip*()> source, const j
     clipTitle = title;
     refreshClipPointer();
     zoomToFit();
+
+    // Another clip: nothing of it is selected yet.
+    selectionStart = selectionEnd = cursor = 0;
+    clampSelection();
+    refreshButtons();
     repaint();
 }
 
@@ -235,6 +286,8 @@ void SampleEditorView::refresh()
 {
     refreshClipPointer();
     clampView();
+    clampSelection();
+    refreshButtons();
     repaint();
 }
 
@@ -373,44 +426,85 @@ void SampleEditorView::resized()
 {
     refreshClipPointer();
 
-    auto header = getLocalBounds().withHeight(headerHeight).reduced(edgePadding, 6);
+    const auto place = [] (juce::Rectangle<int>& row, juce::Component& c, int width, int gap = 6)
+    {
+        c.setBounds(row.removeFromLeft(width));
+        row.removeFromLeft(gap);
+    };
+    const auto chip = [] (juce::Rectangle<int>& row, juce::Component& c)
+    {
+        c.setBounds(row.removeFromLeft(24).withSizeKeepingCentre(22, 22));
+        row.removeFromLeft(2);
+    };
+
+    // First row: getting audio in and out, hearing it, taking a step back.
+    auto top = getLocalBounds().withHeight(toolbarRowHeight).reduced(edgePadding, 4);
 
     if (captureControlsVisible)
     {
-        recordButton.setBounds(header.removeFromLeft(recordButton.getPreferredWidth()));
-        header.removeFromLeft(6);
-        clearButton.setBounds(header.removeFromLeft(clearButton.getPreferredWidth()));
-        header.removeFromLeft(6);
+        place(top, recordButton, recordButton.getPreferredWidth());
+        place(top, clearButton, clearButton.getPreferredWidth());
     }
 
     if (loadCallback)
-    {
-        loadButton.setBounds(header.removeFromLeft(loadButton.getPreferredWidth()));
-        header.removeFromLeft(6);
-    }
+        place(top, loadButton, loadButton.getPreferredWidth());
 
     if (sendCallback)
+        place(top, sendButton, sendButton.getPreferredWidth());
+
+    place(top, exportButton, exportButton.getPreferredWidth(), 12);
+
+    if (playCallback)
     {
-        sendButton.setBounds(header.removeFromLeft(sendButton.getPreferredWidth()));
-        header.removeFromLeft(6);
+        chip(top, playButton);
+        chip(top, loopButton);
+        chip(top, stopButton);
+        top.removeFromLeft(10);
     }
 
-    if (captureControlsVisible || loadCallback || sendCallback)
-        header.removeFromLeft(4);
+    if (undoCallback)
+    {
+        chip(top, undoButton);
+        chip(top, redoButton);
+        top.removeFromLeft(10);
+    }
 
-    detectButton.setBounds(header.removeFromLeft(detectButton.getPreferredWidth()));
-    header.removeFromLeft(6);
-    normaliseButton.setBounds(header.removeFromLeft(normaliseButton.getPreferredWidth()));
-    header.removeFromLeft(6);
-    reverseButton.setBounds(header.removeFromLeft(reverseButton.getPreferredWidth()));
-    header.removeFromLeft(6);
-    exportButton.setBounds(header.removeFromLeft(exportButton.getPreferredWidth()));
+    titleLeft = top.getX();
 
-    fitButton.setBounds(header.removeFromRight(fitButton.getPreferredWidth()));
-    header.removeFromRight(6);
-    zoomInButton.setBounds(header.removeFromRight(22).withSizeKeepingCentre(20, 20));
-    header.removeFromRight(2);
-    zoomOutButton.setBounds(header.removeFromRight(22).withSizeKeepingCentre(20, 20));
+    // Second row: the edits, then the view.
+    auto bottom = getLocalBounds().withY(toolbarRowHeight).withHeight(toolbarRowHeight).reduced(edgePadding, 3);
+
+    const auto tool = [] (juce::Rectangle<int>& row, juce::Component& c)
+    {
+        c.setBounds(row.removeFromLeft(28).withSizeKeepingCentre(26, 24));
+        row.removeFromLeft(3);
+    };
+
+    for (auto* button : { &cutButton, &copyButton, &pasteButton, &deleteButton })
+        tool(bottom, *button);
+
+    bottom.removeFromLeft(9);
+
+    for (auto* button : { &trimButton, &silenceButton, &insertSilenceButton })
+        tool(bottom, *button);
+
+    bottom.removeFromLeft(9);
+
+    for (auto* button : { &normaliseButton, &reverseButton })
+        tool(bottom, *button);
+
+    bottom.removeFromLeft(9);
+    place(bottom, detectButton, detectButton.getPreferredWidth(), 4);
+
+    fitButton.setBounds(bottom.removeFromRight(fitButton.getPreferredWidth()));
+    bottom.removeFromRight(4);
+    zoomInButton.setBounds(bottom.removeFromRight(22).withSizeKeepingCentre(20, 20));
+    bottom.removeFromRight(2);
+    zoomOutButton.setBounds(bottom.removeFromRight(22).withSizeKeepingCentre(20, 20));
+    bottom.removeFromRight(4);
+    zoomSelectionButton.setBounds(bottom.removeFromRight(24).withSizeKeepingCentre(22, 22));
+    bottom.removeFromRight(8);
+    snapButton.setBounds(bottom.removeFromRight(24).withSizeKeepingCentre(22, 22));
 
     horizontalBar.setBounds(getLocalBounds()
                                 .removeFromBottom(ZoomScrollBar::thickness + 2)
@@ -442,14 +536,14 @@ void SampleEditorView::paint(juce::Graphics& g)
 
     if (const auto headerNote = captureStatus.isNotEmpty() ? captureStatus : notice; headerNote.isNotEmpty())
     {
-        const auto statusLeft = exportButton.getRight() + 12;
-        const auto statusRight = juce::jmax(statusLeft, zoomOutButton.getX() - 8);
+        const auto statusLeft = titleLeft;
+        const auto statusRight = juce::jmax(statusLeft, getWidth() - edgePadding);
 
         g.setColour(captureStatus.isEmpty() ? Theme::mutedText()
                                             : (captureActive ? Theme::pink() : Theme::amber()));
         g.setFont(Theme::mono(10.0f));
         g.drawText(headerNote,
-                   juce::Rectangle<int>(statusLeft, header.getY(), statusRight - statusLeft, header.getHeight()),
+                   juce::Rectangle<int>(statusLeft, 0, statusRight - statusLeft, toolbarRowHeight),
                    juce::Justification::centredRight, false);
     }
 
@@ -459,28 +553,15 @@ void SampleEditorView::paint(juce::Graphics& g)
         return;
     }
 
-    // What is showing, in the units the zoom is actually in. A reader who wants
-    // to know whether they are at sample level should not have to guess.
-    const auto zoomText = samplesPerPixel >= 1.0
-        ? juce::String(juce::roundToInt(samplesPerPixel)) + TRANS(" smp / px")
-        : juce::String(juce::roundToInt(1.0 / samplesPerPixel)) + TRANS(" px / smp");
-
-    const auto rate = clip->getClipSampleRate();
-    const auto lengthText = juce::String(clip->getSourceLengthSeconds(), 2) + TRANS(" s")
-                          + "  -  " + juce::String(getTotalSamples()) + TRANS(" smp");
-
+    // The name in the first row after its buttons, as far as the notice
+    // on its right leaves room for.
     g.setColour(Theme::text());
     g.setFont(Theme::ui(11.5f, true));
-    const auto titleArea = header.reduced(edgePadding, 0)
-                                 .withTrimmedLeft(exportButton.getRight() + 12 - edgePadding)
-                                 .withTrimmedRight(140);
+    const auto titleWidth = juce::jmax(0, juce::jmin(260, getWidth() - edgePadding - titleLeft - 220));
     g.drawText(clipTitle.isNotEmpty() ? clipTitle : clip->getName(),
-               titleArea.withHeight(14).translated(0, 4), juce::Justification::centredLeft, true);
+               juce::Rectangle<int>(titleLeft, 0, titleWidth, toolbarRowHeight), juce::Justification::centredLeft, true);
 
-    g.setColour(Theme::faintText());
-    g.setFont(Theme::ui(9.5f));
-    g.drawText(lengthText + "  -  " + zoomText,
-               titleArea.withHeight(12).translated(0, 18), juce::Justification::centredLeft, true);
+    drawInfoLine(g, getInfoArea());
 
     drawRuler(g, getLocalBounds().withTrimmedTop(headerHeight).withHeight(rulerHeight));
 
@@ -490,6 +571,7 @@ void SampleEditorView::paint(juce::Graphics& g)
 
     // The part the clip plays, which is the part an edit will touch. Drawn
     // before the waveform so the audio itself stays the brightest thing here.
+    const auto rate = clip->getClipSampleRate();
     const auto first = clip->getSourceOffsetSeconds() * rate;
     const auto last = first + clip->getPlayLengthSeconds() * rate;
     const auto regionLeft = juce::jmax(static_cast<double>(area.getX()), xAtSample(first));
@@ -514,8 +596,89 @@ void SampleEditorView::paint(juce::Graphics& g)
     for (int channel = 0; channel < numChannels; ++channel)
         drawChannel(g, channel, getChannelLane(channel, numChannels));
 
+    drawSelection(g, area);
+
     g.setColour(Theme::outline());
     g.drawRoundedRectangle(area.toFloat(), 3.0f, 1.0f);
+}
+
+juce::Rectangle<int> SampleEditorView::getInfoArea() const
+{
+    return getLocalBounds().withY(toolbarHeight).withHeight(infoHeight).reduced(edgePadding, 0);
+}
+
+juce::String SampleEditorView::formatPosition(double samples) const
+{
+    const auto rate = clip != nullptr ? clip->getClipSampleRate() : 0.0;
+
+    if (showSamplesInInfo || rate <= 0.0)
+        return juce::String(juce::roundToInt(samples));
+
+    // m:ss.mmm - minutes, seconds, milliseconds, as a recorder counts.
+    const auto totalMs = juce::roundToInt(samples / rate * 1000.0);
+    return juce::String(totalMs / 60000) + ":" + juce::String((totalMs / 1000) % 60).paddedLeft('0', 2) + "."
+         + juce::String(totalMs % 1000).paddedLeft('0', 3);
+}
+
+void SampleEditorView::drawInfoLine(juce::Graphics& g, juce::Rectangle<int> area) const
+{
+    if (clip == nullptr)
+        return;
+
+    int first = 0;
+    int end = 0;
+    getPlayedRegion(first, end);
+
+    const auto rate = clip->getClipSampleRate();
+    const auto channels = clip->getNumSourceChannels();
+    juce::StringArray parts;
+    parts.add(juce::String(juce::roundToInt(rate)) + " Hz");
+    parts.add(channels >= 2 ? TRANS("Stereo") : TRANS("Mono"));
+    parts.add(TRANS("Length") + " " + formatPosition(end - first));
+
+    if (hasSelection())
+        parts.add(TRANS("Selection") + " " + formatPosition(selectionStart - first) + " - " + formatPosition(selectionEnd - first)
+                  + "  (" + formatPosition(selectionEnd - selectionStart) + ")");
+    else
+        parts.add(TRANS("Cursor") + " " + formatPosition(cursor - first));
+
+    parts.add(samplesPerPixel >= 1.0 ? juce::String(juce::roundToInt(samplesPerPixel)) + TRANS(" smp / px")
+                                     : juce::String(juce::roundToInt(1.0 / samplesPerPixel)) + TRANS(" px / smp"));
+
+    g.setColour(Theme::faintText());
+    g.setFont(Theme::mono(10.0f));
+    g.drawText(parts.joinIntoString("   |   "), area, juce::Justification::centredLeft, true);
+    g.drawText(showSamplesInInfo ? TRANS("samples") : TRANS("min:sec.ms"), area, juce::Justification::centredRight, false);
+}
+
+void SampleEditorView::drawSelection(juce::Graphics& g, juce::Rectangle<int> area) const
+{
+    juce::Graphics::ScopedSaveState state(g);
+    g.reduceClipRegion(area);
+    const auto top = static_cast<float>(area.getY());
+    const auto height = static_cast<float>(area.getHeight());
+
+    if (hasSelection())
+    {
+        const auto left = static_cast<float>(xAtSample(selectionStart));
+        const auto right = static_cast<float>(xAtSample(selectionEnd));
+        g.setColour(juce::Colours::white.withAlpha(0.13f));
+        g.fillRect(juce::Rectangle<float>(left, top, juce::jmax(1.0f, right - left), height));
+        g.setColour(juce::Colours::white.withAlpha(0.7f));
+        g.fillRect(juce::Rectangle<float>(left, top, 1.0f, height));
+        g.fillRect(juce::Rectangle<float>(right - 1.0f, top, 1.0f, height));
+    }
+    else
+    {
+        g.setColour(juce::Colours::white.withAlpha(0.55f));
+        g.fillRect(juce::Rectangle<float>(static_cast<float>(xAtSample(cursor)), top, 1.0f, height));
+    }
+
+    if (shownPlayhead >= 0.0)
+    {
+        g.setColour(Theme::amber());
+        g.fillRect(juce::Rectangle<float>(static_cast<float>(xAtSample(shownPlayhead)), top, 1.5f, height));
+    }
 }
 
 void SampleEditorView::drawEmptyState(juce::Graphics& g) const
@@ -697,9 +860,64 @@ void SampleEditorView::mouseDown(const juce::MouseEvent& event)
     }
 
     refreshClipPointer();
+    dragMode = DragMode::none;
+
+    if (clip == nullptr)
+        return;
+
+    grabKeyboardFocus();
+
+    // The info line: a click there switches between time and samples.
+    if (getInfoArea().contains(event.getPosition()))
+    {
+        showSamplesInInfo = ! showSamplesInInfo;
+        repaint(getInfoArea());
+        return;
+    }
 
     dragStartX = event.x;
     dragStartSample = viewStartSample;
+
+    // The middle button, or Alt, moves the paper under the view, as a drag
+    // used to before there was anything to select.
+    if (event.mods.isMiddleButtonDown() || event.mods.isAltDown())
+    {
+        dragMode = DragMode::pan;
+        return;
+    }
+
+    if (! event.mods.isLeftButtonDown() || ! getWaveformArea().contains(event.getPosition()))
+        return;
+
+    const auto at = juce::roundToInt(sampleAtX(event.x));
+
+    // An edge of the selection, taken hold of where it is.
+    if (hasSelection() && std::abs(event.x - static_cast<int>(xAtSample(selectionStart))) <= edgeGrabPixels)
+    {
+        dragMode = DragMode::startEdge;
+        dragAnchor = selectionEnd;
+        return;
+    }
+
+    if (hasSelection() && std::abs(event.x - static_cast<int>(xAtSample(selectionEnd))) <= edgeGrabPixels)
+    {
+        dragMode = DragMode::endEdge;
+        dragAnchor = selectionStart;
+        return;
+    }
+
+    dragMode = DragMode::select;
+
+    // Shift carries on from the end of the selection, or the cursor, that was.
+    if (event.mods.isShiftDown())
+    {
+        dragAnchor = hasSelection() ? (std::abs(at - selectionStart) > std::abs(at - selectionEnd) ? selectionStart : selectionEnd)
+                                    : cursor;
+        setSelection(juce::jmin(dragAnchor, at), juce::jmax(dragAnchor, at));
+        return;
+    }
+
+    dragAnchor = at;
 }
 
 void SampleEditorView::mouseDrag(const juce::MouseEvent& event)
@@ -715,17 +933,48 @@ void SampleEditorView::mouseDrag(const juce::MouseEvent& event)
     if (clip == nullptr)
         return;
 
-    // Dragging moves the paper under the view, which is what a picture bigger
-    // than its window wants.
-    viewStartSample = dragStartSample - static_cast<double>(event.x - dragStartX) * samplesPerPixel;
-    clampView();
-    repaint();
+    if (dragMode == DragMode::pan)
+    {
+        viewStartSample = dragStartSample - static_cast<double>(event.x - dragStartX) * samplesPerPixel;
+        clampView();
+        repaint();
+        return;
+    }
+
+    if (dragMode == DragMode::none || (dragMode == DragMode::select && event.getDistanceFromDragStart() < 3))
+        return;
+
+    const auto at = juce::roundToInt(sampleAtX(event.x));
+    setSelection(juce::jmin(dragAnchor, at), juce::jmax(dragAnchor, at));
+
+    // Past the window's edge the view follows.
+    const auto area = getWaveformArea();
+
+    if (event.x > area.getRight())
+        scrollBy(juce::jmin(40, event.x - area.getRight()));
+    else if (event.x < area.getX())
+        scrollBy(-juce::jmin(40, area.getX() - event.x));
 }
 
 void SampleEditorView::mouseUp(const juce::MouseEvent& event)
 {
     if (event.eventComponent == &sendButton)
+    {
         finishSendDrag(event.getScreenPosition());
+        return;
+    }
+
+    // A click, not a drag: the cursor goes there and nothing is selected.
+    if (dragMode == DragMode::select && event.getDistanceFromDragStart() < 3 && ! event.mods.isShiftDown())
+        setSelection(dragAnchor, dragAnchor);
+
+    dragMode = DragMode::none;
+}
+
+void SampleEditorView::mouseDoubleClick(const juce::MouseEvent& event)
+{
+    if (event.eventComponent == this && getWaveformArea().contains(event.getPosition()))
+        perform(Command::selectAll);
 }
 
 void SampleEditorView::timerCallback()
@@ -798,12 +1047,52 @@ void SampleEditorView::buttonClicked(juce::Button* button)
         return;
     }
 
-    if (button == &detectButton)
+    if (button == &playButton)
+        perform(shownPlayhead >= 0.0 ? Command::stop : Command::play);
+    else if (button == &stopButton)
+        perform(Command::stop);
+    else if (button == &loopButton)
+    {
+        loopButton.setHighlighted(! loopButton.isHighlighted());
+
+        // Playing on: start again with the new answer to "and then?".
+        if (shownPlayhead >= 0.0)
+            perform(Command::play);
+    }
+    else if (button == &undoButton)
+    {
+        if (undoCallback)
+            undoCallback();
+    }
+    else if (button == &redoButton)
+    {
+        if (redoCallback)
+            redoCallback();
+    }
+    else if (button == &snapButton)
+        setSnapToZeroCrossings(! snapToZero);
+    else if (button == &cutButton)
+        perform(Command::cut);
+    else if (button == &copyButton)
+        perform(Command::copy);
+    else if (button == &pasteButton)
+        perform(Command::paste);
+    else if (button == &deleteButton)
+        perform(Command::remove);
+    else if (button == &trimButton)
+        perform(Command::trim);
+    else if (button == &silenceButton)
+        perform(Command::silence);
+    else if (button == &insertSilenceButton)
+        perform(Command::insertSilence);
+    else if (button == &zoomSelectionButton)
+        perform(Command::zoomToSelection);
+    else if (button == &detectButton)
         detectTempoAndPitch();
     else if (button == &normaliseButton)
-        applyEdit(AudioClip::SampleEdit::normalise);
+        perform(Command::normalise);
     else if (button == &reverseButton)
-        applyEdit(AudioClip::SampleEdit::reverse);
+        perform(Command::reverse);
     else if (button == &zoomInButton)
         zoomBy(0.5, getWaveformArea().getCentreX());
     else if (button == &zoomOutButton)
@@ -814,23 +1103,27 @@ void SampleEditorView::buttonClicked(juce::Button* button)
         zoomToFit(), repaint();
 }
 
-void SampleEditorView::applyEdit(AudioClip::SampleEdit edit)
+bool SampleEditorView::applyEdit(AudioClip::SampleEdit edit)
 {
     if (clip == nullptr)
-        return;
+        return false;
 
-    const auto name = edit == AudioClip::SampleEdit::normalise ? TRANS("Normalize sample")
-                                                               : TRANS("Reverse sample");
+    const auto name = edit == AudioClip::SampleEdit::normalise ? TRANS("Normalize")
+                    : edit == AudioClip::SampleEdit::reverse   ? TRANS("Reverse")
+                                                               : TRANS("Silence");
+    int first = 0;
+    int length = 0;
+    getEditRange(first, length);
 
     // Asked before the snapshot: normalising audio that already reaches full
     // scale changes nothing, and an undo step that undoes nothing is worse than
     // no step at all.
-    if (! clip->canApplySampleEdit(edit))
+    if (! clip->canApplySampleEdit(edit, first, length))
     {
         if (editCallback)
             editCallback({});
 
-        return;
+        return false;
     }
 
     // Snapshot first: the edit replaces the clip's audio, and undo restores the
@@ -838,13 +1131,587 @@ void SampleEditorView::applyEdit(AudioClip::SampleEdit edit)
     if (beforeEditCallback)
         beforeEditCallback(name);
 
-    if (! clip->applySampleEdit(edit))
-        return;
+    if (stopCallback)
+        stopCallback();
 
+    if (! clip->applySampleEdit(edit, first, length))
+        return false;
+
+    refreshButtons();
     repaint();
 
     if (editCallback)
         editCallback(name);
+
+    return true;
+}
+
+bool SampleEditorView::applySplice(const juce::String& name, int first, int numToRemove,
+                                   const juce::AudioBuffer<float>* insert, int numToInsert)
+{
+    refreshClipPointer();
+
+    if (clip == nullptr)
+        return false;
+
+    int playedFirst = 0;
+    int playedEnd = 0;
+    getPlayedRegion(playedFirst, playedEnd);
+    const auto newLength = playedEnd - playedFirst - numToRemove + numToInsert;
+
+    if (first < playedFirst || first + numToRemove > playedEnd || (numToRemove == 0 && numToInsert <= 0)
+        || newLength < static_cast<int>(std::ceil(AudioClip::minimumLengthSeconds * clip->getClipSampleRate())))
+    {
+        setNotice(newLength <= 0 || numToRemove > 0 ? TRANS("That would leave nothing to play.") : juce::String());
+        return false;
+    }
+
+    if (beforeEditCallback)
+        beforeEditCallback(name);
+
+    if (stopCallback)
+        stopCallback();
+
+    if (! clip->spliceSamples(first, numToRemove, insert, numToInsert))
+        return false;
+
+    // A clip on the timeline is a file: what the splice made is written out,
+    // and the clip pointed at it, so the project opens to the same audio.
+    if (bakeFolder != juce::File() && clip->hasOwnAudio() && exportFormats != nullptr)
+    {
+        const auto file = bakeFolder.getNonexistentChildFile(juce::File::createLegalFileName(clip->getName()) + " edit", ".wav", false);
+        juce::AudioBuffer<float> audio;
+        juce::String error;
+
+        if (clip->copySamples(0, clip->getNumSourceSamples(), audio) && bakeFolder.createDirectory())
+        {
+            juce::WavAudioFormat wav;
+            file.deleteFile();
+
+            if (auto stream = file.createOutputStream())
+            {
+                std::unique_ptr<juce::OutputStream> owned(stream.release());
+                std::unique_ptr<juce::AudioFormatWriter> writer(wav.createWriterFor(owned.get(), clip->getClipSampleRate(),
+                                                                                  static_cast<unsigned int>(audio.getNumChannels()),
+                                                                                  24, {}, 0));
+
+                if (writer != nullptr)
+                {
+                    owned.release();
+
+                    if (writer->writeFromAudioSampleBuffer(audio, 0, audio.getNumSamples()))
+                    {
+                        writer = nullptr;
+                        clip->setSourceFile(file);
+                    }
+                }
+            }
+        }
+
+        if (clip->hasOwnAudio())
+            setNotice(TRANS("The edit could not be written to ") + bakeFolder.getFullPathName());
+    }
+
+    clampView();
+    clampSelection();
+    refreshButtons();
+    repaint();
+
+    if (editCallback)
+        editCallback(name);
+
+    return true;
+}
+
+void SampleEditorView::getPlayedRegion(int& first, int& end) const
+{
+    first = end = 0;
+
+    if (clip == nullptr)
+        return;
+
+    int length = 0;
+    clip->getPlayedRegion(first, length);
+    end = first + length;
+}
+
+void SampleEditorView::getEditRange(int& first, int& length) const
+{
+    if (hasSelection())
+    {
+        first = selectionStart;
+        length = selectionEnd - selectionStart;
+        return;
+    }
+
+    int end = 0;
+    getPlayedRegion(first, end);
+    length = end - first;
+}
+
+void SampleEditorView::clampSelection()
+{
+    int first = 0;
+    int end = 0;
+    getPlayedRegion(first, end);
+    selectionStart = juce::jlimit(first, end, selectionStart);
+    selectionEnd = juce::jlimit(selectionStart, end, selectionEnd);
+    cursor = juce::jlimit(first, end, cursor);
+}
+
+int SampleEditorView::nearestZeroCrossing(int sample) const
+{
+    const auto audio = clip != nullptr ? clip->getSharedSamples() : nullptr;
+
+    if (audio == nullptr || audio->getNumSamples() < 2)
+        return sample;
+
+    const auto reach = juce::jmax(1, juce::roundToInt(zeroCrossingSeconds * clip->getClipSampleRate()));
+    const auto total = audio->getNumSamples();
+    const auto valueAt = [&] (int index)
+    {
+        auto sum = 0.0f;
+
+        for (int channel = 0; channel < audio->getNumChannels(); ++channel)
+            sum += audio->getSample(channel, index);
+
+        return sum;
+    };
+
+    // Outward from the sample, so the nearest crossing wins; a crossing sits
+    // between index - 1 and index, and lands on whichever is nearer zero.
+    for (int distance = 0; distance <= reach; ++distance)
+    {
+        for (const auto index : { sample + distance, sample - distance })
+        {
+            if (index < 1 || index >= total)
+                continue;
+
+            const auto before = valueAt(index - 1);
+            const auto after = valueAt(index);
+
+            if (after == 0.0f)
+                return index;
+
+            if ((before < 0.0f) != (after < 0.0f))
+                return std::abs(before) < std::abs(after) ? index - 1 : index;
+        }
+    }
+
+    return sample;
+}
+
+int SampleEditorView::snapped(int sample) const
+{
+    int first = 0;
+    int end = 0;
+    getPlayedRegion(first, end);
+    sample = juce::jlimit(first, end, sample);
+
+    // The played region's own ends are where they are.
+    if (! snapToZero || sample == first || sample == end)
+        return sample;
+
+    return juce::jlimit(first, end, nearestZeroCrossing(sample));
+}
+
+void SampleEditorView::setSelection(int start, int end)
+{
+    refreshClipPointer();
+    start = snapped(start);
+    end = snapped(juce::jmax(start, end));
+
+    if (end > start)
+    {
+        selectionStart = start;
+        selectionEnd = end;
+    }
+    else
+    {
+        selectionStart = selectionEnd = cursor = start;
+    }
+
+    clampSelection();
+    refreshButtons();
+    repaint();
+}
+
+void SampleEditorView::setSnapToZeroCrossings(bool shouldSnap)
+{
+    snapToZero = shouldSnap;
+    snapButton.setHighlighted(shouldSnap);
+}
+
+void SampleEditorView::setPlaybackCallbacks(std::function<void(int, int, bool)> play, std::function<void()> stop,
+                                            std::function<double()> position)
+{
+    playCallback = std::move(play);
+    stopCallback = std::move(stop);
+    positionCallback = std::move(position);
+
+    for (auto* button : { &playButton, &loopButton, &stopButton })
+        button->setVisible(playCallback != nullptr);
+
+    resized();
+}
+
+void SampleEditorView::setUndoCallbacks(std::function<void()> undo, std::function<void()> redo,
+                                        std::function<bool()> canUndo, std::function<bool()> canRedo)
+{
+    undoCallback = std::move(undo);
+    redoCallback = std::move(redo);
+    canUndoCallback = std::move(canUndo);
+    canRedoCallback = std::move(canRedo);
+    undoButton.setVisible(undoCallback != nullptr);
+    redoButton.setVisible(redoCallback != nullptr);
+    refreshButtons();
+    resized();
+}
+
+void SampleEditorView::setBakeFolder(const juce::File& folder)
+{
+    bakeFolder = folder;
+}
+
+double SampleEditorView::getVisibleLength() const
+{
+    return static_cast<double>(getWaveformArea().getWidth()) * samplesPerPixel;
+}
+
+void SampleEditorView::followPlayhead()
+{
+    const auto position = positionCallback != nullptr ? positionCallback() : -1.0;
+
+    if (std::abs(position - shownPlayhead) < 0.5)
+        return;
+
+    shownPlayhead = position;
+    playButton.setIcon(shownPlayhead >= 0.0 ? Icon::pause : Icon::play);
+
+    // A page on at the right edge - or back, when a loop goes round to a
+    // start that is off screen - leaving the playhead a little in from the
+    // left. Not while the user has hold of the view or a selection's edge.
+    if (shownPlayhead >= 0.0 && dragMode == DragMode::none)
+    {
+        const auto visible = getVisibleLength();
+        const auto first = viewStartSample;
+
+        if (visible > 0.0 && (shownPlayhead < first || shownPlayhead >= first + visible * 0.98))
+        {
+            viewStartSample = shownPlayhead - visible * 0.05;
+            clampView();
+
+            if (viewStartSample != first)
+            {
+                repaint();
+                return;
+            }
+        }
+    }
+
+    repaint(getWaveformArea());
+
+    if (shownPlayhead < 0.0)
+        playheadTimer.stopTimer();
+}
+
+const juce::AudioBuffer<float>& SampleEditorView::getClipboard()
+{
+    return clipboardAudio;
+}
+
+double SampleEditorView::getClipboardSampleRate()
+{
+    return clipboardRate;
+}
+
+bool SampleEditorView::canPerform(Command command) const
+{
+    if (clip == nullptr)
+        return false;
+
+    switch (command)
+    {
+        case Command::cut:
+        case Command::copy:
+        case Command::remove:
+        case Command::trim:
+        case Command::zoomToSelection:
+            return hasSelection();
+        case Command::paste:
+            return clipboardAudio.getNumSamples() > 0 && clipboardRate > 0.0;
+        case Command::play:
+            return playCallback != nullptr;
+        case Command::stop:
+            return stopCallback != nullptr;
+        case Command::silence:
+        case Command::insertSilence:
+        case Command::normalise:
+        case Command::reverse:
+        case Command::selectAll:
+            return true;
+    }
+
+    return false;
+}
+
+bool SampleEditorView::perform(Command command)
+{
+    refreshClipPointer();
+
+    if (! canPerform(command))
+        return false;
+
+    int first = 0;
+    int length = 0;
+    getEditRange(first, length);
+
+    switch (command)
+    {
+        case Command::copy:
+        case Command::cut:
+        {
+            juce::AudioBuffer<float> copied;
+
+            if (! clip->copySamples(selectionStart, selectionEnd - selectionStart, copied))
+                return false;
+
+            clipboardAudio = std::move(copied);
+            clipboardRate = clip->getClipSampleRate();
+            refreshButtons();
+
+            if (command == Command::copy)
+            {
+                setNotice(TRANS("Copied") + " " + formatPosition(selectionEnd - selectionStart));
+                return true;
+            }
+
+            const auto start = selectionStart;
+
+            if (! applySplice(TRANS("Cut"), selectionStart, selectionEnd - selectionStart, nullptr, 0))
+                return false;
+
+            setSelection(start, start);
+            return true;
+        }
+
+        case Command::remove:
+        {
+            const auto start = selectionStart;
+
+            if (! applySplice(TRANS("Delete"), selectionStart, selectionEnd - selectionStart, nullptr, 0))
+                return false;
+
+            setSelection(start, start);
+            return true;
+        }
+
+        case Command::trim:
+        {
+            int playedFirst = 0;
+            int playedEnd = 0;
+            getPlayedRegion(playedFirst, playedEnd);
+            const auto keepStart = selectionStart;
+            const auto keepEnd = selectionEnd;
+
+            if (keepStart == playedFirst && keepEnd == playedEnd)
+                return false;
+
+            // The end first, so the start's numbers still hold - one step for both.
+            juce::AudioBuffer<float> kept;
+
+            if (! clip->copySamples(keepStart, keepEnd - keepStart, kept))
+                return false;
+
+            if (! applySplice(TRANS("Trim"), playedFirst, playedEnd - playedFirst, &kept, kept.getNumSamples()))
+                return false;
+
+            setSelection(playedFirst, playedFirst + kept.getNumSamples());
+            return true;
+        }
+
+        case Command::paste:
+        {
+            // At this clip's rate: a paste from a clip at another one is
+            // resampled on the way in, so it plays at the speed it was copied at.
+            juce::AudioBuffer<float> audio;
+            const auto ratio = clipboardRate / clip->getClipSampleRate();
+
+            if (std::abs(ratio - 1.0) < 1.0e-9)
+            {
+                audio.makeCopyOf(clipboardAudio);
+            }
+            else
+            {
+                const auto outLength = juce::jmax(1, static_cast<int>(clipboardAudio.getNumSamples() / ratio));
+                audio.setSize(clipboardAudio.getNumChannels(), outLength);
+
+                for (int channel = 0; channel < audio.getNumChannels(); ++channel)
+                {
+                    juce::LagrangeInterpolator interpolator;
+                    interpolator.process(ratio, clipboardAudio.getReadPointer(channel), audio.getWritePointer(channel), outLength,
+                                         clipboardAudio.getNumSamples(), 0);
+                }
+            }
+
+            const auto at = hasSelection() ? selectionStart : cursor;
+            const auto replace = hasSelection() ? selectionEnd - selectionStart : 0;
+
+            if (! applySplice(TRANS("Paste"), at, replace, &audio, audio.getNumSamples()))
+                return false;
+
+            setSelection(at, at + audio.getNumSamples());
+            return true;
+        }
+
+        case Command::silence:
+            return applyEdit(AudioClip::SampleEdit::silence);
+
+        case Command::insertSilence:
+        {
+            const auto at = hasSelection() ? selectionStart : cursor;
+            const auto amount = hasSelection() ? selectionEnd - selectionStart : juce::roundToInt(clip->getClipSampleRate());
+
+            if (! applySplice(TRANS("Insert silence"), at, 0, nullptr, amount))
+                return false;
+
+            setSelection(at, at + amount);
+            return true;
+        }
+
+        case Command::normalise:
+            return applyEdit(AudioClip::SampleEdit::normalise);
+
+        case Command::reverse:
+            return applyEdit(AudioClip::SampleEdit::reverse);
+
+        case Command::selectAll:
+        {
+            int playedFirst = 0;
+            int playedEnd = 0;
+            getPlayedRegion(playedFirst, playedEnd);
+            selectionStart = playedFirst;
+            selectionEnd = playedEnd;
+            refreshButtons();
+            repaint();
+            return true;
+        }
+
+        case Command::zoomToSelection:
+        {
+            const auto area = getWaveformArea();
+            const auto span = static_cast<double>(selectionEnd - selectionStart);
+            samplesPerPixel = span * 1.1 / juce::jmax(1, area.getWidth());
+            viewStartSample = selectionStart - span * 0.05;
+            clampView();
+            repaint();
+            return true;
+        }
+
+        case Command::play:
+        {
+            int playedFirst = 0;
+            int playedEnd = 0;
+            getPlayedRegion(playedFirst, playedEnd);
+            const auto from = hasSelection() ? selectionStart : cursor;
+            const auto to = hasSelection() ? selectionEnd : playedEnd;
+
+            if (to - from < 2)
+                return false;
+
+            playCallback(from, to, loopButton.isHighlighted());
+            shownPlayhead = from;
+            playButton.setIcon(Icon::pause);
+            playheadTimer.startTimerHz(30);
+            return true;
+        }
+
+        case Command::stop:
+            stopCallback();
+            shownPlayhead = -1.0;
+            playButton.setIcon(Icon::play);
+            repaint(getWaveformArea());
+            return true;
+    }
+
+    return false;
+}
+
+void SampleEditorView::refreshButtons()
+{
+    const auto has = clip != nullptr;
+
+    for (auto* button : { &cutButton, &copyButton, &deleteButton, &trimButton, &zoomSelectionButton })
+        button->setEnabled(has && hasSelection());
+
+    pasteButton.setEnabled(has && clipboardAudio.getNumSamples() > 0);
+
+    for (auto* button : std::initializer_list<juce::Button*> { &silenceButton, &insertSilenceButton, &normaliseButton, &reverseButton, &detectButton, &exportButton })
+        button->setEnabled(has);
+
+    for (auto* button : { &playButton, &loopButton, &stopButton })
+        button->setEnabled(has);
+
+    undoButton.setEnabled(canUndoCallback != nullptr && canUndoCallback());
+    redoButton.setEnabled(canRedoCallback != nullptr && canRedoCallback());
+}
+
+bool SampleEditorView::keyPressed(const juce::KeyPress& key)
+{
+    refreshClipPointer();
+
+    if (clip == nullptr)
+        return false;
+
+    const auto mods = key.getModifiers();
+    const auto code = key.getKeyCode();
+    const auto command = mods.isCommandDown();
+    const auto letter = juce::CharacterFunctions::toLowerCase(key.getTextCharacter());
+
+    // Undo and redo only for a host that keeps its own steps; otherwise the
+    // keys go on to the app's.
+    if (command && (code == 'Z' || letter == 'z') && ! mods.isShiftDown() && undoCallback)
+        return undoCallback(), true;
+
+    if (command && (code == 'Y' || letter == 'y' || ((code == 'Z' || letter == 'z') && mods.isShiftDown())) && redoCallback)
+        return redoCallback(), true;
+
+    if (command && (code == 'X' || letter == 'x'))
+        return perform(Command::cut) || hasSelection();
+
+    if (command && (code == 'C' || letter == 'c'))
+        return perform(Command::copy) || hasSelection();
+
+    if (command && (code == 'V' || letter == 'v'))
+        return perform(Command::paste) || clipboardAudio.getNumSamples() > 0;
+
+    if (command && (code == 'A' || letter == 'a'))
+        return perform(Command::selectAll);
+
+    if (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey)
+    {
+        if (command)
+            return perform(Command::trim) || hasSelection();
+
+        if (mods.isShiftDown())
+            return perform(Command::silence);
+
+        return perform(Command::remove) || hasSelection();
+    }
+
+    if (code == juce::KeyPress::insertKey)
+        return perform(Command::insertSilence);
+
+    if (code == juce::KeyPress::spaceKey && playCallback)
+        return perform(shownPlayhead >= 0.0 ? Command::stop : Command::play);
+
+    if (code == juce::KeyPress::escapeKey && hasSelection())
+    {
+        setSelection(selectionStart, selectionStart);
+        return true;
+    }
+
+    return false;
 }
 
 void SampleEditorView::detectTempoAndPitch()

@@ -42,6 +42,8 @@
 #include "app/TypingKeyboard.h"
 #include "ui/StepSequencerView.h"
 #include "ui/PianoRollView.h"
+#include "plugins/AudioEditorProcessor.h"
+#include "ui/SampleEditorView.h"
 #include "plugins/Lv2TtlInspector.h"
 #include "plugins/Lv2UiLibraryPinning.h"
 #include "plugins/PluginDialogGuard.h"
@@ -1600,6 +1602,172 @@ int main()
         roll.setGhostNotesVisible(false);
         check(! roll.areGhostNotesVisible(), "ghost notes: can be hidden");
         check(clip.getNotesSnapshot().isEmpty(), "ghost notes: never become notes of this pattern");
+    }
+
+    // --- Sample editor: selection, cut / copy / paste, trim, silence --------
+    {
+        // One second at 1 kHz of a ramp 1..1000 thousandths, so where every
+        // sample came from can be read off its value.
+        constexpr double rate = 1000.0;
+        juce::AudioBuffer<float> ramp(1, 1000);
+        for (int i = 0; i < 1000; ++i)
+            ramp.setSample(0, i, (i + 1) / 1000.0f);
+
+        auto clip = djr::AudioClip::createFromBuffer("ramp", ramp, 1000, rate);
+        const auto valueAt = [&] (int index)
+        {
+            float lo = 0.0f, hi = 0.0f;
+            clip->getSampleRange(0, index, 1, lo, hi);
+            return juce::roundToInt(lo * 1000.0f);
+        };
+
+        check(clip->spliceSamples(100, 50, nullptr, 0) && clip->getNumSourceSamples() == 950 && valueAt(99) == 100
+                  && valueAt(100) == 151 && std::abs(clip->getPlayLengthSeconds() - 0.95) < 1.0e-9 && clip->hasOwnAudio(),
+              "audio clip splice: a delete closes the gap, and the clip plays that much less");
+
+        juce::AudioBuffer<float> stereo(2, 3);
+        stereo.clear();
+        stereo.setSample(0, 0, 0.2f); stereo.setSample(1, 0, 0.4f);
+        check(clip->spliceSamples(0, 0, &stereo, 3) && clip->getNumSourceSamples() == 953 && valueAt(0) == 300 && valueAt(3) == 1,
+              "audio clip splice: an insert goes in at its place, stereo mixed down for a mono clip");
+        check(! clip->spliceSamples(0, 953, nullptr, 0) && ! clip->spliceSamples(940, 50, nullptr, 0) && ! clip->spliceSamples(5, 0, nullptr, 0),
+              "audio clip splice: refused when it would leave too little, reach past the end, or change nothing");
+
+        const auto saved = clip->toVar();
+        check(saved.getProperty("sampleEdits", {}).isVoid(), "audio clip splice: no edit records are left to replay over it");
+        clip->setSourceFile(juce::File("/tmp/edited.wav"));
+        check(! clip->hasOwnAudio() && clip->getFile() == juce::File("/tmp/edited.wav"),
+              "audio clip splice: once written out, the clip is that file");
+
+        check(clip->applySampleEdit(djr::AudioClip::SampleEdit::silence, 10, 20) && valueAt(9) == 7 && valueAt(10) == 0
+                  && valueAt(29) == 0 && valueAt(30) == 28 && ! clip->canApplySampleEdit(djr::AudioClip::SampleEdit::silence, 10, 20),
+              "audio clip: silence clears only the part asked for, and is not offered twice");
+        const auto record = clip->toVar().getProperty("sampleEdits", {})[0];
+        check(record.getProperty("edit", {}).toString() == "silence" && std::abs(static_cast<double>(record.getProperty("offset", 0)) - 0.01) < 1.0e-9,
+              "audio clip: a silence is kept as an edit to replay, where it was");
+
+        // The view on a clip: what a selection and the commands do.
+        auto fresh = djr::AudioClip::createFromBuffer("ramp", ramp, 1000, rate);
+        djr::SampleEditorView view;
+        view.setSize(900, 400);
+        juce::StringArray before, after;
+        view.setBeforeEditCallback([&] (const juce::String& name) { before.add(name); });
+        view.setEditCallback([&] (const juce::String& name) { after.add(name); });
+        view.setClipSource([&] { return fresh.get(); }, "ramp");
+        view.setSnapToZeroCrossings(false);
+        const auto valueIn = [&] (int index)
+        {
+            float lo = 0.0f, hi = 0.0f;
+            fresh->getSampleRange(0, index, 1, lo, hi);
+            return juce::roundToInt(lo * 1000.0f);
+        };
+
+        check(! view.canPerform(djr::SampleEditorView::Command::cut) && ! view.perform(djr::SampleEditorView::Command::remove),
+              "sample editor: with nothing selected there is nothing to cut or delete");
+        view.setSelection(200, 300);
+        check(view.hasSelection() && view.getSelectionStart() == 200 && view.getSelectionEnd() == 300, "sample editor: a selection is kept as asked");
+        check(view.perform(djr::SampleEditorView::Command::cut) && fresh->getNumSourceSamples() == 900 && valueIn(200) == 301
+                  && djr::SampleEditorView::getClipboard().getNumSamples() == 100 && ! view.hasSelection() && view.getCursor() == 200
+                  && before.size() == 1 && after.size() == 1 && before[0] == after[0],
+              "sample editor: cut takes the selection out, keeps it to paste, leaves the cursor there - one undo step");
+        view.setSelection(0, 0);
+        check(view.perform(djr::SampleEditorView::Command::paste) && fresh->getNumSourceSamples() == 1000 && valueIn(0) == 201
+                  && valueIn(99) == 300 && valueIn(100) == 1 && view.getSelectionStart() == 0 && view.getSelectionEnd() == 100,
+              "sample editor: paste goes in at the cursor and is left selected");
+        view.setSelection(500, 600);
+        check(view.perform(djr::SampleEditorView::Command::trim) && fresh->getNumSourceSamples() == 100
+                  && valueIn(0) == 501 && valueIn(99) == 600,
+              "sample editor: trim keeps only the selection");
+        view.setSelection(10, 20);
+        check(view.perform(djr::SampleEditorView::Command::insertSilence) && fresh->getNumSourceSamples() == 110 && valueIn(10) == 0
+                  && valueIn(20) == 511 && view.getSelectionStart() == 10 && view.getSelectionEnd() == 20,
+              "sample editor: insert silence puts in as much as was selected, before it");
+        view.setSelection(0, 0);
+        check(! view.perform(djr::SampleEditorView::Command::normalise) || valueIn(109) == 1000,
+              "sample editor: with nothing selected an edit takes the whole sample");
+
+        // Zero crossings: a sine's edges land where it crosses.
+        juce::AudioBuffer<float> sine(1, 1000);
+        for (int i = 0; i < 1000; ++i)
+            sine.setSample(0, i, std::sin(juce::MathConstants<float>::twoPi * 25.0f * static_cast<float>(i) / 1000.0f));
+        auto wave = djr::AudioClip::createFromBuffer("sine", sine, 1000, rate);
+        view.setClipSource([&] { return wave.get(); }, "sine");
+        // Playing on past the window's edge: the view turns the page.
+        double playing = 50.0;
+        view.setPlaybackCallbacks([] (int, int, bool) {}, [] {}, [&] { return playing; });
+        view.setSnapToZeroCrossings(false);
+        view.setSelection(0, 100);
+        view.perform(djr::SampleEditorView::Command::zoomToSelection);
+        view.setSelection(0, 0);
+        const auto shown = view.getVisibleLength();
+        check(shown < 500.0 && view.getVisibleStart() == 0.0, "sample editor follow: zoomed in to part of the sample");
+        playing = shown * 0.5;
+        view.followPlayhead();
+        check(view.getVisibleStart() == 0.0, "sample editor follow: the view stays put while the playhead is on screen");
+        playing = shown + 10.0;
+        view.followPlayhead();
+        check(view.getVisibleStart() > 0.0 && playing >= view.getVisibleStart() && playing < view.getVisibleStart() + shown * 0.5,
+              "sample editor follow: at the edge, the view moves on so the playhead is near its left");
+        playing = 20.0;
+        view.followPlayhead();
+        check(playing >= view.getVisibleStart() && playing < view.getVisibleStart() + shown,
+              "sample editor follow: a loop back to the start brings the view back with it");
+        view.setPlaybackCallbacks(nullptr, nullptr, nullptr);
+
+        view.setSnapToZeroCrossings(true);
+        view.setSelection(102, 157);
+        check(view.getSelectionStart() == 100 && view.getSelectionEnd() == 160,
+              "sample editor: with snapping on, a selection's edges move to the nearest zero crossings");
+    }
+
+    // --- DJR Audio Editor: undo, redo, playback ------------------------------
+    {
+        djr::AudioEditorProcessor editor;
+        editor.prepareToPlay(1000.0, 64);
+        juce::AudioBuffer<float> ramp(1, 1000);
+        for (int i = 0; i < 1000; ++i)
+            ramp.setSample(0, i, (i + 1) / 1000.0f);
+
+        check(! editor.canUndo(), "audio editor undo: nothing to undo at first");
+        editor.pushUndo("Load");
+        editor.adoptAudio(ramp, 1000, 1000.0, "ramp");
+        editor.pushUndo("Delete");
+        editor.getEditedClip()->spliceSamples(0, 500, nullptr, 0);
+        editor.commitClipEdits();
+        check(editor.getEditedClip()->getNumSourceSamples() == 500 && editor.canUndo() && editor.getUndoName() == "Delete",
+              "audio editor undo: each edit is a step, named");
+        check(editor.undo() && editor.getEditedClip() != nullptr && editor.getEditedClip()->getNumSourceSamples() == 1000
+                  && editor.canRedo() && editor.getRedoName() == "Delete",
+              "audio editor undo: undo brings back the audio as it was");
+        check(editor.redo() && editor.getEditedClip()->getNumSourceSamples() == 500, "audio editor undo: and redo takes it out again");
+        check(editor.undo() && editor.undo() && editor.getEditedClip() == nullptr && ! editor.canUndo(),
+              "audio editor undo: back past the load to the empty editor");
+        editor.redo();
+        check(editor.getEditedClip() != nullptr && editor.getEditedClip()->getNumSourceSamples() == 1000,
+              "audio editor undo: redo loads it again");
+
+        // Playback: the clip comes out of the insert, on top of what passes through.
+        juce::AudioBuffer<float> block(2, 64);
+        juce::MidiBuffer none;
+        editor.startPlayback(100, 228, false);
+        block.clear();
+        editor.processBlock(block, none);
+        check(editor.isPlayingBack() && std::abs(block.getSample(0, 0) - 0.101f) < 1.0e-4f && std::abs(block.getSample(1, 63) - 0.164f) < 1.0e-4f,
+              "audio editor playback: plays the samples asked for, mono on both sides");
+        block.clear();
+        editor.processBlock(block, none);
+        block.clear();
+        editor.processBlock(block, none);
+        check(! editor.isPlayingBack() && block.getMagnitude(0, 64) == 0.0f, "audio editor playback: stops at the end without a loop");
+        editor.startPlayback(100, 132, true);
+        for (int i = 0; i < 3; ++i)
+        {
+            block.clear();
+            editor.processBlock(block, none);
+        }
+        check(editor.isPlayingBack() && std::abs(block.getSample(0, 0) - 0.101f) < 1.0e-4f, "audio editor playback: and goes round with one");
+        editor.stopPlayback();
+        check(! editor.isPlayingBack() && editor.getPlaybackPosition() < 0.0, "audio editor playback: stops when told");
     }
 
     // --- DJR Drums' Demo tab: the grooves, their preview, the drop ----------
