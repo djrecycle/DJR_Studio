@@ -3162,8 +3162,7 @@ void MainComponent::showPluginWindow(juce::AudioProcessor* plugin, Track* track)
 
         if (sameWindow)
         {
-            window->setVisible(true);
-            window->toFront(true);
+            window->present();
             return;
         }
     }
@@ -3174,8 +3173,43 @@ void MainComponent::showPluginWindow(juce::AudioProcessor* plugin, Track* track)
     if (plugin != nullptr && track != nullptr)
         closeEmptyChannelWindow(track);
 
-    auto window = std::make_unique<PluginWindow>(plugin, track);
-    window->toFront(true);
+    // DJR's own plugins open inside this window, as a panel: nothing on their
+    // pages needs a window of its own, and one more top-level window is one
+    // more entry on the taskbar and more for the desktop to composite.
+    std::unique_ptr<PluginView> window;
+
+    if (PluginPanel::opensInApp(plugin))
+    {
+        auto panel = std::make_unique<PluginPanel>(plugin, track, panelHost);
+        panel->onClose = [this] (PluginPanel& closing)
+        {
+            // After the click: the panel's own close button is still on the
+            // stack. Let go of it then - its GUI is rebuilt when opened again.
+            juce::Component::SafePointer<MainComponent> self(this);
+            auto* target = &closing;
+            juce::MessageManager::callAsync([self, target]
+            {
+                if (self == nullptr)
+                    return;
+
+                auto& open = self->pluginWindows;
+                open.erase(std::remove_if(open.begin(), open.end(),
+                                          [target] (const std::unique_ptr<PluginView>& view)
+                                          {
+                                              auto* panel = dynamic_cast<PluginPanel*>(view.get());
+                                              return panel == target && ! panel->getPanel().isVisible();
+                                          }),
+                           open.end());
+            });
+        };
+        window = std::move(panel);
+    }
+    else
+    {
+        window = std::make_unique<PluginWindow>(plugin, track, this);
+    }
+
+    window->present();
     pluginWindows.push_back(std::move(window));
 }
 
@@ -3184,7 +3218,7 @@ void MainComponent::closeWindowsForMissingTracks()
     // A deleted track takes its plugins with it, so a window still pointing at
     // either is holding a dangling pointer - and it is still on screen.
     const auto gone = std::remove_if(pluginWindows.begin(), pluginWindows.end(),
-        [this] (const std::unique_ptr<PluginWindow>& window)
+        [this] (const std::unique_ptr<PluginView>& window)
         {
             if (window == nullptr)
                 return true;
@@ -3215,7 +3249,7 @@ void MainComponent::closeWindowForProcessor(juce::AudioProcessor* processor)
         return;
 
     const auto stale = std::remove_if(pluginWindows.begin(), pluginWindows.end(),
-        [processor] (const std::unique_ptr<PluginWindow>& window)
+        [processor] (const std::unique_ptr<PluginView>& window)
         {
             return window != nullptr && window->getProcessor() == processor;
         });
@@ -3250,7 +3284,7 @@ void MainComponent::wirePluginLifecycleNotifications()
 void MainComponent::closeEmptyChannelWindow(Track* track)
 {
     const auto stale = std::remove_if(pluginWindows.begin(), pluginWindows.end(),
-        [track] (const std::unique_ptr<PluginWindow>& window)
+        [track] (const std::unique_ptr<PluginView>& window)
         {
             return window != nullptr && window->getProcessor() == nullptr && window->getTrack() == track;
         });

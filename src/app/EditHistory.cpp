@@ -1,5 +1,7 @@
 #include "EditHistory.h"
 
+#include <set>
+
 #include "audio/AudioTrack.h"
 #include "audio/MidiTrack.h"
 
@@ -162,7 +164,39 @@ bool EditHistory::pushSnapshot(const juce::String& actionName)
 
     // A fresh edit makes any redo branch unreachable.
     redoStack.clear();
+
+    // And the oldest steps go while the audio they keep alive is over budget.
+    // The newest always stays: the edit about to happen has to be undoable.
+    while (undoStack.size() > 1 && getHeldAudioBytes() > maxAudioBytes)
+        undoStack.erase(undoStack.begin());
+
     return true;
+}
+
+size_t EditHistory::getHeldAudioBytes() const
+{
+    std::set<const void*> live;
+
+    for (int i = 0; i < mixer.getNumTracks(); ++i)
+        if (auto* audioTrack = dynamic_cast<AudioTrack*>(mixer.getTrack(i)))
+            for (int clip = 0; clip < audioTrack->getNumClips(); ++clip)
+                if (auto* playing = audioTrack->getClip(clip))
+                    live.insert(playing->getSharedSamples().get());
+
+    std::set<const void*> counted;
+    size_t total = 0;
+
+    for (const auto* stack : { &undoStack, &redoStack })
+        for (const auto& snapshot : *stack)
+            for (const auto& track : snapshot.tracks)
+                for (const auto& clip : track.audioClips)
+                    if (clip != nullptr)
+                        if (const auto samples = clip->getSharedSamples();
+                            samples != nullptr && live.count(samples.get()) == 0 && counted.insert(samples.get()).second)
+                            total += static_cast<size_t>(samples->getNumChannels())
+                                     * static_cast<size_t>(samples->getNumSamples()) * sizeof(float);
+
+    return total;
 }
 
 void EditHistory::abandonSnapshot()

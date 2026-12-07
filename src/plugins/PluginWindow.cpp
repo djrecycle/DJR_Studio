@@ -5,7 +5,10 @@
 #include "audio/Track.h"
 #include "ui/ParameterPanel.h"
 #include "ui/PreviewSynthPanel.h"
+#include "ui/PanelHost.h"
 #include "ui/Theme.h"
+
+#include <xcb/xcb.h>
 
 namespace djr
 {
@@ -333,6 +336,33 @@ namespace
         window.setVisible(true);
         nudgeUntilPlaced(&window, asked, 8);
     }
+
+    /** Marks `window` as the tool window of `owner`'s window (X11's
+        WM_TRANSIENT_FOR): the window manager keeps it above the app's window
+        and leaves it off the taskbar, and it is minimised along with the app.
+        A plugin's window without this is a second app on the desktop.
+    */
+    void keepAbove(juce::Component& window, juce::Component* owner)
+    {
+        auto* peer = window.getPeer();
+        auto* ownerPeer = owner != nullptr ? owner->getTopLevelComponent()->getPeer() : nullptr;
+
+        if (peer == nullptr || ownerPeer == nullptr || peer == ownerPeer)
+            return;
+
+        auto* x = xcb_connect(nullptr, nullptr);
+
+        if (x != nullptr && xcb_connection_has_error(x) == 0)
+        {
+            const auto child = static_cast<xcb_window_t>(reinterpret_cast<juce::pointer_sized_uint>(peer->getNativeHandle()));
+            const auto parent = static_cast<xcb_window_t>(reinterpret_cast<juce::pointer_sized_uint>(ownerPeer->getNativeHandle()));
+            xcb_change_property(x, XCB_PROP_MODE_REPLACE, child, XCB_ATOM_WM_TRANSIENT_FOR, XCB_ATOM_WINDOW, 32, 1, &parent);
+            xcb_flush(x);
+        }
+
+        if (x != nullptr)
+            xcb_disconnect(x);
+    }
 }
 
 //==============================================================================
@@ -371,6 +401,12 @@ public:
     {
         if (onClose)
             onClose();
+    }
+
+    int getDesktopWindowStyleFlags() const override
+    {
+        // As its channel window: no entry of its own on the taskbar.
+        return DocumentWindow::getDesktopWindowStyleFlags() & ~juce::ComponentPeer::windowAppearsOnTaskbar;
     }
 
 private:
@@ -629,7 +665,10 @@ void PluginShell::buildTopStrip()
     detachButton.setTooltip(TRANS("Open this plugin's window on its own, instead of inside this shell"));
     detachButton.addListener(this);
     addChildComponent(detachButton);
-    detachButton.setVisible(hasNativeEditor && hasPluginIdentity);
+    // Not for DJR's own: their pages are drawn by this app and live in a panel
+    // of its window, so there is no native window to take out, and no
+    // keyboard of their own to hand the keys to.
+    detachButton.setVisible(hasNativeEditor && hasPluginIdentity && pluginIdentity.pluginFormatName != "DJR");
     detachButton.setHighlighted(detachedWindowActive);
 
     keyboardButton.setCornerSize(5.0f);
@@ -1620,7 +1659,7 @@ void PluginShell::resized()
 }
 
 //==============================================================================
-PluginWindow::PluginWindow(juce::AudioProcessor* processor, Track* track)
+PluginWindow::PluginWindow(juce::AudioProcessor* processor, Track* track, juce::Component* owner)
     : DocumentWindow(processor != nullptr ? processor->getName()
                                           : (track != nullptr ? track->getName() : TRANS("Channel")),
                      Theme::panel(), DocumentWindow::closeButton,
@@ -1668,6 +1707,9 @@ PluginWindow::PluginWindow(juce::AudioProcessor* processor, Track* track)
     // its bounds change - so the sizing has to come after the limits.
     setContentComponentSize(wanted.getWidth(), wanted.getHeight());
     addToDesktop();
+    // Before it is mapped: the window manager reads the hint when the window
+    // first appears.
+    keepAbove(*this, owner);
     applyResizeLimits();
     // The size again, because the limits will have clamped it to their floor.
     showPlaced(*this, wanted.getWidth(), wanted.getHeight());
@@ -1712,6 +1754,116 @@ Track* PluginWindow::getTrack() noexcept
 void PluginWindow::closeButtonPressed()
 {
     setVisible(false);
+}
+
+void PluginWindow::present()
+{
+    setVisible(true);
+    toFront(true);
+}
+
+int PluginWindow::getDesktopWindowStyleFlags() const
+{
+    // Off the taskbar: the app is one entry there, not one per plugin. Kept
+    // above the app's window instead (keepAbove), so it cannot get lost
+    // behind it either.
+    return DocumentWindow::getDesktopWindowStyleFlags() & ~juce::ComponentPeer::windowAppearsOnTaskbar;
+}
+
+//==============================================================================
+PluginPanel::PluginPanel(juce::AudioProcessor* processor, Track* track, PanelHost& hostToUse)
+    : audioProcessor(processor), channelTrack(track), host(hostToUse)
+{
+    shell = std::make_unique<PluginShell>(processor, track);
+    panel = std::make_unique<PanelWindow>(processor != nullptr ? processor->getName()
+                                                               : (track != nullptr ? track->getName() : TRANS("Channel")),
+                                          Icon::plug);
+    panel->setContent(shell.get());
+    panel->onCloseRequested = [this]
+    {
+        panel->setVisible(false);
+
+        if (onClose)
+            onClose(*this);
+    };
+
+    shell->onPageChanged = [this] { fitToShell(true); };
+    host.addFloatingPanel(*panel);
+    fitToShell(false);
+}
+
+PluginPanel::~PluginPanel()
+{
+    host.removeFloatingPanel(*panel);
+    panel->setContent(nullptr);
+    panel.reset();
+    shell.reset();
+}
+
+bool PluginPanel::opensInApp(juce::AudioProcessor* processor)
+{
+    if (processor == nullptr)
+        return true;
+
+    const auto* instance = dynamic_cast<juce::AudioPluginInstance*>(processor);
+    // DJR's own: everything on their pages is drawn by this app.
+    return instance != nullptr && instance->getPluginDescription().pluginFormatName == "DJR";
+}
+
+juce::AudioProcessor* PluginPanel::getProcessor() noexcept
+{
+    return audioProcessor;
+}
+
+Track* PluginPanel::getTrack() noexcept
+{
+    return channelTrack;
+}
+
+void PluginPanel::present()
+{
+    panel->setVisible(true);
+
+    if (panel->isRolledUp())
+        panel->setRolledUp(false);
+
+    panel->toFront(true);
+}
+
+void PluginPanel::fitToShell(bool keepPosition)
+{
+    const auto minimum = shell->getMinimumBounds();
+    panel->setMinimumContentSize(minimum.getWidth(), minimum.getHeight());
+
+    if (panel->isMaximised())
+        return;
+
+    const auto wanted = shell->getPreferredBounds();
+    panel->setContentSize(wanted.getWidth(), wanted.getHeight());
+
+    const auto area = host.getLocalBounds();
+
+    if (area.isEmpty())
+        return;
+
+    // Never bigger than the workspace: the page scrolls or squeezes, the
+    // panel's edges stay where they can be reached.
+    auto bounds = panel->getBounds().withSize(juce::jmin(panel->getWidth(), area.getWidth()),
+                                              juce::jmin(panel->getHeight(), area.getHeight()));
+
+    if (! keepPosition)
+    {
+        // Centred, each one opened after it a step down and to the right, so
+        // two plugins opened in a row do not land exactly on top of each other.
+        const auto step = 26 * ((host.getNumFloatingPanels() - 1) % 6);
+        bounds.setCentre(area.getCentre());
+        bounds.translate(step, step);
+    }
+
+    bounds.setPosition(juce::jlimit(0, juce::jmax(0, area.getWidth() - bounds.getWidth()), bounds.getX()),
+                       juce::jlimit(0, juce::jmax(0, area.getHeight() - bounds.getHeight()), bounds.getY()));
+    panel->setBounds(bounds);
+    panel->setRestoredBounds(bounds);
 }
 
 void PluginWindow::visibilityChanged()

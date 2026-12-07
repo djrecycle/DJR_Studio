@@ -1,5 +1,9 @@
 #include "AudioEditorProcessor.h"
 
+#include <algorithm>
+#include <iterator>
+#include <set>
+
 #include "app/UserPreferences.h"
 
 #include "ui/SampleEditorView.h"
@@ -277,6 +281,19 @@ void AudioEditorProcessor::toggleCapture()
         return;
     }
 
+    // The audio on screen lives in the clip between takes; a take continues
+    // it, so it goes back into the store first.
+    if (capturedClip != nullptr && capture.getNumCapturedSamples() == 0)
+    {
+        int first = 0;
+        int length = 0;
+        capturedClip->getPlayedRegion(first, length);
+        juce::AudioBuffer<float> onScreen;
+
+        if (length > 0 && capturedClip->copySamples(first, length, onScreen))
+            capture.adopt(onScreen, length, capturedClip->getClipSampleRate());
+    }
+
     capture.start();
     editedName = TRANS("Capture");
     // A new take is a new file: overwriting the one the last save wrote would
@@ -328,10 +345,27 @@ int AudioEditorProcessor::getRebuildIntervalMs() const noexcept
 
 void AudioEditorProcessor::rebuildClip()
 {
-    capturedClip = AudioClip::createFromBuffer(editedName.isNotEmpty() ? editedName : TRANS("Capture"),
-                                               capture.getAudio(),
-                                               capture.getNumCapturedSamples(),
-                                               capture.getSampleRate());
+    const auto name = editedName.isNotEmpty() ? editedName : TRANS("Capture");
+
+    // While a take grows the store keeps growing too, so the clip is a copy of
+    // it so far. Once it has stopped the audio moves over instead: two copies
+    // of a four-minute file is 80 MB more than this editor needs.
+    if (capture.isCapturing())
+    {
+        installClip(AudioClip::createFromBuffer(name, capture.getAudio(), capture.getNumCapturedSamples(),
+                                                capture.getSampleRate()));
+        return;
+    }
+
+    const auto rate = capture.getSampleRate();
+    installClip(AudioClip::createFromSharedBuffer(name,
+                                                  std::make_shared<const juce::AudioBuffer<float>>(capture.releaseAudio()),
+                                                  rate));
+}
+
+void AudioEditorProcessor::installClip(std::unique_ptr<AudioClip> clip)
+{
+    capturedClip = std::move(clip);
     lastRebuildMs = juce::Time::getMillisecondCounter();
     audioNeedsWriting = true;
     ++captureVersion;
@@ -553,16 +587,122 @@ AudioEditorProcessor::UndoStep AudioEditorProcessor::currentStep(const juce::Str
         int first = 0;
         int length = 0;
         capturedClip->getPlayedRegion(first, length);
-        juce::AudioBuffer<float> audio;
+        step.sampleRate = capturedClip->getClipSampleRate();
 
-        if (length > 0 && capturedClip->copySamples(first, length, audio))
+        // The clip's own buffer when it plays all of it, which is the usual
+        // case: a clip's buffer is never written to, so sharing it is safe and
+        // costs nothing until an edit replaces it.
+        auto shared = capturedClip->getSharedSamples();
+
+        if (shared != nullptr && first == 0 && length == shared->getNumSamples())
         {
-            step.audio = std::make_shared<const juce::AudioBuffer<float>>(std::move(audio));
-            step.sampleRate = capturedClip->getClipSampleRate();
+            step.audio = std::move(shared);
+        }
+        else
+        {
+            juce::AudioBuffer<float> audio;
+
+            if (length > 0 && capturedClip->copySamples(first, length, audio))
+                step.audio = std::make_shared<const juce::AudioBuffer<float>>(std::move(audio));
         }
     }
 
     return step;
+}
+
+void AudioEditorProcessor::compact(UndoStep& below, const UndoStep& above)
+{
+    if (above.audio == nullptr || above.partial)
+        return;
+
+    if (below.audio != nullptr && ! below.partial && below.audio != above.audio
+        && below.audio->getNumChannels() == above.audio->getNumChannels()
+        && juce::approximatelyEqual(below.sampleRate, above.sampleRate))
+    {
+        const auto& older = *below.audio;
+        const auto& newer = *above.audio;
+        const auto channels = older.getNumChannels();
+        const auto shorter = juce::jmin(older.getNumSamples(), newer.getNumSamples());
+
+        // Per channel, the shortest run counts: a sample is shared only
+        // when every channel has it.
+        int start = shorter;
+
+        for (int channel = 0; channel < channels; ++channel)
+        {
+            const auto* a = older.getReadPointer(channel);
+            const auto* b = newer.getReadPointer(channel);
+            start = juce::jmin(start, static_cast<int>(std::mismatch(a, a + start, b).first - a));
+        }
+
+        int end = shorter - start;
+
+        for (int channel = 0; channel < channels; ++channel)
+        {
+            const std::reverse_iterator<const float*> a(older.getReadPointer(channel) + older.getNumSamples());
+            const std::reverse_iterator<const float*> b(newer.getReadPointer(channel) + newer.getNumSamples());
+            end = juce::jmin(end, static_cast<int>(std::mismatch(a, a + end, b).first - a));
+        }
+
+        const auto changed = older.getNumSamples() - start - end;
+
+        // Worth it only when something is shared; a step that changed
+        // everything stays whole.
+        if (start + end > 0)
+        {
+            auto part = std::make_shared<juce::AudioBuffer<float>>(channels, changed);
+
+            for (int channel = 0; channel < channels; ++channel)
+                if (changed > 0)
+                    part->copyFrom(channel, 0, older, channel, start, changed);
+
+            below.audio = std::move(part);
+            below.partial = true;
+            below.keptStart = start;
+            below.keptEnd = end;
+            below.baseLength = newer.getNumSamples();
+        }
+    }
+}
+
+void AudioEditorProcessor::pushStep(std::vector<UndoStep>& stack, UndoStep step)
+{
+    // The step under the new one is only ever brought back right after the
+    // new one has been - so the new one's audio is exactly what it will be
+    // rebuilt from, and all it needs to keep is what differs.
+    if (! stack.empty())
+        compact(stack.back(), step);
+
+    stack.push_back(std::move(step));
+}
+
+std::shared_ptr<const juce::AudioBuffer<float>> AudioEditorProcessor::wholeAudio(const UndoStep& step, const UndoStep& above)
+{
+    if (! step.partial)
+        return step.audio;
+
+    if (step.audio == nullptr || above.audio == nullptr || above.partial
+        || above.audio->getNumSamples() != step.baseLength
+        || above.audio->getNumChannels() != step.audio->getNumChannels())
+        return nullptr;
+
+    const auto& base = *above.audio;
+    const auto& part = *step.audio;
+    const auto channels = part.getNumChannels();
+    const auto changed = part.getNumSamples();
+    auto whole = std::make_shared<juce::AudioBuffer<float>>(channels, step.keptStart + changed + step.keptEnd);
+
+    for (int channel = 0; channel < channels; ++channel)
+    {
+        whole->copyFrom(channel, 0, base, channel, 0, step.keptStart);
+
+        if (changed > 0)
+            whole->copyFrom(channel, step.keptStart, part, channel, 0, changed);
+
+        whole->copyFrom(channel, step.keptStart + changed, base, channel, base.getNumSamples() - step.keptEnd, step.keptEnd);
+    }
+
+    return whole;
 }
 
 void AudioEditorProcessor::restoreStep(const UndoStep& step)
@@ -576,19 +716,24 @@ void AudioEditorProcessor::restoreStep(const UndoStep& step)
     }
 
     editedName = step.editedName;
-    capture.adopt(*step.audio, step.audio->getNumSamples(), step.sampleRate);
+    // Straight into a clip, sharing the step's buffer: the store is only for
+    // a take, which fills it again when it starts.
+    capture.clear();
     // A new file for it, as for a new take: one on the timeline may still be
     // playing the file the last save wrote.
     savedAudioFileName = {};
-    rebuildClip();
+    stopTimer();
+    installClip(AudioClip::createFromSharedBuffer(editedName.isNotEmpty() ? editedName : TRANS("Capture"),
+                                                  step.audio, step.sampleRate));
 }
 
 void AudioEditorProcessor::pushUndo(const juce::String& name)
 {
-    undoSteps.push_back(currentStep(name));
+    pushStep(undoSteps, currentStep(name));
     redoSteps.clear();
 
     // Within the budget, oldest first - but the step just taken always stays.
+    // The oldest is a difference from the one above it, which does not need it.
     size_t total = 0;
 
     for (const auto& step : undoSteps)
@@ -611,28 +756,68 @@ juce::String AudioEditorProcessor::getRedoName() const
     return redoSteps.empty() ? juce::String() : redoSteps.back().name;
 }
 
-bool AudioEditorProcessor::undo()
+bool AudioEditorProcessor::stepAcross(std::vector<UndoStep>& from, std::vector<UndoStep>& to)
 {
-    if (undoSteps.empty() || capture.isCapturing())
+    if (from.empty() || capture.isCapturing())
         return false;
 
-    auto step = std::move(undoSteps.back());
-    undoSteps.pop_back();
-    redoSteps.push_back(currentStep(step.name));
+    auto now = currentStep(from.back().name);
+    auto step = from.back();
+
+    // A partial step is the difference from the audio as it is now.
+    if (step.partial)
+    {
+        auto whole = wholeAudio(step, now);
+
+        if (whole == nullptr)
+        {
+            // Not the audio it was taken against, which should not happen:
+            // refused rather than rebuilt into something that never existed.
+            jassertfalse;
+            return false;
+        }
+
+        step.audio = std::move(whole);
+        step.partial = false;
+    }
+
+    from.pop_back();
+    pushStep(to, std::move(now));
     restoreStep(step);
     return true;
 }
 
+bool AudioEditorProcessor::undo()
+{
+    return stepAcross(undoSteps, redoSteps);
+}
+
 bool AudioEditorProcessor::redo()
 {
-    if (redoSteps.empty() || capture.isCapturing())
-        return false;
+    return stepAcross(redoSteps, undoSteps);
+}
 
-    auto step = std::move(redoSteps.back());
-    redoSteps.pop_back();
-    undoSteps.push_back(currentStep(step.name));
-    restoreStep(step);
-    return true;
+size_t AudioEditorProcessor::getHeldAudioBytes() const
+{
+    std::set<const void*> counted;
+    size_t total = 0;
+
+    auto add = [&] (const juce::AudioBuffer<float>* buffer)
+    {
+        if (buffer != nullptr && counted.insert(buffer).second)
+            total += static_cast<size_t>(buffer->getNumChannels()) * static_cast<size_t>(buffer->getNumSamples()) * sizeof(float);
+    };
+
+    if (capturedClip != nullptr)
+        add(capturedClip->getSharedSamples().get());
+
+    add(&capture.getAudio());
+
+    for (const auto* stack : { &undoSteps, &redoSteps })
+        for (const auto& step : *stack)
+            add(step.audio.get());
+
+    return total;
 }
 
 double AudioEditorProcessor::getTailLengthSeconds() const
@@ -748,25 +933,22 @@ void AudioEditorProcessor::adoptAudio(const juce::AudioBuffer<float>& source,
 
 void AudioEditorProcessor::commitClipEdits()
 {
-    // Normalise and reverse rewrite the clip, not the buffer the clip was built
-    // from. Copying the result back keeps one answer to "what is being edited",
-    // so a capture started afterwards appends to the audio on screen rather
-    // than to the version before the edit.
-    auto* clip = capturedClip.get();
-
-    if (clip == nullptr)
+    // The clip is the one copy of the audio between takes - a take puts it
+    // back in the store when it starts - so there is nothing to copy back.
+    // Only a store that somehow still holds audio is let go of: it would be
+    // the version from before the edit.
+    if (capturedClip == nullptr || capture.isCapturing())
         return;
 
-    int first = 0;
-    int length = 0;
-    clip->getPlayedRegion(first, length);
+    if (capture.getNumCapturedSamples() > 0)
+        capture.releaseAudio();
 
-    juce::AudioBuffer<float> edited;
+    // The step this edit made is undone from the audio as it is now, so it can
+    // shrink to what the edit changed straight away, rather than holding the
+    // whole of the audio from before until the next edit comes along.
+    if (! undoSteps.empty())
+        compact(undoSteps.back(), currentStep({}));
 
-    if (length <= 0 || ! clip->copySamples(first, length, edited))
-        return;
-
-    capture.adopt(edited, length, clip->getClipSampleRate());
     audioNeedsWriting = true;
 }
 

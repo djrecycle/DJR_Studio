@@ -114,6 +114,21 @@ void SampleCapture::adopt(const juce::AudioBuffer<float>& source, int numSamples
     capturedSamples = length;
 }
 
+juce::AudioBuffer<float> SampleCapture::releaseAudio()
+{
+    jassert(! isCapturing());
+
+    // Exactly the captured length: a store grown in steps has room past the
+    // end, and that room would otherwise be carried along for nothing.
+    if (store.getNumSamples() != capturedSamples)
+        store.setSize(store.getNumChannels(), capturedSamples, true, false, false);
+
+    juce::AudioBuffer<float> audio(std::move(store));
+    store = juce::AudioBuffer<float>(audio.getNumChannels(), 0);
+    capturedSamples = 0;
+    return audio;
+}
+
 void SampleCapture::captureBlock(const juce::AudioBuffer<float>& buffer) noexcept
 {
     if (! capturing.load(std::memory_order_acquire))

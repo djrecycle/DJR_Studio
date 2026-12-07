@@ -52,6 +52,37 @@ PanelWindow& PanelHost::addPanel(const juce::String& panelId,
     return *panel;
 }
 
+void PanelHost::addFloatingPanel(PanelWindow& panel)
+{
+    if (floatingPanels.contains(&panel))
+        return;
+
+    floatingPanels.add(&panel);
+    panel.onBroughtToFront = [] (PanelWindow& source) { source.toFront(false); };
+    panel.onSnap = [this] (const PanelWindow& source, juce::Rectangle<int> bounds, PanelWindow::SnapEdges edges)
+    {
+        juce::Array<SnapGuide> found;
+        const auto snapped = snapPanelBounds(source, bounds, edges, &found);
+        showSnapGuides(found);
+        return snapped;
+    };
+    panel.addMouseListener(this, true);
+    addAndMakeVisible(panel);
+}
+
+void PanelHost::removeFloatingPanel(PanelWindow& panel)
+{
+    if (! floatingPanels.contains(&panel))
+        return;
+
+    panel.removeMouseListener(this);
+    panel.onSnap = nullptr;
+    panel.onBroughtToFront = nullptr;
+    floatingPanels.removeFirstMatchingValue(&panel);
+    removeChildComponent(&panel);
+    showSnapGuides({});
+}
+
 PanelWindow* PanelHost::findPanel(const juce::String& panelId) const
 {
     const auto index = panelIds.indexOf(panelId);
@@ -448,10 +479,27 @@ void PanelHost::resized()
         else
             keepPanelOnScreen(*panel);
     }
+
+    for (auto* panel : floatingPanels)
+    {
+        if (panel->isMaximised())
+            panel->setBounds(getLocalBounds());
+        else
+            keepPanelOnScreen(*panel);
+    }
 }
 
 void PanelHost::mouseDown(const juce::MouseEvent& event)
 {
+    for (auto* panel : floatingPanels)
+    {
+        if (event.eventComponent == panel || panel->isParentOf(event.eventComponent))
+        {
+            panel->toFront(false);
+            return;
+        }
+    }
+
     for (auto* panel : panels)
     {
         if (event.eventComponent == panel || panel->isParentOf(event.eventComponent))

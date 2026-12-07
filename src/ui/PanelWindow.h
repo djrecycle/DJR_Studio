@@ -44,6 +44,10 @@ public:
     juce::Rectangle<int> getRestoredBounds() const noexcept;
 
     juce::Rectangle<int> getContentBounds() const;
+    /** Sizes the panel so that its content gets `width` by `height`. */
+    void setContentSize(int width, int height);
+    /** The smallest the content may be dragged to. */
+    void setMinimumContentSize(int width, int height);
     juce::String getPanelTitle() const;
 
     /** Which edges a drag is moving: all four when the whole panel moves,

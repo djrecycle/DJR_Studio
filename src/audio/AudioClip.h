@@ -39,6 +39,13 @@ public:
                                                        const juce::AudioBuffer<float>& source,
                                                        int numSamples,
                                                        double sampleRate);
+    /** The same, from audio that is already in memory and will not change -
+        nothing is copied, the clip shares the buffer. One or two channels;
+        nullptr for an empty buffer.
+    */
+    static std::unique_ptr<AudioClip> createFromSharedBuffer(const juce::String& name,
+                                                             std::shared_ptr<const juce::AudioBuffer<float>> audio,
+                                                             double sampleRate);
 
     const juce::String& getName() const noexcept;
     const juce::File& getFile() const noexcept;
