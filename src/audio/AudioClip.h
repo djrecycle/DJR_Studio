@@ -148,9 +148,25 @@ public:
     */
     enum class SampleEdit
     {
-        normalise,  ///< lifts the loudest sample in the region to full scale
-        reverse,    ///< plays the region backwards
-        silence     ///< clears the region to silence, keeping its length
+        normalise,     ///< lifts the loudest sample in the region to full scale
+        reverse,       ///< plays the region backwards
+        silence,       ///< clears the region to silence, keeping its length
+        amplify,       ///< louder or quieter by EditParams::amount dB
+        fadeIn,        ///< up from silence; EditParams::option 0 linear, 1 smooth
+        fadeOut,       ///< down to silence; the same shapes
+        removeDc,      ///< each channel moved to average zero
+        declick,       ///< clicks drawn over with the wave around them
+        swapChannels,  ///< left and right change places
+        mono,          ///< every channel their average
+        noise          ///< noise at EditParams::amount dB; option 0 white, 1 pink; seeded
+    };
+
+    /** What an edit needs besides where: how much, which kind, which noise. */
+    struct EditParams
+    {
+        float amount = 0.0f;   ///< dB: amplify's gain, noise's level
+        int option = 0;        ///< fade shape, noise colour
+        juce::int64 seed = 0;  ///< noise; 0 picks one when the edit is made
     };
 
     /** One edit and the part of the source it was applied to, in source
@@ -161,7 +177,12 @@ public:
         SampleEdit edit = SampleEdit::normalise;
         double offsetSeconds = 0.0;
         double lengthSeconds = 0.0;
+        EditParams params;
     };
+
+    /** The name an edit is saved under, and back. */
+    static juce::String getSampleEditName(SampleEdit edit);
+    static SampleEdit getSampleEditFromName(const juce::String& name);
 
     /** Applies `edit` to the part of the source this clip plays.
 
@@ -173,6 +194,8 @@ public:
     bool applySampleEdit(SampleEdit edit);
     /** The same, on `numSamples` source samples from `firstSample` - a
         selection - clamped to the part the clip plays. */
+    bool applySampleEdit(SampleEdit edit, int firstSample, int numSamples, const EditParams& params);
+    bool canApplySampleEdit(SampleEdit edit, int firstSample, int numSamples, const EditParams& params) const;
     bool applySampleEdit(SampleEdit edit, int firstSample, int numSamples);
     bool canApplySampleEdit(SampleEdit edit, int firstSample, int numSamples) const;
 
@@ -295,7 +318,10 @@ private:
         no fades swapped. Reopening a project replays through here, because the
         record and the swapped fades were both already saved.
     */
-    bool editSamples(SampleEdit edit, double offsetSeconds, double lengthSeconds);
+    bool editSamples(SampleEdit edit, double offsetSeconds, double lengthSeconds, const EditParams& params);
+    /** Whether `edit` would change [first, first + length) of `audio`. */
+    static bool wouldChange(const juce::AudioBuffer<float>& audio, double sampleRate, SampleEdit edit, int first,
+                            int length, const EditParams& params);
     /** Re-applies the fade limits after the clip's length has changed. */
     void clampFadesToLength() noexcept;
     double getPlaybackRate(double tempoBpm) const noexcept;

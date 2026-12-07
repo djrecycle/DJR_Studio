@@ -51,6 +51,7 @@ enum class Icon
     slice,
     marquee,
     zoom,
+    zoomIn,
 
     // Sample editor edits
     cut,
@@ -61,7 +62,17 @@ enum class Icon
     insertSilence,
     zoomSelection,
     normalise,
-    reverse
+    reverse,
+
+    // Sample editor tools
+    amplify,
+    fadeIn,
+    fadeOut,
+    declick,
+    dcCenter,
+    swapChannels,
+    mono,
+    noise
 };
 
 /** Vector icon set matching the SVG shapes used in the DJR_Studio redesign. */

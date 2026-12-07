@@ -94,6 +94,7 @@ set(DJR_ENGINE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/Track.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/AudioTrack.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/AudioClip.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/SampleTools.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/AudioAnalysis.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/TimeStretch.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/BusTrack.cpp
@@ -182,6 +183,7 @@ set(DJR_STUDIO_SOURCES
     src/ui/PianoRollView.cpp
     src/ui/VelocityLane.cpp
     src/ui/StepSequencerView.cpp
+    src/ui/AudioEditorStyle.cpp
     src/ui/SampleEditorView.cpp
     src/ui/PluginBrowserView.cpp
     src/ui/InsertChainPanel.cpp

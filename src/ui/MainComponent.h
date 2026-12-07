@@ -165,6 +165,8 @@ private:
     juce::uint32 seenHardwareNotes = 0;
     juce::int64 appliedPadMap = -1;
     /** The built-in editor already on a track, or nullptr. */
+    /** Detect's "Set project tempo", from the panel or the editor plugin. */
+    void setProjectTempoFromDetection(double bpm);
     AudioEditorProcessor* findBuiltInEditor(int trackIndex);
     /** Hands a clip's audio to the editor and brings its window up. */
     void openClipInBuiltInEditor(AudioEditorProcessor& editor, int trackIndex, int clipIndex);

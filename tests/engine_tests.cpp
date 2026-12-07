@@ -44,6 +44,7 @@
 #include "ui/PianoRollView.h"
 #include "plugins/AudioEditorProcessor.h"
 #include "ui/SampleEditorView.h"
+#include "audio/SampleTools.h"
 #include "plugins/Lv2TtlInspector.h"
 #include "plugins/Lv2UiLibraryPinning.h"
 #include "plugins/PluginDialogGuard.h"
@@ -1602,6 +1603,364 @@ int main()
         roll.setGhostNotesVisible(false);
         check(! roll.areGhostNotesVisible(), "ghost notes: can be hidden");
         check(clip.getNotesSnapshot().isEmpty(), "ghost notes: never become notes of this pattern");
+    }
+
+    // --- Sample editor tools: amplify, fades, DC, declick, channels, noise ---
+    {
+        namespace tools = djr::SampleTools;
+        constexpr double rate = 44100.0;
+        juce::AudioBuffer<float> audio(2, 4410);
+        const auto refill = [&]
+        {
+            for (int i = 0; i < audio.getNumSamples(); ++i)
+            {
+                audio.setSample(0, i, 0.25f);
+                audio.setSample(1, i, -0.5f);
+            }
+        };
+
+        refill();
+        tools::amplify(audio, 100, 100, 6.0206f);
+        check(std::abs(audio.getSample(0, 150) - 0.5f) < 1.0e-4f && std::abs(audio.getSample(1, 150) + 1.0f) < 1.0e-4f
+                  && audio.getSample(0, 99) == 0.25f && audio.getSample(0, 200) == 0.25f,
+              "sample tools amplify: +6 dB doubles the stretch, and nothing outside it");
+
+        refill();
+        tools::fade(audio, 1000, 1001, true, tools::FadeShape::linear);
+        check(audio.getSample(0, 1000) == 0.0f && std::abs(audio.getSample(0, 1500) - 0.125f) < 1.0e-3f
+                  && std::abs(audio.getSample(0, 2000) - 0.25f) < 1.0e-6f && audio.getSample(0, 999) == 0.25f,
+              "sample tools fade in: from silence at its start to full level at its end, a straight ramp");
+        refill();
+        tools::fade(audio, 1000, 1001, false, tools::FadeShape::smooth);
+        check(std::abs(audio.getSample(0, 1000) - 0.25f) < 1.0e-6f && audio.getSample(0, 2000) == 0.0f
+                  && std::abs(audio.getSample(0, 1500) - 0.125f) < 1.0e-3f && audio.getSample(0, 1100) > 0.24f,
+              "sample tools fade out: smooth eases off full level before it falls");
+
+        refill();
+        check(tools::hasDcOffset(audio, 0, 4410), "sample tools DC: an offset is seen");
+        tools::removeDcOffset(audio, 0, 4410);
+        check(! tools::hasDcOffset(audio, 0, 4410) && std::abs(audio.getSample(0, 7)) < 1.0e-6f,
+              "sample tools DC: and taken away, each channel to average zero");
+
+        juce::AudioBuffer<float> sine(1, 44100), clean(1, 44100);
+        for (int i = 0; i < 44100; ++i)
+            clean.setSample(0, i, 0.5f * std::sin(juce::MathConstants<float>::twoPi * 440.0f * static_cast<float>(i) / 44100.0f));
+        sine.makeCopyOf(clean);
+        check(tools::findClicks(sine, 0, 44100, rate) == 0, "sample tools declick: a clean sine has no clicks");
+        sine.setSample(0, 5000, sine.getSample(0, 5000) + 0.6f);
+        sine.setSample(0, 20000, sine.getSample(0, 20000) - 0.7f);
+        for (int i = 30000; i < 30003; ++i)
+            sine.setSample(0, i, sine.getSample(0, i) + 0.5f);
+        check(tools::findClicks(sine, 0, 44100, rate) == 3, "sample tools declick: three clicks found in it");
+        auto worst = 0.0f;
+        const auto repaired = tools::removeClicks(sine, 0, 44100, rate);
+        for (int i = 0; i < 44100; ++i)
+            worst = juce::jmax(worst, std::abs(sine.getSample(0, i) - clean.getSample(0, i)));
+        check(repaired == 3 && worst < 0.02f, "sample tools declick: drawn over, back to within 0.02 of the sine");
+        // A hit out of silence - a snare's burst, a kick's thump - is a sound, not a click.
+        juce::AudioBuffer<float> hits(1, 44100);
+        hits.clear();
+        juce::Random burst(7);
+        for (int i = 1000; i < 5000; ++i)
+            hits.setSample(0, i, (burst.nextFloat() * 2.0f - 1.0f) * 0.5f * std::exp(-(i - 1000) / 900.0f));
+        for (int i = 20000; i < 44100; ++i)
+            hits.setSample(0, i, 0.9f * std::sin(juce::MathConstants<float>::twoPi * 55.0f * (i - 20000) / 44100.0f)
+                                     * std::exp(-(i - 20000) / 4000.0f));
+        check(tools::findClicks(hits, 0, 44100, rate) == 0, "sample tools declick: drum hits out of silence are left alone");
+
+        refill();
+        check(tools::channelsDiffer(audio, 0, 10), "sample tools channels: left and right differ");
+        tools::swapChannels(audio, 0, 10);
+        check(audio.getSample(0, 5) == -0.5f && audio.getSample(1, 5) == 0.25f && audio.getSample(0, 10) == 0.25f,
+              "sample tools swap: left and right change places in the stretch");
+        tools::mixToMono(audio, 0, 10);
+        check(audio.getSample(0, 5) == -0.125f && audio.getSample(1, 5) == -0.125f && ! tools::channelsDiffer(audio, 0, 10),
+              "sample tools mono: both channels their average");
+
+        juce::AudioBuffer<float> white(2, 8000), again(2, 8000), pink(2, 8000);
+        white.clear(); again.clear(); pink.clear();
+        tools::fillNoise(white, 1000, 6000, -6.0f, tools::NoiseColour::white, 42);
+        tools::fillNoise(again, 1000, 6000, -6.0f, tools::NoiseColour::white, 42);
+        tools::fillNoise(pink, 1000, 6000, -6.0f, tools::NoiseColour::pink, 42);
+        auto same = true;
+        for (int i = 0; i < 8000; ++i)
+            same = same && white.getSample(0, i) == again.getSample(0, i) && white.getSample(1, i) == again.getSample(1, i);
+        const auto peakOf = [] (const juce::AudioBuffer<float>& b) { return juce::jmax(b.getMagnitude(0, 0, 8000), b.getMagnitude(1, 0, 8000)); };
+        check(same && std::abs(peakOf(white) - 0.501f) < 0.01f && white.getMagnitude(0, 0, 1000) == 0.0f
+                  && white.getMagnitude(0, 7000, 1000) == 0.0f && white.getRMSLevel(0, 1000, 6000) > 0.1f,
+              "sample tools noise: fills only the stretch, peaking at the level, the same for the same seed");
+        // Pink leans low: the sample-to-sample change is far smaller than white's.
+        const auto roughness = [] (const juce::AudioBuffer<float>& b)
+        {
+            double sum = 0.0;
+            for (int i = 1001; i < 7000; ++i)
+                sum += std::abs(b.getSample(0, i) - b.getSample(0, i - 1));
+            return sum;
+        };
+        check(std::abs(peakOf(pink) - 0.501f) < 0.01f && roughness(pink) < 0.5 * roughness(white),
+              "sample tools noise: pink is smoother than white at the same peak");
+
+        // Through a clip: kept as edits, replayed the same over the original.
+        juce::AudioBuffer<float> source(2, 44100);
+        source.makeCopyOf(audio.getNumSamples() > 0 ? juce::AudioBuffer<float>(2, 44100) : audio);
+        for (int i = 0; i < 44100; ++i)
+        {
+            source.setSample(0, i, 0.3f * std::sin(static_cast<float>(i) * 0.05f) + 0.1f);
+            source.setSample(1, i, 0.2f * std::sin(static_cast<float>(i) * 0.03f));
+        }
+        auto clip = djr::AudioClip::createFromBuffer("tools", source, 44100, rate);
+        using Edit = djr::AudioClip::SampleEdit;
+        check(! clip->canApplySampleEdit(Edit::amplify, 0, 44100, { 0.0f, 0, 0 })
+                  && clip->canApplySampleEdit(Edit::amplify, 0, 44100, { -3.0f, 0, 0 }),
+              "audio clip tools: amplify by nothing is not offered");
+        check(clip->applySampleEdit(Edit::amplify, 0, 22050, { -6.0f, 0, 0 }) && clip->applySampleEdit(Edit::removeDc, 0, 44100)
+                  && clip->applySampleEdit(Edit::fadeIn, 0, 4410, { 0.0f, 1, 0 }) && clip->applySampleEdit(Edit::swapChannels, 100, 1000)
+                  && clip->applySampleEdit(Edit::mono, 30000, 1000) && clip->applySampleEdit(Edit::noise, 40000, 2000, { -12.0f, 1, 0 }),
+              "audio clip tools: each edit applies to its part");
+        const auto edits = clip->getSampleEdits();
+        check(edits.size() == 6 && edits[5].params.seed != 0 && edits[0].params.amount == -6.0f && edits[2].params.option == 1,
+              "audio clip tools: the records keep the amounts, the shape and the noise's seed");
+
+        auto reopened = djr::AudioClip::createFromBuffer("tools", source, 44100, rate);
+        reopened->applyStateFromVar(clip->toVar());
+        auto identical = reopened->getSampleEdits().size() == 6;
+        for (int i = 0; i < 44100 && identical; i += 7)
+        {
+            float a0 = 0, a1 = 0, b0 = 0, b1 = 0;
+            clip->getSampleRange(0, i, 1, a0, a1);
+            reopened->getSampleRange(0, i, 1, b0, b1);
+            identical = a0 == b0;
+            clip->getSampleRange(1, i, 1, a0, a1);
+            reopened->getSampleRange(1, i, 1, b0, b1);
+            identical = identical && a0 == b0;
+        }
+        check(identical, "audio clip tools: a saved project replays them to the same samples, noise included");
+    }
+
+    // --- Sample editor tools through the editor: buttons, undo steps ---------
+    {
+        juce::AudioBuffer<float> stereo(2, 1000);
+        for (int i = 0; i < 1000; ++i)
+        {
+            stereo.setSample(0, i, 0.25f);
+            stereo.setSample(1, i, -0.25f);
+        }
+        auto clip = djr::AudioClip::createFromBuffer("tools", stereo, 1000, 1000.0);
+        djr::SampleEditorView view;
+        view.setSize(980, 400);
+        juce::StringArray steps;
+        view.setBeforeEditCallback([&] (const juce::String& name) { steps.add(name); });
+        view.setClipSource([&] { return clip.get(); }, "tools");
+        view.setSnapToZeroCrossings(false);
+        const auto at = [&] (int channel, int index)
+        {
+            float lo = 0, hi = 0;
+            clip->getSampleRange(channel, index, 1, lo, hi);
+            return lo;
+        };
+
+        view.setSelection(100, 200);
+        check(view.amplifyBy(6.0206f) && std::abs(at(0, 150) - 0.5f) < 1.0e-4f && at(0, 250) == 0.25f && steps.size() == 1
+                  && steps[0] == "Amplify",
+              "sample editor amplify: the selection, by the dB asked, one undo step");
+        view.setSelection(0, 0);
+        check(view.perform(djr::SampleEditorView::Command::fadeOut) && at(0, 999) == 0.0f && at(0, 0) > 0.24f,
+              "sample editor fade out: with nothing selected, all of it");
+        view.setSelection(300, 400);
+        check(view.perform(djr::SampleEditorView::Command::swapChannels) && at(0, 350) < 0.0f && at(1, 350) > 0.0f,
+              "sample editor swap: left and right change places in the selection");
+        check(view.perform(djr::SampleEditorView::Command::mono) && std::abs(at(0, 350) - at(1, 350)) < 1.0e-7f
+                  && ! view.perform(djr::SampleEditorView::Command::mono),
+              "sample editor mono: the channels become one, and Mono again has nothing to do");
+        const auto before = steps.size();
+        check(! view.perform(djr::SampleEditorView::Command::declick) && steps.size() == before,
+              "sample editor declick: nothing to find, no undo step");
+        view.setSelection(500, 600);
+        check(view.generateNoise(-12.0f, true) && clip->getNumSourceSamples() == 1000
+                  && std::abs(juce::jmax(std::abs(at(0, 550)), 0.0f)) <= 0.252f,
+              "sample editor noise: fills the selection, keeping the length");
+        view.setSelection(700, 700);
+        check(view.generateNoise(-12.0f, false) && clip->getNumSourceSamples() == 2000 && view.getSelectionStart() == 700
+                  && view.getSelectionEnd() == 1700,
+              "sample editor noise: with only a cursor, a second of it goes in there and is selected");
+
+        auto monoClip = djr::AudioClip::createFromBuffer("mono", stereo, 1000, 1000.0);
+        juce::AudioBuffer<float> one(1, 1000);
+        one.clear();
+        auto single = djr::AudioClip::createFromBuffer("one", one, 1000, 1000.0);
+        view.setClipSource([&] { return single.get(); }, "one");
+        check(! view.canPerform(djr::SampleEditorView::Command::swapChannels) && ! view.canPerform(djr::SampleEditorView::Command::mono),
+              "sample editor: swap and mono are not offered for mono audio");
+        view.setClipSource([&] { return monoClip.get(); }, "mono");
+    }
+
+    // --- Sample editor shortcuts, as JUCE delivers them on Linux --------------
+    {
+        // Ctrl+letter arrives as the lower-case key with a control character
+        // for text (Ctrl+C: 'c', 0x03); Delete and Insert as extended keys.
+        const auto ctrl = [] (char letter)
+        {
+            return juce::KeyPress(letter, juce::ModifierKeys::ctrlModifier, static_cast<juce::juce_wchar>(letter - 'a' + 1));
+        };
+        juce::AudioBuffer<float> ramp(1, 1000);
+        for (int i = 0; i < 1000; ++i)
+            ramp.setSample(0, i, (i + 1) / 1000.0f);
+        auto clip = djr::AudioClip::createFromBuffer("keys", ramp, 1000, 1000.0);
+        djr::SampleEditorView view;
+        view.setSize(980, 400);
+        view.setClipSource([&] { return clip.get(); }, "keys");
+        view.setSnapToZeroCrossings(false);
+        auto undone = 0;
+        view.setUndoCallbacks([&] { ++undone; }, [] {}, [] { return true; }, [] { return true; });
+
+        view.setSelection(100, 200);
+        check(view.keyPressed(ctrl('c')) && djr::SampleEditorView::getClipboard().getNumSamples() == 100,
+              "sample editor keys: Ctrl+C copies");
+        check(view.keyPressed(ctrl('x')) && clip->getNumSourceSamples() == 900, "sample editor keys: Ctrl+X cuts");
+        check(view.keyPressed(ctrl('v')) && clip->getNumSourceSamples() == 1000, "sample editor keys: Ctrl+V pastes");
+        check(view.keyPressed(ctrl('a')) && view.getSelectionStart() == 0 && view.getSelectionEnd() == 1000,
+              "sample editor keys: Ctrl+A selects all");
+        view.setSelection(0, 100);
+        check(view.keyPressed(juce::KeyPress(juce::KeyPress::deleteKey)) && clip->getNumSourceSamples() == 900,
+              "sample editor keys: Delete deletes the selection");
+        view.setSelection(0, 0);
+        check(view.keyPressed(juce::KeyPress(juce::KeyPress::insertKey)) && clip->getNumSourceSamples() == 1900,
+              "sample editor keys: Insert puts in silence");
+        check(view.keyPressed(ctrl('z')) && undone == 1, "sample editor keys: Ctrl+Z undoes");
+    }
+
+    // --- Sample editor: the design's single-key tools, Detect, export -------
+    {
+        juce::AudioBuffer<float> wave(2, 4000);
+        for (int i = 0; i < 4000; ++i)
+        {
+            wave.setSample(0, i, 0.25f * std::sin(i * 0.05f));
+            wave.setSample(1, i, 0.25f * std::sin(i * 0.05f) * (i < 2000 ? 1.0f : 0.5f));
+        }
+        auto clip = djr::AudioClip::createFromBuffer("tools", wave, 4000, 4000.0);
+        djr::SampleEditorView view;
+        view.setSize(1000, 540);
+        view.setClipSource([&] { return clip.get(); }, "tools");
+        view.setSnapToZeroCrossings(false);
+
+        const auto peak = [&] (int from, int length)
+        {
+            auto highest = 0.0f;
+            for (int channel = 0; channel < 2; ++channel)
+            {
+                float lo = 0.0f, hi = 0.0f;
+                clip->getSampleRange(channel, from, length, lo, hi);
+                highest = juce::jmax(highest, std::abs(lo), std::abs(hi));
+            }
+            return highest;
+        };
+
+        view.setSelection(0, 4000);
+        check(view.keyPressed(juce::KeyPress('n', {}, 'n')) && std::abs(peak(0, 4000) - 1.0f) < 0.01f,
+              "sample editor keys: N normalizes");
+        view.setSelection(1000, 2000);
+        check(view.keyPressed(juce::KeyPress('s', {}, 's')) && peak(1000, 1000) == 0.0f && peak(0, 1000) > 0.5f,
+              "sample editor keys: S silences the selection");
+        view.setSelection(0, 1000);
+        check(view.keyPressed(juce::KeyPress('f', {}, 'f')) && peak(0, 20) < 0.01f && peak(980, 20) > 0.5f,
+              "sample editor keys: F fades in");
+        view.setSelection(2000, 3000);
+        check(view.keyPressed(juce::KeyPress('F', juce::ModifierKeys::shiftModifier, 'F')) && peak(2980, 20) < 0.01f,
+              "sample editor keys: Shift+F fades out");
+        view.setSelection(3000, 3500);
+        check(view.keyPressed(juce::KeyPress('t', {}, 't')) && clip->getNumSourceSamples() == 500,
+              "sample editor keys: T trims to the selection");
+
+        // R records an empty editor that can record, and stays Reverse
+        // when there is audio.
+        auto recorded = 0;
+        djr::SampleEditorView empty;
+        empty.setSize(1000, 540);
+        empty.setClipSource([] { return static_cast<djr::AudioClip*>(nullptr); }, {});
+        empty.setCaptureCallbacks([&] { ++recorded; }, [] {});
+        check(empty.keyPressed(juce::KeyPress('r', {}, 'r')) && recorded == 1, "sample editor keys: R records when empty");
+        view.setCaptureCallbacks([&] { ++recorded; }, [] {});
+        view.setSelection(0, 0);
+        check(view.keyPressed(juce::KeyPress('r', {}, 'r')) && recorded == 1, "sample editor keys: R reverses audio that is there");
+    }
+
+    // --- Key detection, resampling, writing an export ---------------------
+    {
+        constexpr double rate = 22050.0;
+        // Chords as sines, two seconds each: the notes of a key, the tonic
+        // chord first and last.
+        const auto chords = [&] (std::initializer_list<std::initializer_list<int>> progression)
+        {
+            const auto length = static_cast<int>(progression.size() * 2.0 * rate);
+            juce::AudioBuffer<float> audio(1, length);
+            audio.clear();
+            auto start = 0;
+            for (const auto& chord : progression)
+            {
+                for (const auto note : chord)
+                {
+                    const auto frequency = 440.0 * std::pow(2.0, (note - 69) / 12.0);
+                    for (int i = 0; i < static_cast<int>(2.0 * rate); ++i)
+                        audio.addSample(0, start + i, 0.15f * static_cast<float>(std::sin(2.0 * juce::MathConstants<double>::pi * frequency * i / rate)));
+                }
+                start += static_cast<int>(2.0 * rate);
+            }
+            return audio;
+        };
+
+        const auto cMajor = chords({ { 48, 60, 64, 67 }, { 53, 65, 69, 72 }, { 55, 67, 71, 74 }, { 48, 60, 64, 67 } });
+        const auto keyC = djr::AudioAnalysis::detectKey(cMajor, cMajor.getNumSamples(), rate);
+        check(keyC.tonic == 0 && ! keyC.minor, "key detection: C F G C reads as C major (got " + keyC.getName() + ")");
+
+        const auto aMinor = chords({ { 45, 57, 60, 64 }, { 50, 62, 65, 69 }, { 52, 64, 68, 71 }, { 45, 57, 60, 64 } });
+        const auto keyA = djr::AudioAnalysis::detectKey(aMinor, aMinor.getNumSamples(), rate);
+        check(keyA.tonic == 9 && keyA.minor, "key detection: Am Dm E Am reads as A minor (got " + keyA.getName() + ")");
+
+        juce::AudioBuffer<float> silence(1, 44100);
+        silence.clear();
+        check(djr::AudioAnalysis::detectKey(silence, silence.getNumSamples(), 44100.0).tonic < 0,
+              "key detection: silence has no key");
+
+        // A second of 1 kHz at 44.1 kHz, at 48 kHz: as long, the same pitch.
+        juce::AudioBuffer<float> tone(1, 44100);
+        for (int i = 0; i < 44100; ++i)
+            tone.setSample(0, i, 0.5f * static_cast<float>(std::sin(2.0 * juce::MathConstants<double>::pi * 1000.0 * i / 44100.0)));
+        const auto resampled = djr::SampleTools::resample(tone, 44100.0, 48000.0);
+        auto crossings = 0;
+        for (int i = 1000; i < 47000; ++i)
+            if ((resampled.getSample(0, i - 1) < 0.0f) != (resampled.getSample(0, i) < 0.0f))
+                ++crossings;
+        check(std::abs(resampled.getNumSamples() - 48000) <= 1 && std::abs(crossings - 2 * 958) <= 4,
+              "resample: 44.1 to 48 kHz keeps the length in seconds and the pitch");
+
+        auto loud = tone;
+        djr::SampleTools::normaliseTo(loud, -1.0f);
+        check(std::abs(loud.getMagnitude(0, loud.getNumSamples()) - juce::Decibels::decibelsToGain(-1.0f)) < 1.0e-4f,
+              "normalise: the peak lands at -1 dB");
+
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("djr-export-test");
+        folder.deleteRecursively();
+        const auto readBack = [&] (const juce::File& file, auto&& test)
+        {
+            std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
+            return reader != nullptr && test(*reader);
+        };
+
+        const auto flac = folder.getChildFile("tone.flac");
+        check(djr::SampleTools::writeAudioFile(tone, 44100.0, flac, formats, 32).isEmpty()
+                  && readBack(flac, [] (juce::AudioFormatReader& r) { return r.bitsPerSample == 24 && r.lengthInSamples == 44100 && juce::approximatelyEqual(r.sampleRate, 44100.0); }),
+              "export: FLAC asked for 32 bit is written at 24, the most it holds");
+
+        const auto wav = folder.getChildFile("tone.wav");
+        check(djr::SampleTools::writeAudioFile(resampled, 48000.0, wav, formats, 32).isEmpty()
+                  && readBack(wav, [] (juce::AudioFormatReader& r) { return r.usesFloatingPointData && juce::approximatelyEqual(r.sampleRate, 48000.0); }),
+              "export: WAV at 32 bit is float, at the rate asked for");
+
+        check(djr::SampleTools::writeAudioFile(tone, 44100.0, folder.getChildFile("tone.xyz"), formats, 24).isNotEmpty(),
+              "export: an extension nothing writes is refused, not guessed at");
+        folder.deleteRecursively();
     }
 
     // --- Sample editor: selection, cut / copy / paste, trim, silence --------

@@ -89,11 +89,18 @@ namespace
             {
                 processor.dropOnPlaylistAt(screenPosition);
             });
+            // What arrives while recording, what goes out otherwise.
+            view.setLevelCallback([this] { return processor.takeLevels(processor.isCapturing()); });
+            view.setTitleCallback([this] (const juce::String& name) { processor.setEditedName(name); });
+            view.setFileDropCallback([this] (const juce::File& file) { loadFile(file); });
+
+            if (processor.getTempoCallback())
+                view.setTempoCallback([this] (double bpm) { processor.getTempoCallback()(bpm); });
+
             addAndMakeVisible(view);
-            // Wide enough that the header still has room for the name and for
-            // whatever the last action has to report, once the buttons have
-            // taken their share. At 760 the two were squeezed to an ellipsis.
-            setSize(980, 480);
+            // The design's size: its toolbar, strip and bars, with room for
+            // the waveform between them.
+            setSize(1000, 540);
             followTooltipPreference();
 
             // Ten a second is enough to read a timer by and slow enough that
@@ -125,12 +132,17 @@ namespace
                     if (file == juce::File())
                         return;
 
-                    processor.stopPlayback();
-                    processor.pushUndo(TRANS("Load"));
-                    const auto error = processor.loadFile(file);
-                    view.setNotice(error.isEmpty() ? TRANS("Loaded: ") + file.getFileName() : error);
-                    refreshFromProcessor();
+                    loadFile(file);
                 });
+        }
+
+        void loadFile(const juce::File& file)
+        {
+            processor.stopPlayback();
+            processor.pushUndo(TRANS("Load"));
+            const auto error = processor.loadFile(file);
+            view.setNotice(error.isEmpty() ? TRANS("Loaded: ") + file.getFileName() : error);
+            refreshFromProcessor();
         }
 
         void timerCallback() override
@@ -157,6 +169,7 @@ namespace
             // repainting a waveform that has not changed is work the message
             // thread is doing instead of the capture's own draining.
             view.setTitle(processor.getEditedName());
+            view.setIdleSampleRate(processor.getSampleRate());
 
             if (const auto version = processor.getCaptureVersion(); version != seenVersion)
             {
@@ -378,10 +391,44 @@ void AudioEditorProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
     // changing what it watches, and the channels past the ones we declared are
     // the host's, not ours - so nothing is cleared either.
     capture.captureBlock(buffer);
+    notePeaks(buffer, peakLeft[0], peakRight[0]);
 
     // Added after the capture has had its look, so a take never records the
     // editor's own playback of the last one.
     renderPlayback(buffer);
+    notePeaks(buffer, peakLeft[1], peakRight[1]);
+}
+
+void AudioEditorProcessor::notePeaks(const juce::AudioBuffer<float>& buffer, std::atomic<float>& left,
+                                     std::atomic<float>& right) noexcept
+{
+    const auto channels = buffer.getNumChannels();
+
+    if (channels <= 0)
+        return;
+
+    const auto l = buffer.getMagnitude(0, 0, buffer.getNumSamples());
+    const auto r = channels > 1 ? buffer.getMagnitude(1, 0, buffer.getNumSamples()) : l;
+
+    // The loudest since the editor last looked, so a short peak between two
+    // of its reads still shows.
+    if (l > left.load(std::memory_order_relaxed))
+        left.store(l, std::memory_order_relaxed);
+
+    if (r > right.load(std::memory_order_relaxed))
+        right.store(r, std::memory_order_relaxed);
+}
+
+std::pair<float, float> AudioEditorProcessor::takeLevels(bool input) noexcept
+{
+    const auto index = input ? 0 : 1;
+    return { peakLeft[index].exchange(0.0f), peakRight[index].exchange(0.0f) };
+}
+
+void AudioEditorProcessor::setEditedName(const juce::String& name)
+{
+    // Kept in the plugin's state, so it is saved with the project.
+    editedName = name.trim();
 }
 
 void AudioEditorProcessor::renderPlayback(juce::AudioBuffer<float>& buffer)

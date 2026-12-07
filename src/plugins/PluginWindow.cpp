@@ -1296,6 +1296,47 @@ void PluginShell::paint(juce::Graphics& g)
     g.drawText("ON", onCaption.removeFromBottom(Knob::captionHeight),
                juce::Justification::centred, false);
 
+    // What this window is, beside the buttons on the left: the plugin's name,
+    // and where it sits - which insert of which track.
+    {
+        auto x = 0;
+
+        for (auto* component : getChildren())
+            if (component->isVisible() && component->getBottom() <= stripHeight && component->getRight() < onColumn.getX())
+                x = juce::jmax(x, component->getRight());
+
+        const auto title = juce::Rectangle<int>(x + 12, 0, onColumn.getX() - 16 - (x + 12), stripHeight);
+
+        if (title.getWidth() > 60 && audioProcessor != nullptr)
+        {
+            juce::String place;
+
+            if (channelTrack != nullptr)
+            {
+                const auto names = channelTrack->getPluginNames();
+
+                for (int i = 0; i < names.size(); ++i)
+                    if (channelTrack->getPlugin(i) == audioProcessor)
+                        place = TRANS("Insert") + " " + juce::String(i + 1) + juce::String::fromUTF8(" \xc2\xb7 ");
+
+                place << channelTrack->getName();
+            }
+
+            const auto centre = title.getCentreY();
+            g.setColour(Theme::text());
+            g.setFont(Theme::display(16.0f).withExtraKerningFactor(0.12f));
+            g.drawText(audioProcessor->getName().toUpperCase(),
+                       title.withHeight(18).withY(centre - (place.isNotEmpty() ? 15 : 9)), juce::Justification::centredLeft, true);
+
+            if (place.isNotEmpty())
+            {
+                g.setColour(Theme::mutedText());
+                g.setFont(Theme::caps(9.5f));
+                g.drawText(place.toUpperCase(), title.withHeight(12).withY(centre + 4), juce::Justification::centredLeft, true);
+            }
+        }
+    }
+
     g.setColour(Theme::panelDeep());
     g.fillRoundedRectangle(trackBox.toFloat(), 4.0f);
     g.setColour(Theme::mutedText());

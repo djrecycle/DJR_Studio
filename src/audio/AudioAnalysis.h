@@ -53,6 +53,31 @@ namespace AudioAnalysis
     */
     Tempo detectTempo(const juce::AudioBuffer<float>& audio, int numSamples, double sampleRate);
 
+    struct Key
+    {
+        /** 0 for C up to 11 for B, or -1 when no key stood out. */
+        int tonic = -1;
+        bool minor = false;
+        /** How well the notes fit the key's profile, -1 to 1. Below about
+            0.5 the audio is not tonal enough to say. */
+        double confidence = 0.0;
+
+        /** "A minor", "F# major", or empty with no key. */
+        juce::String getName() const;
+    };
+
+    /** The major or minor key whose profile best matches how much of each
+        pitch class the audio holds.
+
+        The energy of every semitone from C2 to B6, measured frame by frame
+        over at most the first 45 seconds, is folded into twelve pitch
+        classes and compared with the Krumhansl-Kessler key profiles in all
+        twelve keys - the key the notes lean towards, as a listener's ear
+        would. A guess, like the others: relative major and minor share their
+        notes and are easy to swap.
+    */
+    Key detectKey(const juce::AudioBuffer<float>& audio, int numSamples, double sampleRate);
+
     /** Slowest and fastest the tempo search will answer with. Outside this the
         result is folded in half or doubled, which is the honest way to handle a
         pattern that is the same at both.

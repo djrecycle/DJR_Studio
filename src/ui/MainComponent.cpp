@@ -3106,6 +3106,8 @@ void MainComponent::prepareBuiltInEditor(juce::AudioPluginInstance& plugin, int 
     // somewhere on this machine.
     editor->setWorkingFolder(projectManager.getProject().samplesFolder);
 
+    editor->setTempoCallback([this] (double bpm) { setProjectTempoFromDetection(bpm); });
+
     editor->setSendToPlaylistCallback([this, trackIndex] (const juce::File& file, const juce::String& error)
     {
         if (file == juce::File())
@@ -3348,6 +3350,8 @@ void MainComponent::wireUndoHooks()
 {
     // Recording a point changes what Undo/Redo would do, so the menu has to be
     // rebuilt: it caches its state rather than asking each time it opens.
+    sampleEditorView.setTempoCallback([this] (double bpm) { setProjectTempoFromDetection(bpm); });
+
     sampleEditorView.setExportCallback([this] (const juce::File& file, const juce::String& error)
     {
         if (error.isNotEmpty())
@@ -3816,6 +3820,15 @@ void MainComponent::showSampleEditor(int trackIndex, int clipIndex)
             if (auto* editor = findBuiltInEditor(trackIndex))
                 openClipInBuiltInEditor(*editor, trackIndex, clipIndex);
         });
+}
+
+void MainComponent::setProjectTempoFromDetection(double bpm)
+{
+    // Whole and half BPM read cleaner than 123.87, and the detection is not
+    // finer than that anyway.
+    const auto rounded = std::round(bpm * 2.0) / 2.0;
+    audioEngine.getTransport().setTempoBpm(juce::jlimit(20.0, 999.0, rounded));
+    setStatusMessage(TRANS("Tempo set to ") + juce::String(rounded, 1) + " BPM");
 }
 
 AudioEditorProcessor* MainComponent::findBuiltInEditor(int trackIndex)

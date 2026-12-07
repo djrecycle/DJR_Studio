@@ -52,6 +52,7 @@ target_sources(djr_studio_engine_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/src/ui/ZoomScrollBar.cpp
     # The sample editor's selection and edits - cut, paste, trim, silence -
     # and DJR Audio Editor's undo and playback: plain buffers, no window.
+    ${CMAKE_SOURCE_DIR}/src/ui/AudioEditorStyle.cpp
     ${CMAKE_SOURCE_DIR}/src/ui/SampleEditorView.cpp
     ${CMAKE_SOURCE_DIR}/src/plugins/AudioEditorProcessor.cpp
     ${CMAKE_SOURCE_DIR}/src/app/TypingKeyboard.cpp

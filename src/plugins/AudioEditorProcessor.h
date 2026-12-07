@@ -125,6 +125,16 @@ public:
     bool undo();
     bool redo();
 
+    /** What "Set project tempo" on a detected tempo calls: the host's. */
+    void setTempoCallback(std::function<void(double)> callback) { tempoCallback = std::move(callback); }
+    const std::function<void(double)>& getTempoCallback() const noexcept { return tempoCallback; }
+
+    /** Renames what is being edited - the title field's answer. */
+    void setEditedName(const juce::String& name);
+    /** The loudest sample per channel (left, right) since this was last
+        asked: what arrived, or what went out with the editor's playback. */
+    std::pair<float, float> takeLevels(bool input) noexcept;
+
     /** Arms the capture, or stops it and shows what was caught. */
     void toggleCapture();
     /** Throws the capture away, back to the empty editor. */
@@ -216,6 +226,10 @@ private:
     bool playLoop = false, playActive = false;                  // under playLock
     std::atomic<double> shownPlayPosition { -1.0 };
     double hostSampleRate = 44100.0;
+    std::function<void(double)> tempoCallback;
+    /** Peaks since the editor last read them: [0] input, [1] output. */
+    std::atomic<float> peakLeft[2] {}, peakRight[2] {};
+    static void notePeaks(const juce::AudioBuffer<float>& buffer, std::atomic<float>& left, std::atomic<float>& right) noexcept;
     void renderPlayback(juce::AudioBuffer<float>& buffer);
 
     SampleCapture capture;

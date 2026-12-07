@@ -1,5 +1,7 @@
 #include "Icons.h"
 
+#include <iterator>
+
 namespace djr
 {
 
@@ -432,6 +434,112 @@ juce::Path Icons::path(Icon icon, juce::Rectangle<float> bounds)
             p.lineTo(px(0.56f), py(0.58f));
             p.lineTo(px(0.70f), py(0.80f));
             p.lineTo(px(0.86f), py(0.66f));
+            break;
+
+        case Icon::amplify:
+            // A wave with an up-and-down arrow beside it: louder or quieter.
+            p.startNewSubPath(px(0.08f), cy);
+            p.lineTo(px(0.18f), py(0.30f));
+            p.lineTo(px(0.30f), py(0.70f));
+            p.lineTo(px(0.42f), py(0.24f));
+            p.lineTo(px(0.54f), cy);
+            p.startNewSubPath(px(0.76f), py(0.12f));
+            p.lineTo(px(0.76f), py(0.88f));
+            p.startNewSubPath(px(0.64f), py(0.26f));
+            p.lineTo(px(0.76f), py(0.12f));
+            p.lineTo(px(0.88f), py(0.26f));
+            p.startNewSubPath(px(0.64f), py(0.74f));
+            p.lineTo(px(0.76f), py(0.88f));
+            p.lineTo(px(0.88f), py(0.74f));
+            break;
+
+        case Icon::fadeIn:
+            // Rising from nothing to a flat top.
+            p.startNewSubPath(px(0.10f), py(0.82f));
+            p.cubicTo(px(0.40f), py(0.82f), px(0.46f), py(0.20f), px(0.70f), py(0.20f));
+            p.lineTo(px(0.90f), py(0.20f));
+            p.startNewSubPath(px(0.10f), py(0.86f));
+            p.lineTo(px(0.90f), py(0.86f));
+            break;
+
+        case Icon::fadeOut:
+            p.startNewSubPath(px(0.10f), py(0.20f));
+            p.lineTo(px(0.30f), py(0.20f));
+            p.cubicTo(px(0.54f), py(0.20f), px(0.60f), py(0.82f), px(0.90f), py(0.82f));
+            p.startNewSubPath(px(0.10f), py(0.86f));
+            p.lineTo(px(0.90f), py(0.86f));
+            break;
+
+        case Icon::declick:
+            // A smooth wave with the spike that was on it struck through.
+            p.startNewSubPath(px(0.08f), py(0.60f));
+            p.cubicTo(px(0.22f), py(0.30f), px(0.34f), py(0.30f), px(0.46f), py(0.60f));
+            p.cubicTo(px(0.58f), py(0.88f), px(0.74f), py(0.88f), px(0.92f), py(0.60f));
+            p.startNewSubPath(px(0.62f), py(0.70f));
+            p.lineTo(px(0.68f), py(0.12f));
+            p.lineTo(px(0.74f), py(0.70f));
+            p.startNewSubPath(px(0.54f), py(0.22f));
+            p.lineTo(px(0.84f), py(0.44f));
+            break;
+
+        case Icon::dcCenter:
+            // A wave brought down onto the centre line.
+            p.startNewSubPath(px(0.08f), cy);
+            p.lineTo(px(0.92f), cy);
+            p.startNewSubPath(px(0.10f), cy);
+            p.cubicTo(px(0.22f), py(0.16f), px(0.34f), py(0.16f), px(0.46f), cy);
+            p.cubicTo(px(0.58f), py(0.84f), px(0.70f), py(0.84f), px(0.82f), cy);
+            p.startNewSubPath(px(0.88f), py(0.10f));
+            p.lineTo(px(0.88f), py(0.32f));
+            p.startNewSubPath(px(0.80f), py(0.24f));
+            p.lineTo(px(0.88f), py(0.32f));
+            p.lineTo(px(0.96f), py(0.24f));
+            break;
+
+        case Icon::swapChannels:
+            // L over R, arrows crossing: they change places.
+            p.startNewSubPath(px(0.12f), py(0.30f));
+            p.lineTo(px(0.86f), py(0.30f));
+            p.startNewSubPath(px(0.72f), py(0.16f));
+            p.lineTo(px(0.86f), py(0.30f));
+            p.lineTo(px(0.72f), py(0.44f));
+            p.startNewSubPath(px(0.88f), py(0.70f));
+            p.lineTo(px(0.14f), py(0.70f));
+            p.startNewSubPath(px(0.28f), py(0.56f));
+            p.lineTo(px(0.14f), py(0.70f));
+            p.lineTo(px(0.28f), py(0.84f));
+            break;
+
+        case Icon::mono:
+            // Two lines joining into one.
+            p.startNewSubPath(px(0.10f), py(0.24f));
+            p.cubicTo(px(0.34f), py(0.24f), px(0.38f), cy, px(0.56f), cy);
+            p.startNewSubPath(px(0.10f), py(0.76f));
+            p.cubicTo(px(0.34f), py(0.76f), px(0.38f), cy, px(0.56f), cy);
+            p.lineTo(px(0.90f), cy);
+            break;
+
+        case Icon::noise:
+            // A dense, uneven scribble.
+            p.startNewSubPath(px(0.06f), cy);
+            {
+                const float heights[] = { 0.30f, 0.66f, 0.22f, 0.78f, 0.40f, 0.60f, 0.16f, 0.72f, 0.34f, 0.84f, 0.46f, 0.26f, 0.62f };
+                const auto count = static_cast<int>(std::size(heights));
+
+                for (int i = 0; i < count; ++i)
+                    p.lineTo(px(0.10f + 0.80f * static_cast<float>(i) / static_cast<float>(count - 1)), py(heights[i]));
+            }
+            p.lineTo(px(0.94f), cy);
+            break;
+
+        case Icon::zoomIn:
+            p.addEllipse(px(0.16f), py(0.16f), w * 0.48f, h * 0.48f);
+            p.startNewSubPath(px(0.60f), py(0.60f));
+            p.lineTo(px(0.86f), py(0.86f));
+            p.startNewSubPath(px(0.28f), py(0.40f));
+            p.lineTo(px(0.52f), py(0.40f));
+            p.startNewSubPath(px(0.40f), py(0.28f));
+            p.lineTo(px(0.40f), py(0.52f));
             break;
 
         case Icon::plus:

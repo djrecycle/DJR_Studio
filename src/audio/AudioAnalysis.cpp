@@ -233,4 +233,139 @@ AudioAnalysis::Tempo AudioAnalysis::detectTempo(const juce::AudioBuffer<float>& 
     return result;
 }
 
+juce::String AudioAnalysis::Key::getName() const
+{
+    if (tonic < 0)
+        return {};
+
+    static const char* const names[] = { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B" };
+    return juce::String(names[tonic % 12]) + (minor ? " minor" : " major");
+}
+
+AudioAnalysis::Key AudioAnalysis::detectKey(const juce::AudioBuffer<float>& audio, int numSamples, double sampleRate)
+{
+    Key key;
+
+    if (sampleRate <= 0.0)
+        return key;
+
+    auto mono = toMono(audio, juce::jmin(numSamples, static_cast<int>(45.0 * sampleRate)));
+    constexpr int frameSize = 4096;
+
+    if (static_cast<int>(mono.size()) < frameSize)
+        return key;
+
+    // One Goertzel filter a semitone, C2 to B6: the energy of each note,
+    // without a whole spectrum to throw most of away.
+    constexpr int lowestNote = 36, highestNote = 95;
+    double chroma[12] = {};
+    std::vector<double> window(static_cast<size_t>(frameSize));
+
+    for (int i = 0; i < frameSize; ++i)
+        window[static_cast<size_t>(i)] = 0.5 - 0.5 * std::cos(2.0 * juce::MathConstants<double>::pi * i / (frameSize - 1));
+
+    std::vector<double> frame(static_cast<size_t>(frameSize));
+
+    for (size_t start = 0; start + frameSize <= mono.size(); start += frameSize)
+    {
+        auto energy = 0.0;
+
+        for (int i = 0; i < frameSize; ++i)
+        {
+            frame[static_cast<size_t>(i)] = mono[start + static_cast<size_t>(i)] * window[static_cast<size_t>(i)];
+            energy += frame[static_cast<size_t>(i)] * frame[static_cast<size_t>(i)];
+        }
+
+        // A silent frame says nothing about the key.
+        if (energy < 1.0e-6)
+            continue;
+
+        double notes[highestNote - lowestNote + 1] = {};
+        auto frameTotal = 0.0;
+
+        for (int note = lowestNote; note <= highestNote; ++note)
+        {
+            const auto frequency = 440.0 * std::pow(2.0, (note - 69) / 12.0);
+
+            if (frequency >= sampleRate * 0.45)
+                break;
+
+            const auto coefficient = 2.0 * std::cos(2.0 * juce::MathConstants<double>::pi * frequency / sampleRate);
+            auto s1 = 0.0, s2 = 0.0;
+
+            for (int i = 0; i < frameSize; ++i)
+            {
+                const auto s0 = frame[static_cast<size_t>(i)] + coefficient * s1 - s2;
+                s2 = s1;
+                s1 = s0;
+            }
+
+            const auto power = s1 * s1 + s2 * s2 - coefficient * s1 * s2;
+            notes[note - lowestNote] = std::sqrt(juce::jmax(0.0, power));
+            frameTotal += notes[note - lowestNote];
+        }
+
+        // Each frame counts the same, loud or quiet: the key is in which
+        // notes are played, not in how hard.
+        if (frameTotal <= 0.0)
+            continue;
+
+        for (int note = lowestNote; note <= highestNote; ++note)
+            chroma[note % 12] += notes[note - lowestNote] / frameTotal;
+    }
+
+    static const double majorProfile[12] = { 6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88 };
+    static const double minorProfile[12] = { 6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17 };
+
+    const auto correlation = [&chroma] (const double* profile, int tonic)
+    {
+        auto meanA = 0.0, meanB = 0.0;
+
+        for (int i = 0; i < 12; ++i)
+        {
+            meanA += chroma[i];
+            meanB += profile[i];
+        }
+
+        meanA /= 12.0;
+        meanB /= 12.0;
+        auto top = 0.0, varA = 0.0, varB = 0.0;
+
+        for (int i = 0; i < 12; ++i)
+        {
+            const auto a = chroma[(i + tonic) % 12] - meanA;
+            const auto b = profile[i] - meanB;
+            top += a * b;
+            varA += a * a;
+            varB += b * b;
+        }
+
+        return varA > 0.0 && varB > 0.0 ? top / std::sqrt(varA * varB) : 0.0;
+    };
+
+    auto best = -2.0;
+
+    for (int tonic = 0; tonic < 12; ++tonic)
+    {
+        for (const auto minor : { false, true })
+        {
+            const auto r = correlation(minor ? minorProfile : majorProfile, tonic);
+
+            if (r > best)
+            {
+                best = r;
+                key.tonic = tonic;
+                key.minor = minor;
+            }
+        }
+    }
+
+    key.confidence = best;
+
+    if (best < 0.5)
+        key.tonic = -1;
+
+    return key;
+}
+
 } // namespace djr
