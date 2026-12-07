@@ -24,6 +24,9 @@ void Project::reset()
     scaleType = 0;
     masterGain = 1.0f;
     masterPlugins.clear();
+    songLoopStart = 0.0;
+    songLoopEnd = 0.0;
+    songLoopOn = false;
 }
 
 juce::var Project::toVar() const
@@ -95,6 +98,9 @@ juce::var Project::toVar() const
     root->setProperty("scaleRoot", scaleRoot);
     root->setProperty("scaleType", scaleType);
     root->setProperty("masterGain", masterGain);
+    root->setProperty("songLoopStart", songLoopStart);
+    root->setProperty("songLoopEnd", songLoopEnd);
+    root->setProperty("songLoopOn", songLoopOn);
     root->setProperty("masterPlugins", masterPlugins);
     return root;
 }
@@ -153,6 +159,9 @@ void Project::fromVar(const juce::var& value)
     scaleRoot = static_cast<int>(getOr(*root, "scaleRoot", 0));
     scaleType = static_cast<int>(getOr(*root, "scaleType", 0));
     masterGain = static_cast<float>(static_cast<double>(getOr(*root, "masterGain", 1.0)));
+    songLoopStart = static_cast<double>(getOr(*root, "songLoopStart", 0.0));
+    songLoopEnd = static_cast<double>(getOr(*root, "songLoopEnd", 0.0));
+    songLoopOn = static_cast<bool>(getOr(*root, "songLoopOn", false));
 
     if (auto* masterPluginArray = root->getProperty("masterPlugins").getArray())
         for (const auto& plugin : *masterPluginArray)

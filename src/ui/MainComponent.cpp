@@ -1704,6 +1704,10 @@ void MainComponent::createSession(const juce::File& file)
     project.settings = Sessions::settingsToVar(settings);
     sessionIsNew = true;
 
+    // The last session's loop region is not this one's.
+    audioEngine.getTransport().clearSongLoop();
+    audioEngine.getTransport().setSongLoopEnabled(false);
+
     // Patterns the new tracks say nothing about would otherwise stay.
     for (int i = 0; i < audioEngine.getMixer().getNumTracks(); ++i)
     {
@@ -3411,6 +3415,9 @@ void MainComponent::synchroniseProjectState()
     project.tempo = audioEngine.getTransport().getTempoBpm();
     project.timeSigNumerator = audioEngine.getTransport().getTimeSignatureNumerator();
     project.timeSigDenominator = audioEngine.getTransport().getTimeSignatureDenominator();
+    project.songLoopStart = audioEngine.getTransport().getSongLoopStartBeats();
+    project.songLoopEnd = audioEngine.getTransport().getSongLoopEndBeats();
+    project.songLoopOn = audioEngine.getTransport().isSongLoopEnabled();
     project.sampleRate = audioEngine.getCurrentSampleRate();
     project.tracks.clear();
     project.panelLayout = capturePanelLayout();
@@ -4095,6 +4102,9 @@ void MainComponent::applyProjectToSession()
     const auto& project = projectManager.getProject();
     audioEngine.getTransport().setTempoBpm(project.tempo);
     audioEngine.getTransport().setTimeSignature(project.timeSigNumerator, project.timeSigDenominator);
+    // An empty range clears whatever region the last project left behind.
+    audioEngine.getTransport().setSongLoopRange(project.songLoopStart, project.songLoopEnd);
+    audioEngine.getTransport().setSongLoopEnabled(project.songLoopOn);
 
     // The session has to hold the project's tracks before any of their state is
     // applied: the loop below reaches a seventh track only once one exists, and

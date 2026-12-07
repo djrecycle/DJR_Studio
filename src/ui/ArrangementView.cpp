@@ -1,4 +1,5 @@
 #include "ArrangementView.h"
+#include "LoopRegion.h"
 #include "SlipSnap.h"
 
 #include "BinaryData.h"
@@ -71,6 +72,11 @@ ArrangementView::ArrangementView(Mixer& mixerToUse, Transport& transportToUse)
     zoomFitButton.setTooltip("Zoom to fit");
     addAndMakeVisible(zoomFitButton);
 
+    loopButton.setIconInset(3.5f);
+    loopButton.addListener(this);
+    addAndMakeVisible(loopButton);
+    refreshLoopButton();
+
     zoomSlider.setSliderStyle(juce::Slider::LinearHorizontal);
     zoomSlider.setTextBoxStyle(juce::Slider::NoTextBox, true, 0, 0);
     zoomSlider.setRange(24.0, 320.0, 1.0);
@@ -101,6 +107,7 @@ ArrangementView::~ArrangementView()
     addTrackButton.removeListener(this);
     followButton.removeListener(this);
     zoomFitButton.removeListener(this);
+    loopButton.removeListener(this);
     zoomSlider.removeListener(this);
 }
 
@@ -191,14 +198,33 @@ void ArrangementView::paint(juce::Graphics& g)
             {
                 g.setColour(Theme::gridBar());
                 g.fillRect(x, lanes.getY(), 1, rulerHeight);
+                const auto number = juce::String(static_cast<int>(std::round(beat / transport.getBeatsPerBar())) + 1);
+                const auto numberFont = Theme::mono(12.0f);
+                const auto numberWidth = juce::GlyphArrangement::getStringWidthInt(numberFont, number);
+
                 g.setColour(Theme::mutedText());
-                g.setFont(Theme::mono(12.0f));
-                g.drawText(juce::String(static_cast<int>(beat / transport.getBeatsPerBar()) + 1),
-                           x + 4, lanes.getY(), 34, rulerHeight,
+                g.setFont(numberFont);
+                g.drawText(number, x + 4, lanes.getY(), numberWidth + 2, rulerHeight,
                            juce::Justification::centredLeft, false);
+
+                // The time the bar starts at, beside its number - when the bar
+                // is wide enough to hold both without them running together.
+                const auto timeFont = Theme::mono(10.5f);
+                const auto time = rulerTimeLabel(beat * 60.0 / juce::jmax(1.0, transport.getTempoBpm()));
+                const auto timeWidth = juce::GlyphArrangement::getStringWidthInt(timeFont, time);
+
+                if (numberWidth + timeWidth + 20 <= juce::roundToInt(pixelsPerBar))
+                {
+                    g.setColour(Theme::mutedText().withMultipliedAlpha(0.62f));
+                    g.setFont(timeFont);
+                    g.drawText(time, x + 4 + numberWidth + 6, lanes.getY(), timeWidth + 2, rulerHeight,
+                               juce::Justification::centredLeft, false);
+                }
             }
         }
     }
+
+    drawLoopRegion(g, lanes);
 
     // Track rows -------------------------------------------------------------
     const auto numTracks = mixer.getNumTracks();
@@ -664,6 +690,8 @@ void ArrangementView::resized()
     followButton.setBounds(header.removeFromLeft(21).withSizeKeepingCentre(21, 21));
     header.removeFromLeft(3);
     zoomFitButton.setBounds(header.removeFromLeft(21).withSizeKeepingCentre(21, 21));
+    header.removeFromLeft(3);
+    loopButton.setBounds(header.removeFromLeft(21).withSizeKeepingCentre(21, 21));
 
     zoomSlider.setBounds(header.removeFromRight(80).withSizeKeepingCentre(80, 16));
 
@@ -880,6 +908,21 @@ void ArrangementView::mouseDown(const juce::MouseEvent& event)
         return;
     }
 
+    if (getRulerArea().contains(position))
+    {
+        if (event.mods.isPopupMenu())
+        {
+            showRulerMenu();
+            return;
+        }
+
+        // A click seeks, as before. With the loop button on, the same press
+        // pulled out becomes a loop region; off, a drag only scrubs, so a
+        // hand that wanders on the ruler never marks one by accident.
+        rulerDragging = transport.isSongLoopEnabled();
+        rulerAnchorBeat = juce::jmax(0.0, xToBeat(position.x));
+    }
+
     if (getGridArea().contains(position) || position.y < getGridArea().getY())
     {
         if (position.x >= getGridArea().getX())
@@ -956,6 +999,7 @@ void ArrangementView::mouseUp(const juce::MouseEvent& event)
         undoGestureCallback(false);
 
     painting = false;
+    rulerDragging = false;
 
     if (gainDrag.active)
     {
@@ -1020,6 +1064,25 @@ void ArrangementView::mouseUp(const juce::MouseEvent& event)
 
 void ArrangementView::mouseDrag(const juce::MouseEvent& event)
 {
+    if (rulerDragging)
+    {
+        // Short of a clear pull it is still a click: it seeks.
+        if (event.getDistanceFromDragStartX() > -rulerLoopDragPixels
+            && event.getDistanceFromDragStartX() < rulerLoopDragPixels)
+            return;
+
+        const auto range = loopRegionFor(rulerAnchorBeat, juce::jmax(0.0, xToBeat(event.getPosition().x)),
+                                         getEffectiveSnapBeats());
+        transport.setSongLoopRange(range.getStart(), range.getEnd());
+
+        // Stopped, play starts from the top of it, the way FL's selection does.
+        if (! transport.isPlaying())
+            transport.setPositionBeats(range.getStart());
+
+        repaint();
+        return;
+    }
+
     if (resizingRow >= 0)
     {
         setRowHeightAt(resizingRow, resizeStartHeight + event.getPosition().y - resizeGrabY);
@@ -1337,6 +1400,10 @@ void ArrangementView::timerCallback()
 {
     rebuildRows();
 
+    // A project opened, or the menu, can switch the loop without the button.
+    if (loopButton.isHighlighted() != transport.isSongLoopEnabled())
+        refreshLoopButton();
+
     const auto playing = transport.isPlaying();
     const auto previousScroll = scrollBeats;
 
@@ -1424,7 +1491,26 @@ void ArrangementView::buttonClicked(juce::Button* button)
     }
 
     if (button == &zoomFitButton)
+    {
         zoomToFit();
+        return;
+    }
+
+    if (button == &loopButton)
+    {
+        transport.setSongLoopEnabled(! transport.isSongLoopEnabled());
+        refreshLoopButton();
+        repaint();
+    }
+}
+
+void ArrangementView::refreshLoopButton()
+{
+    const auto on = transport.isSongLoopEnabled();
+    loopButton.setHighlighted(on);
+    loopButton.setTooltip(on ? (transport.hasSongLoop() ? TRANS("Loop region on - drag on the ruler to move it, click to turn off")
+                                                         : TRANS("Loop region on - drag on the ruler to mark it, click to turn off"))
+                             : TRANS("Loop region off - click to turn on, then drag on the ruler"));
 }
 
 void ArrangementView::showAddTrackMenu()
@@ -2061,6 +2147,17 @@ void ArrangementView::clampScroll()
     refreshRowTops();
     refreshScrollBars();
     placeNameEditor();
+}
+
+double ArrangementView::getContentEndBeat() const
+{
+    auto lastBeat = 0.0;
+
+    for (int i = 0; i < mixer.getNumTracks(); ++i)
+        for (const auto& clip : getClipsForTrack(i))
+            lastBeat = juce::jmax(lastBeat, clip.startBeat + clip.lengthBeats);
+
+    return lastBeat;
 }
 
 double ArrangementView::getTimelineBeats() const
@@ -3313,6 +3410,93 @@ bool ArrangementView::applyToolToClip(int trackIndex, int clipIndex, double beat
             juce::ignoreUnused(mode);
             return false;
     }
+}
+
+juce::Rectangle<int> ArrangementView::getRulerArea() const
+{
+    const auto grid = getGridArea();
+    return { grid.getX(), panelHeaderHeight, grid.getWidth(), rulerHeight };
+}
+
+void ArrangementView::showRulerMenu()
+{
+    juce::PopupMenu menu;
+    menu.addSectionHeader(TRANS("Loop region"));
+    menu.addItem(3, TRANS("Loop on"), true, transport.isSongLoopEnabled());
+    menu.addSeparator();
+    menu.addItem(1, TRANS("Remove loop region"), transport.hasSongLoop());
+    menu.addItem(2, TRANS("Loop the whole song"), true);
+
+    menu.showMenuAsync(juce::PopupMenu::Options()
+                           .withMousePosition()
+                           .withMinimumWidth(190)
+                           .withStandardItemHeight(21),
+        [safe = juce::Component::SafePointer<ArrangementView>(this)] (int result)
+        {
+            if (safe == nullptr)
+                return;
+
+            auto& view = *safe;
+
+            if (result == 1)
+            {
+                view.transport.clearSongLoop();
+            }
+            else if (result == 2)
+            {
+                // To the end of the last bar anything sits in.
+                const auto bar = view.transport.getBeatsPerBar();
+                const auto end = std::ceil(view.getContentEndBeat() / bar) * bar;
+
+                if (end > 0.0)
+                {
+                    view.transport.setSongLoopRange(0.0, end);
+                    view.transport.setSongLoopEnabled(true);
+                }
+            }
+            else if (result == 3)
+            {
+                view.transport.setSongLoopEnabled(! view.transport.isSongLoopEnabled());
+            }
+
+            view.refreshLoopButton();
+            view.repaint();
+        });
+}
+
+void ArrangementView::drawLoopRegion(juce::Graphics& g, juce::Rectangle<int> lanes) const
+{
+    if (! transport.hasSongLoop())
+        return;
+
+    const auto grid = getGridArea();
+    const auto left = juce::jmax(grid.getX(), beatToX(transport.getSongLoopStartBeats()));
+    const auto right = juce::jmin(grid.getRight(), beatToX(transport.getSongLoopEndBeats()));
+
+    if (right <= left)
+        return;
+
+    // Off, or in pattern mode (which plays its own loop), the region waits, dimmed.
+    const auto live = transport.isSongLoopPlaying();
+    const auto colour = Theme::accent();
+    const juce::Rectangle<int> ruler(left, lanes.getY(), right - left, rulerHeight);
+
+    g.setColour(colour.withAlpha(live ? 0.30f : 0.14f));
+    g.fillRect(ruler);
+    g.setColour(colour.withAlpha(live ? 0.95f : 0.45f));
+    g.fillRect(ruler.withHeight(3));
+
+    // Over the lanes: a light wash and an edge on either side.
+    const juce::Rectangle<int> wash(left, grid.getY(), right - left, grid.getHeight());
+    g.setColour(colour.withAlpha(live ? 0.07f : 0.03f));
+    g.fillRect(wash);
+    g.setColour(colour.withAlpha(live ? 0.55f : 0.25f));
+
+    if (beatToX(transport.getSongLoopStartBeats()) >= grid.getX())
+        g.fillRect(left, lanes.getY(), 1, lanes.getHeight());
+
+    if (beatToX(transport.getSongLoopEndBeats()) <= grid.getRight())
+        g.fillRect(right - 1, lanes.getY(), 1, lanes.getHeight());
 }
 
 void ArrangementView::showPlacementContextMenu(int trackIndex, int placementIndex)

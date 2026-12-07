@@ -347,6 +347,8 @@ private:
         past its own last clip.
     */
     double getTimelineBeats() const;
+    /** Where the last clip on any track ends; 0 with none. */
+    double getContentEndBeat() const;
     /** Pushes where the view is back into the two bars. */
     void refreshScrollBars();
     /** Applies what a bar was dragged to. */
@@ -363,6 +365,10 @@ private:
     juce::Rectangle<int> getGainHandleBounds(int trackIndex, const Clip& clip) const;
     void showClipContextMenu(int trackIndex, int clipIndex);
     void showPlacementContextMenu(int trackIndex, int placementIndex);
+    /** The bar ruler under the panel header. */
+    juce::Rectangle<int> getRulerArea() const;
+    void showRulerMenu();
+    void drawLoopRegion(juce::Graphics& g, juce::Rectangle<int> lanes) const;
     double snapBeat(double beat) const noexcept;
     /** Whether a name is one of the audio files this playlist can place. */
     static bool isAudioFileName(const juce::String& path);
@@ -458,6 +464,8 @@ private:
     IconChipButton addTrackButton { TRANS("Add track"), Icon::plus };
     IconChipButton followButton { "Ikuti playhead", Icon::chevronRight };
     IconChipButton zoomFitButton { "Zoom to fit", Icon::grid };
+    IconChipButton loopButton { TRANS("Loop region"), Icon::loop };
+    void refreshLoopButton();
     juce::Slider zoomSlider;
     /** Where the view is and how much of it is showing, in one control each
         way. FL puts these along the edges of the playlist and they are how it
@@ -551,6 +559,14 @@ private:
     int resizeGrabY = 0;
     int headerWidth = 146;
     int rulerHeight = 21;
+    /** A drag on the ruler: where it began, in beats. Pulled out past a few
+        pixels it lays down the song's loop region, as in FL.
+    */
+    bool rulerDragging = false;
+    /** How far a press on the ruler must be pulled before it marks a loop:
+        the 4 px JUCE counts as a drag caught too many plain clicks. */
+    static constexpr int rulerLoopDragPixels = 10;
+    double rulerAnchorBeat = 0.0;
     int selectedTrack = 0;
     bool followPlayhead = true;
 

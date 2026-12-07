@@ -55,6 +55,7 @@
 #include "app/UiScale.h"
 #include "ui/PanelHost.h"
 #include "ui/SlipSnap.h"
+#include "ui/LoopRegion.h"
 #include "ui/TrackNameEditor.h"
 #include "ui/PanelLayoutMigration.h"
 #include "ui/DJRLookAndFeel.h"
@@ -1279,6 +1280,100 @@ int main()
               "a four bar loop keeps playing past bar 1");
 
         loopTransport.stop();
+    }
+
+    // --- The playlist's loop region, dragged out on its ruler ----------------
+    {
+        djr::Transport song;
+        song.setTempoBpm(120.0);
+        song.setSongMode(true);
+        song.setSongLoopRange(8.0, 12.0);
+        check(song.hasSongLoop(), "song loop: a dragged out region is a loop");
+
+        // The loop button: off by default, the region is kept but not played.
+        check(! song.isSongLoopEnabled() && ! song.isSongLoopPlaying(), "song loop: the button starts off");
+        song.setPositionBeats(11.95);
+        song.play();
+        song.advanceSamples(4410, 44100.0);
+        check(song.getPositionBeats() > 12.0, "song loop: with the button off, playback runs past the region");
+        song.stop();
+        check(song.getPositionBeats() == 0.0 && song.hasSongLoop(), "song loop: off, stop goes to the top and the region stays");
+        song.setSongLoopEnabled(true);
+        check(song.isSongLoopPlaying(), "song loop: on, the region plays");
+
+        // Play from outside it: playback starts at its top.
+        song.setPositionBeats(1.0);
+        song.play();
+        check(song.getPositionBeats() == 8.0, "song loop: play from outside the region starts at its start");
+
+        song.setPositionBeats(11.95);
+        song.advanceSamples(4410, 44100.0);   // 0.2 beat at 120 bpm
+        check(std::abs(song.getPositionBeats() - 8.15) < 1.0e-6, "song loop: at its end it comes round to its start");
+
+        // The block is split where the loop comes round: 0.05 beat = 1102.5 samples.
+        song.setPositionBeats(11.95);
+        check(song.samplesBeforeLoopWraps(4410, 44100.0) == 1103, "song loop: the engine is told where in the block it wraps");
+        check(song.samplesBeforeLoopWraps(512, 44100.0) == 512, "song loop: a block that ends before it is left whole");
+
+        // Clicked past the end while playing: back to the start, not into the middle.
+        song.setPositionBeats(30.0);
+        song.advanceSamples(441, 44100.0);
+        check(song.getPositionBeats() == 8.0, "song loop: sent past its end, playback returns to its start");
+
+        song.stop();
+        check(song.getPositionBeats() == 8.0, "song loop: stop goes back to the top of the region");
+
+        // Pattern mode keeps its own loop; the song's region waits.
+        song.setSongMode(false);
+        song.setLoopEnabled(true);
+        song.setLoopRangeBeats(0.0, 4.0);
+        song.setPositionBeats(3.95);
+        song.play();
+        song.advanceSamples(4410, 44100.0);
+        check(song.getPositionBeats() < 4.0 && song.getPositionBeats() >= 0.0,
+              "song loop: pattern mode still loops its pattern");
+
+        song.setSongMode(true);
+        song.clearSongLoop();
+        song.setLoopEnabled(false);
+        song.setPositionBeats(11.95);
+        song.advanceSamples(4410, 44100.0);
+        check(! song.hasSongLoop() && song.getPositionBeats() > 12.0, "song loop: removed, the song plays on");
+
+        song.setSongLoopRange(5.0, 5.0);
+        check(! song.hasSongLoop(), "song loop: an empty range is no loop");
+
+        // The drag on the ruler, a 1/4 beat grid: the cells it touches.
+        check(djr::loopRegionFor(8.1, 11.6, 1.0) == juce::Range<double>(8.0, 12.0),
+              "loop region: a drag covers every grid cell it touches");
+        check(djr::loopRegionFor(11.6, 8.1, 1.0) == juce::Range<double>(8.0, 12.0),
+              "loop region: dragged leftwards just the same");
+        check(djr::loopRegionFor(8.2, 8.3, 4.0) == juce::Range<double>(8.0, 12.0),
+              "loop region: never less than one cell");
+        check(djr::loopRegionFor(8.1, 11.6, 0.0) == juce::Range<double>(8.1, 11.6),
+              "loop region: with the snap off, exactly what was dragged");
+
+        check(djr::rulerTimeLabel(0.0) == "0:00" && djr::rulerTimeLabel(6.0) == "0:06"
+                  && djr::rulerTimeLabel(75.5) == "1:15",
+              "ruler: the time beside a bar number reads m:ss");
+    }
+
+    // --- The loop region is saved with the project --------------------------
+    {
+        djr::Project saved;
+        saved.songLoopStart = 8.0;
+        saved.songLoopEnd = 16.0;
+        saved.songLoopOn = true;
+
+        djr::Project read;
+        read.fromVar(juce::JSON::parse(juce::JSON::toString(saved.toVar())));
+        check(read.songLoopStart == 8.0 && read.songLoopEnd == 16.0 && read.songLoopOn,
+              "project: the loop region and its button come back as saved");
+
+        djr::Project old;
+        old.fromVar(juce::JSON::parse(R"({"name":"old","tempo":100})"));
+        check(old.songLoopEnd <= old.songLoopStart && ! old.songLoopOn,
+              "project: a file from before loop regions opens without one");
     }
 
     // --- Selection is announced once, to everyone ---------------------------

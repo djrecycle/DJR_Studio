@@ -45,7 +45,35 @@ public:
     double getLoopStartBeats() const noexcept;
     double getLoopEndBeats() const noexcept;
 
+    /** The playlist's loop region: a stretch of the song dragged out on its
+        ruler, as in FL. While one is set, song mode plays it over and over;
+        pattern mode keeps its own loop above. An empty range clears it.
+    */
+    void setSongLoopRange(double startBeat, double endBeat) noexcept;
+    void clearSongLoop() noexcept;
+    bool hasSongLoop() const noexcept;
+    /** The playlist's loop button. Off - the default - a region is kept but
+        not played, and dragging on the ruler scrubs instead of marking one.
+    */
+    void setSongLoopEnabled(bool shouldLoop) noexcept;
+    bool isSongLoopEnabled() const noexcept;
+    /** Song mode, the button on and a region to play: playback loops it. */
+    bool isSongLoopPlaying() const noexcept;
+    double getSongLoopStartBeats() const noexcept;
+    double getSongLoopEndBeats() const noexcept;
+
+    /** How many of the next `numSamples` play before the loop comes round:
+        all of them when it does not come round inside the block. The engine
+        renders the block in two parts there, so the first beat of the loop
+        is struck on time instead of late by whatever the block overshot.
+    */
+    int samplesBeforeLoopWraps(int numSamples, double sampleRate) const noexcept;
+
 private:
+    /** The loop playback follows now - the song's region in song mode when
+        there is one, otherwise the pattern loop when it is on. */
+    bool getActiveLoop(double& start, double& end) const noexcept;
+
     std::atomic<bool> playing { false };
     std::atomic<bool> recording { false };
     std::atomic<double> tempoBpm { 120.0 };
@@ -56,6 +84,9 @@ private:
     std::atomic<bool> looping { false };
     std::atomic<double> loopStartBeats { 0.0 };
     std::atomic<double> loopEndBeats { 16.0 };
+    std::atomic<double> songLoopStartBeats { 0.0 };
+    std::atomic<double> songLoopEndBeats { 0.0 };
+    std::atomic<bool> songLoopEnabled { false };
 };
 
 } // namespace djr
