@@ -128,6 +128,9 @@ private:
     void timerCallback() override;
     void applySavedBufferSize();
     /** One block, no larger than the size the mixer was prepared for. */
+    /** renderBlock, in two parts when the loop comes round inside the block. */
+    void renderAcrossLoop(const float* const* inputChannelData, int numInputChannels,
+                          float* const* outputChannelData, int numOutputChannels, int numSamples);
     void renderBlock(const float* const* inputChannelData,
                      int numInputChannels,
                      float* const* outputChannelData,

@@ -51,6 +51,7 @@ public:
     void setDangerHover(bool shouldUseDangerHover);
     /** Marks the chip as the active choice in a group, like a selected tool. */
     void setHighlighted(bool shouldHighlight);
+    bool isHighlighted() const noexcept { return active; }
     void setCornerSize(float radius);
     void setIconInset(float inset);
 

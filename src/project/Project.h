@@ -96,6 +96,12 @@ public:
     float masterGain = 1.0f;
     /** The master's insert effects with their state, like a track's pluginStates. */
     juce::Array<juce::var> masterPlugins;
+    /** The playlist's loop region in beats and its button. End <= start is no
+        region - what every file saved before loop regions reads back as.
+    */
+    double songLoopStart = 0.0;
+    double songLoopEnd = 0.0;
+    bool songLoopOn = false;
 
     void reset();
     juce::var toVar() const;

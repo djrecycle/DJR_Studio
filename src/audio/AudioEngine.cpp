@@ -595,8 +595,43 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const* inputChan
                      outputChannelData, numOutputChannels, numSamples,
                      [this] (const float* const* ins, int numIns, float* const* outs, int numOuts, int count)
                      {
-                         renderBlock(ins, numIns, outs, numOuts, count);
+                         renderAcrossLoop(ins, numIns, outs, numOuts, count);
                      });
+}
+
+void AudioEngine::renderAcrossLoop(const float* const* inputChannelData,
+                                   int numInputChannels,
+                                   float* const* outputChannelData,
+                                   int numOutputChannels,
+                                   int numSamples)
+{
+    // A loop that comes round inside this block: render up to its end, then
+    // the rest from its start. In one piece, the block would play past the
+    // end and the loop's first beat would come in late by the overshoot.
+    const auto first = transport.samplesBeforeLoopWraps(numSamples, getCurrentSampleRate());
+
+    if (first <= 0 || first >= numSamples)
+    {
+        renderBlock(inputChannelData, numInputChannels, outputChannelData, numOutputChannels, numSamples);
+        return;
+    }
+
+    renderBlock(inputChannelData, numInputChannels, outputChannelData, numOutputChannels, first);
+
+    // renderInBlocksOf hands at most 64 channels down, so these hold them all.
+    constexpr int maxChannels = 64;
+    std::array<const float*, maxChannels> inputs {};
+    std::array<float*, maxChannels> outputs {};
+    const auto numIns = juce::jmin(numInputChannels, maxChannels);
+    const auto numOuts = juce::jmin(numOutputChannels, maxChannels);
+
+    for (int channel = 0; channel < numIns; ++channel)
+        inputs[(size_t) channel] = inputChannelData[channel] != nullptr ? inputChannelData[channel] + first : nullptr;
+
+    for (int channel = 0; channel < numOuts; ++channel)
+        outputs[(size_t) channel] = outputChannelData[channel] != nullptr ? outputChannelData[channel] + first : nullptr;
+
+    renderBlock(inputs.data(), numIns, outputs.data(), numOuts, numSamples - first);
 }
 
 void AudioEngine::renderBlock(const float* const* inputChannelData,
