@@ -148,8 +148,25 @@ public:
     */
     enum class SampleEdit
     {
-        normalise,  ///< lifts the loudest sample in the region to full scale
-        reverse     ///< plays the region backwards
+        normalise,     ///< lifts the loudest sample in the region to full scale
+        reverse,       ///< plays the region backwards
+        silence,       ///< clears the region to silence, keeping its length
+        amplify,       ///< louder or quieter by EditParams::amount dB
+        fadeIn,        ///< up from silence; EditParams::option 0 linear, 1 smooth
+        fadeOut,       ///< down to silence; the same shapes
+        removeDc,      ///< each channel moved to average zero
+        declick,       ///< clicks drawn over with the wave around them
+        swapChannels,  ///< left and right change places
+        mono,          ///< every channel their average
+        noise          ///< noise at EditParams::amount dB; option 0 white, 1 pink; seeded
+    };
+
+    /** What an edit needs besides where: how much, which kind, which noise. */
+    struct EditParams
+    {
+        float amount = 0.0f;   ///< dB: amplify's gain, noise's level
+        int option = 0;        ///< fade shape, noise colour
+        juce::int64 seed = 0;  ///< noise; 0 picks one when the edit is made
     };
 
     /** One edit and the part of the source it was applied to, in source
@@ -160,7 +177,12 @@ public:
         SampleEdit edit = SampleEdit::normalise;
         double offsetSeconds = 0.0;
         double lengthSeconds = 0.0;
+        EditParams params;
     };
+
+    /** The name an edit is saved under, and back. */
+    static juce::String getSampleEditName(SampleEdit edit);
+    static SampleEdit getSampleEditFromName(const juce::String& name);
 
     /** Applies `edit` to the part of the source this clip plays.
 
@@ -170,6 +192,35 @@ public:
         no-op does not land on the undo stack.
     */
     bool applySampleEdit(SampleEdit edit);
+    /** The same, on `numSamples` source samples from `firstSample` - a
+        selection - clamped to the part the clip plays. */
+    bool applySampleEdit(SampleEdit edit, int firstSample, int numSamples, const EditParams& params);
+    bool canApplySampleEdit(SampleEdit edit, int firstSample, int numSamples, const EditParams& params) const;
+    bool applySampleEdit(SampleEdit edit, int firstSample, int numSamples);
+    bool canApplySampleEdit(SampleEdit edit, int firstSample, int numSamples) const;
+
+    /** Cuts `numToRemove` source samples out at `firstSample` and puts
+        `numToInsert` of `insert` there instead - a delete with none, a paste
+        or an inserted silence with no removal. Channels are matched (mono
+        spread to both, stereo mixed to one); `insert` is at this clip's rate.
+
+        The part the clip plays grows or shrinks by the difference, and must
+        stay inside it: `firstSample` from the played region's start up to its
+        end, the removed part within it. Refused (false) when nothing would
+        change or the clip would be left shorter than it may be.
+
+        Unlike the edits above this cannot be replayed from the file, so the
+        record of them is folded in and the clip's audio is from now on its
+        own: hasOwnAudio() says so until setSourceFile() names where it was
+        written. Message thread only; copies, like the edits above.
+    */
+    bool spliceSamples(int firstSample, int numToRemove, const juce::AudioBuffer<float>* insert, int numToInsert);
+    /** True once a splice made the audio something the file and the edit
+        records no longer rebuild. */
+    bool hasOwnAudio() const noexcept { return ownAudio; }
+    /** Says the clip's audio, as it is now, is `file` - written by whoever
+        spliced it - so a project saves a path that rebuilds it. */
+    void setSourceFile(const juce::File& file);
     /** Whether applySampleEdit would change anything - normalising audio that
         already reaches full scale does not. Asked before the undo snapshot is
         taken, so a no-op never lands on the stack as a step that undoes nothing.
@@ -180,6 +231,10 @@ public:
     bool hasSampleEdits() const noexcept;
 
     // Drawing at sample level ------------------------------------------------
+    /** The audio itself, shared rather than copied - for a player that must
+        not hold a copy of two minutes of stereo. Never edited in place: an
+        edit swaps in a new buffer, so what is handed out stays as it was. */
+    std::shared_ptr<const juce::AudioBuffer<float>> getSharedSamples() const;
     /** How many samples the decoded audio holds. */
     int getNumSourceSamples() const noexcept;
     /** The rate the audio was decoded to, which is the device rate. */
@@ -263,7 +318,10 @@ private:
         no fades swapped. Reopening a project replays through here, because the
         record and the swapped fades were both already saved.
     */
-    bool editSamples(SampleEdit edit, double offsetSeconds, double lengthSeconds);
+    bool editSamples(SampleEdit edit, double offsetSeconds, double lengthSeconds, const EditParams& params);
+    /** Whether `edit` would change [first, first + length) of `audio`. */
+    static bool wouldChange(const juce::AudioBuffer<float>& audio, double sampleRate, SampleEdit edit, int first,
+                            int length, const EditParams& params);
     /** Re-applies the fade limits after the clip's length has changed. */
     void clampFadesToLength() noexcept;
     double getPlaybackRate(double tempoBpm) const noexcept;
@@ -318,6 +376,10 @@ private:
     std::atomic<int> pitchSemitones { 0 };
     /** Guarded by sampleLock, like the audio it describes. */
     std::vector<SampleEditRecord> sampleEdits;
+    bool ownAudio = false;
+    /** Swaps in edited audio: garbage swept, the stretched copy dropped, the
+        peaks rebuilt. */
+    void replaceSamples(juce::AudioBuffer<float>&& edited);
 
     /** The pitch-preserved copy and the tempo it was built for. Guarded like
         the rest of this codebase guards audio-thread reads: a try-lock, and a

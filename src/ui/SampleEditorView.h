@@ -1,7 +1,7 @@
 #pragma once
 
+#include "AudioEditorStyle.h"
 #include "UiControls.h"
-#include "ZoomScrollBar.h"
 
 #include "audio/AudioClip.h"
 
@@ -13,19 +13,18 @@
 namespace djr
 {
 
-/** The sample editor, in the narrow sense the timeline leaves room for.
+/** The sample editor: DJR Audio Editor's window, and the Sample Editor panel.
 
-    Deliberately not a second playlist. Trimming, slicing and slipping a clip
-    are already what the playlist does with a mouse, and a window that offered
-    them again would be two answers to the same question. What is here is what
-    the timeline cannot do: edits that rewrite the audio - normalise and
-    reverse - and a zoom that goes all the way down to one sample per pixel and
+    A selection dragged over the waveform is what the edits work on - cut,
+    copy, paste, delete, trim to it, silence it, insert silence, normalise and
+    reverse - and what Play plays (round and round with Loop). With nothing
+    selected they take the whole part the clip plays, and a click leaves a
+    cursor where a paste goes in. Edges snap to zero crossings unless told not
+    to, so a cut does not click. A zoom goes down to one sample per pixel and
     past it, where the samples are drawn as the points they are.
-
-    The edits apply to the part of the source the clip plays, which is what the
-    trim already decides. That keeps the trim as the one way to say "this bit".
 */
 class SampleEditorView final : public juce::Component,
+                               public juce::FileDragAndDropTarget,
                                private juce::Button::Listener,
                                private juce::Timer
 {
@@ -109,15 +108,108 @@ public:
     /** Called before an edit, so the host can snapshot for undo. */
     void setBeforeEditCallback(std::function<void(const juce::String&)> callback);
 
+    /** Turns on Play, Loop and Stop: `play` plays source samples from the
+        first up to the second, round again with the flag; `position` says
+        where it is (below 0 when stopped), for the playhead. */
+    void setPlaybackCallbacks(std::function<void(int, int, bool)> play,
+                              std::function<void()> stop,
+                              std::function<double()> position);
+    /** Turns on Undo and Redo (Ctrl+Z, Ctrl+Y) for a host with its own steps -
+        the plugin. The panel's edits are undone by the app's Undo. */
+    void setUndoCallbacks(std::function<void()> undo, std::function<void()> redo,
+                          std::function<bool()> canUndo, std::function<bool()> canRedo);
+    /** Where a cut, paste or inserted silence writes the audio it made, so a
+        clip on the timeline has a file that holds it. Unset, the host keeps
+        the audio itself - the plugin saves its own. */
+    void setBakeFolder(const juce::File& folder);
+
+    /** Turns on the level meter: what is coming in while a capture runs,
+        what is going out otherwise, as peak amplitudes since last asked. */
+    void setLevelCallback(std::function<std::pair<float, float>()> levels);
+    /** Lets the title field rename what is being edited. */
+    void setTitleCallback(std::function<void(const juce::String&)> rename);
+    /** Lets an audio file dropped on the editor be opened in it. */
+    void setFileDropCallback(std::function<void(const juce::File&)> open);
+    /** Offers "Set project tempo" with a detected tempo. */
+    void setTempoCallback(std::function<void(double)> setTempo);
+    /** The rate audio arrives at, for the info strip before there is any. */
+    void setIdleSampleRate(double rate);
+    /** Where a capture comes from - "Insert 2 - Audio 3" - for the info strip. */
+    void setSourceLabel(const juce::String& source);
+
+    /** The last detection, as the info strip and its card show it; empty
+        until Detect has found something. */
+    juce::String getDetectedTempoText() const { return detectedTempo; }
+    juce::String getDetectedKeyText() const { return detectedKey; }
+
+    // FileDragAndDropTarget
+    bool isInterestedInFileDrag(const juce::StringArray& files) override;
+    void filesDropped(const juce::StringArray& files, int x, int y) override;
+
+    // Selection --------------------------------------------------------------
+    /** What an edit works on: source samples [start, end), inside the part
+        the clip plays. Empty (start == end) when only the cursor is set. */
+    int getSelectionStart() const noexcept { return selectionStart; }
+    int getSelectionEnd() const noexcept { return selectionEnd; }
+    bool hasSelection() const noexcept { return selectionEnd > selectionStart; }
+    /** Where a paste or an inserted silence goes when nothing is selected. */
+    int getCursor() const noexcept { return cursor; }
+    /** Selects [start, end) - snapped, if snapping is on - or sets the cursor
+        when they are the same. */
+    void setSelection(int start, int end);
+    void setSnapToZeroCrossings(bool shouldSnap);
+    bool isSnappingToZeroCrossings() const noexcept { return snapToZero; }
+    /** The nearest zero crossing to `sample` within a few milliseconds, or
+        `sample` itself when there is none that near. */
+    int nearestZeroCrossing(int sample) const;
+
+    enum class Command
+    {
+        cut, copy, paste, remove, trim, silence, insertSilence, normalise, reverse,
+        selectAll, zoomToSelection, play, stop,
+        // Tools: on the selection, or all of it. Amplify and noise ask first.
+        amplify, fadeIn, fadeOut, declick, removeDc, swapChannels, mono, noise
+    };
+    /** Does `command` as its button or key would. False when it had nothing
+        to do - nothing selected to cut, nothing copied to paste. */
+    bool perform(Command command);
+    /** Whether perform(command) would do something. */
+    bool canPerform(Command command) const;
+    /** Reads where playback is and moves the playhead there - a page on,
+        when it reaches the window's edge, so it is never playing off screen.
+        Run by a timer while playing; public so it can be driven by hand. */
+    void followPlayhead();
+    /** The source samples on screen: [first, first + count). */
+    double getVisibleStart() const noexcept { return viewStartSample; }
+    double getVisibleLength() const;
+
+    /** Amplify's and Noise's work once their dialog has been answered, for
+        a test or a host to call straight: `gainDb` louder (or, below zero,
+        quieter); noise peaking at `levelDb` over the selection, or a second
+        of it put in at the cursor when nothing is selected. */
+    bool amplifyBy(float gainDb);
+    bool generateNoise(float levelDb, bool pink);
+
+    /** What Copy and Cut last kept: shared by every editor window. */
+    static const juce::AudioBuffer<float>& getClipboard();
+    static double getClipboardSampleRate();
+
     void paint(juce::Graphics& g) override;
     void resized() override;
     void mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel) override;
     void mouseDown(const juce::MouseEvent& event) override;
     void mouseDrag(const juce::MouseEvent& event) override;
     void mouseUp(const juce::MouseEvent& event) override;
+    void mouseDoubleClick(const juce::MouseEvent& event) override;
+    bool keyPressed(const juce::KeyPress& key) override;
 
 private:
     void buttonClicked(juce::Button* button) override;
+    void buttonStateChanged(juce::Button* button) override;
+    /** How long an export of everything, or of the selection, plays for. */
+    double getExportSeconds(bool selectionOnly) const;
+    /** Closes the export card - later, as it may be its own button asking. */
+    void closeExportCard();
     /** Follows a drag off the send button and hands over where it ended. */
     void handleSendButtonDrag(const juce::MouseEvent& event);
     /** Ends the drag at `screenPosition` - once, whichever noticed first. */
@@ -130,9 +222,56 @@ private:
         answer that does not depend on that.
     */
     void timerCallback() override;
-    void applyEdit(AudioClip::SampleEdit edit);
-    /** Asks where to write, then writes the played region there. */
+    bool applyEdit(AudioClip::SampleEdit edit, const AudioClip::EditParams& params = AudioClip::EditParams());
+    /** The small dialogs Amplify and Noise ask with. */
+    void askForAmplify();
+    void askForNoise();
+    /** A splice under `name`: snapshot, splice, write the audio out if there
+        is a folder for it, tell the host. */
+    bool applySplice(const juce::String& name, int first, int numToRemove, const juce::AudioBuffer<float>* insert, int numToInsert);
+    /** The part an edit takes: the selection, or everything played. */
+    void getEditRange(int& first, int& length) const;
+    void getPlayedRegion(int& first, int& end) const;
+    /** Keeps the selection and the cursor inside the played region. */
+    void clampSelection();
+    int snapped(int sample) const;
+    void refreshButtons();
+    void drawSelection(juce::Graphics& g, juce::Rectangle<int> area) const;
+    void drawToolbar(juce::Graphics& g) const;
+    void drawInfoStrip(juce::Graphics& g) const;
+    void drawChannelLabels(juce::Graphics& g) const;
+    void drawNotice(juce::Graphics& g) const;
+    void drawBottomBar(juce::Graphics& g) const;
+    void drawOverview(juce::Graphics& g, juce::Rectangle<int> area) const;
+    void drawMeter(juce::Graphics& g) const;
+    void drawFadePreview(juce::Graphics& g, juce::Rectangle<int> area) const;
+    juce::String formatPosition(double samples) const;
+    /** m:ss.t for a running capture. */
+    static juce::String formatSeconds(double seconds, int decimals);
+    bool showSamplesInInfo = false;
+    /** The width resized() last laid out for. */
+    int laidOutWidth = 0;
+    /** The info strip's cells as they are drawn: a caption, a value, an accent. */
+    struct InfoCell { juce::String caption, value; bool accent = false; };
+    juce::Array<InfoCell> getInfoCells() const;
+    /** "24-bit - Stereo": the depth when the file behind the clip says it. */
+    juce::String getFormatText() const;
+    juce::Rectangle<int> getInfoArea() const;
+    juce::Rectangle<int> getBottomBarArea() const;
+    juce::Rectangle<int> getOverviewArea() const;
+    juce::Rectangle<int> getRulerArea() const;
+    /** The separators drawn between the toolbar's groups, and its divider. */
+    juce::Array<juce::Rectangle<int>> separators;
+    juce::Rectangle<int> meterArea;
+    /** Where on the overview a press began, and what it took hold of. */
+    double overviewGrabOffset = 0.0;
+    void moveViewToOverview(int x);
+    void hideDetectCard();
+    void layoutDetectCard();
+    /** Opens the export card: range, format, depth, rate, then the file. */
     void exportSample();
+    /** Writes the export card's choices out. Empty on success. */
+    juce::String writeExport();
     /** Reads a tempo and a pitch out of what is on screen and says so in the
         header. Both are guesses, and the wording keeps them guesses.
     */
@@ -156,8 +295,6 @@ private:
     void zoomToFit();
     /** Pushes the view's position into the bar. */
     void refreshScrollBar();
-    /** Applies what the bar was dragged to. */
-    void applyViewRange(double start, double size);
     /** Multiplies the zoom, keeping whatever is under `anchorX` where it is -
         otherwise zooming in on a detail loses the detail.
     */
@@ -192,23 +329,86 @@ private:
     double viewStartSample = 0.0;
     int dragStartX = 0;
     double dragStartSample = 0.0;
+    enum class DragMode { none, select, pan, startEdge, endEdge, overview };
+    DragMode dragMode = DragMode::none;
+    int selectionStart = 0, selectionEnd = 0, cursor = 0;
+    int dragAnchor = 0;
+    bool snapToZero = true;
+    juce::File bakeFolder;
+    std::function<void(int, int, bool)> playCallback;
+    std::function<void()> stopCallback;
+    std::function<double()> positionCallback;
+    std::function<void()> undoCallback, redoCallback;
+    std::function<bool()> canUndoCallback, canRedoCallback;
+    double shownPlayhead = -1.0;
+    /** Moves the playhead along while something plays. */
+    juce::TimedCallback playheadTimer { [this] { followPlayhead(); } };
 
-    /** Where in the sample the view is, and how much of it is showing. The
-        same control the playlist and the piano roll use.
-    */
-    ZoomScrollBar horizontalBar { ZoomScrollBar::Orientation::horizontal };
+    using Glyph = EditorStyle::Glyph;
+    using Kind = EditorButton::Kind;
 
-    PillButton recordButton { "Record", Icon::record };
-    PillButton clearButton { "Clear" };
-    PillButton loadButton { "Load...", Icon::folder };
-    PillButton sendButton { "To playlist", Icon::chevronRight };
-    PillButton detectButton { "Detect", Icon::search };
-    PillButton normaliseButton { "Normalize", Icon::waveform };
-    PillButton reverseButton { "Reverse", Icon::undo };
-    IconChipButton zoomInButton { "Zoom in", Icon::zoom };
-    IconChipButton zoomOutButton { "Zoom out", Icon::zoom };
-    PillButton fitButton { "Fit" };
-    PillButton exportButton { "Export...", Icon::folder };
+    EditorButton recordButton { "Record", Kind::record };
+    EditorButton modeButton { "Record when", Kind::dropdown, Glyph::none, "Now" };
+    EditorButton appendButton { "Append", Kind::pill, Glyph::none, "Append" };
+    EditorButton clearButton { "Clear", Kind::pill, Glyph::none, "Clear" };
+    EditorButton loadButton { "Load", Kind::pill, Glyph::load, juce::String::fromUTF8("Load\xe2\x80\xa6") };
+    EditorButton exportButton { "Export", Kind::pill, Glyph::exportFile, juce::String::fromUTF8("Export\xe2\x80\xa6") };
+    EditorButton sendButton { "To playlist", Kind::pill, Glyph::send, "To playlist" };
+    EditorButton playButton { "Play", Kind::chip, Glyph::play };
+    EditorButton stopButton { "Stop", Kind::chip, Glyph::stop };
+    EditorButton loopButton { "Loop selection", Kind::chip, Glyph::loop };
+    EditorButton undoButton { "Undo", Kind::chip, Glyph::undo };
+    EditorButton redoButton { "Redo", Kind::chip, Glyph::redo };
+    EditorButton cutButton { "Cut", Kind::chip, Glyph::cut };
+    EditorButton copyButton { "Copy", Kind::chip, Glyph::copy };
+    EditorButton pasteButton { "Paste", Kind::chip, Glyph::paste };
+    EditorButton deleteButton { "Delete", Kind::chip, Glyph::remove };
+    EditorButton trimButton { "Trim", Kind::chip, Glyph::trim };
+    EditorButton silenceButton { "Silence", Kind::chip, Glyph::silence };
+    EditorButton insertSilenceButton { "Insert silence", Kind::chip, Glyph::insertSilence };
+    EditorButton dcButton { "Center", Kind::chip, Glyph::dcCenter };
+    EditorButton noiseButton { "Noise", Kind::chip, Glyph::noise };
+    EditorButton detectButton { "Detect", Kind::pill, Glyph::detect, "Detect" };
+    EditorButton normaliseButton { "Normalize", Kind::chip, Glyph::normalise };
+    EditorButton amplifyButton { "Gain", Kind::chip, Glyph::gain };
+    EditorButton reverseButton { "Reverse", Kind::chip, Glyph::reverse };
+    EditorButton fadeInButton { "Fade in", Kind::chip, Glyph::fadeIn };
+    EditorButton fadeOutButton { "Fade out", Kind::chip, Glyph::fadeOut };
+    EditorButton pitchButton { "Pitch shift", Kind::chip, Glyph::pitchShift };
+    EditorButton stretchButton { "Time stretch", Kind::chip, Glyph::timeStretch };
+    EditorButton swapButton { "Swap channels", Kind::chip, Glyph::swapChannels };
+    EditorButton monoButton { "Mix to mono", Kind::chip, Glyph::mono };
+    EditorButton declickButton { "Declick", Kind::chip, Glyph::declick };
+    EditorButton snapButton { "Snap to zero crossings", Kind::chip, Glyph::snap };
+    EditorButton zoomSelectionButton { "Zoom to selection", Kind::chip, Glyph::zoomSelection };
+    EditorButton zoomOutButton { "Zoom out", Kind::chip, Glyph::zoomOut };
+    EditorButton zoomInButton { "Zoom in", Kind::chip, Glyph::zoomIn };
+    EditorButton fitButton { "Fit", Kind::pill, Glyph::none, "Fit" };
+    /** What the title field holds; renames on Return or on leaving it. */
+    juce::TextEditor titleField;
+    class DetectCard;
+    std::unique_ptr<DetectCard> detectCard;
+    class ExportCard;
+    std::unique_ptr<ExportCard> exportCard;
+
+    /** Every button the view owns, for wiring them up in one go. */
+    juce::Array<juce::Button*> allButtons() ;
+
+    std::function<std::pair<float, float>()> levelCallback;
+    std::function<void(const juce::String&)> titleCallback;
+    std::function<void(const juce::File&)> fileDropCallback;
+    std::function<void(double)> tempoCallback;
+    double idleSampleRate = 0.0;
+    juce::String sourceLabel;
+    /** Meter positions, smoothed, and the peak they last showed in dB. */
+    float meterLeft = 0.0f, meterRight = 0.0f;
+    juce::TimedCallback meterTimer { [this] { pollLevels(); } };
+    void pollLevels();
+    juce::String detectedTempo, detectedKey;
+    double detectedBpm = 0.0;
+    /** The bit depth of the file behind the clip, read once per file. */
+    mutable juce::String formatFileRead;
+    mutable int formatBits = 0;
 
     juce::AudioFormatManager* exportFormats = nullptr;
     /** Where the last export actually landed, which is not always where it was

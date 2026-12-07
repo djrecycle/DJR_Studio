@@ -72,6 +72,7 @@ MainComponent::MainComponent(const UserPreferences& startWith)
 {
     juce::LookAndFeel::setDefaultLookAndFeel(&lookAndFeel);
     tooltipWindow = makeTooltipWindow(*this);
+    Tooltips::setOn(true);
     audioFormats.registerBasicFormats();
 
     workspace.onResized = [this] { layoutWorkspace(); };
@@ -327,6 +328,8 @@ MainComponent::MainComponent(const UserPreferences& startWith)
     if (! preferences.tooltips)
         tooltipWindow = nullptr;
 
+    Tooltips::setOn(preferences.tooltips);
+
     editorPanel.setViewChangedCallback([this] { handleEditorViewChanged(); });
     handleEditorViewChanged();
     editorPanel.setPatternChangedCallback([this] (int patternIndex)
@@ -529,6 +532,7 @@ MainComponent::MainComponent(const UserPreferences& startWith)
     {
         preferences.tooltips = enabled;
         tooltipWindow = enabled ? makeTooltipWindow(*this) : nullptr;
+        Tooltips::setOn(enabled);
         preferenceChanged();
     });
     preferencesDialog.setAutoScrollChangedCallback([this] (bool enabled)
@@ -974,7 +978,10 @@ void MainComponent::applyPreferences(const UserPreferences& wanted)
         applyThemeVariant(wanted.theme);
 
     if (wanted.tooltips != current.tooltips)
+    {
         tooltipWindow = wanted.tooltips ? makeTooltipWindow(*this) : nullptr;
+        Tooltips::setOn(wanted.tooltips);
+    }
 
     if (wanted.autoScroll != current.autoScroll)
     {
@@ -2233,6 +2240,7 @@ void MainComponent::askToSaveBeforeClosing()
 
     auto* window = new juce::AlertWindow(TRANS("Save changes before closing?"), message,
                                          juce::AlertWindow::NoIcon);
+    DJRLookAndFeel::makeRounded(*window, this);
     window->addButton(TRANS("Save"), 1, juce::KeyPress(juce::KeyPress::returnKey));
     window->addButton(TRANS("Don't Save"), 2);
     window->addButton(TRANS("Cancel"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
@@ -2343,6 +2351,7 @@ void MainComponent::exportAudio(bool stems)
                                 TRANS("Choose the file format for the mixdown."),
                                 juce::AlertWindow::NoIcon);
 
+    DJRLookAndFeel::makeRounded(*window, this);
     window->addComboBox("format", { "WAV", "FLAC", "AIFF" }, TRANS("Format"));
     window->addComboBox("depth", { "16-bit", "24-bit", "32-bit float" }, TRANS("Bit depth"));
 
@@ -3097,6 +3106,8 @@ void MainComponent::prepareBuiltInEditor(juce::AudioPluginInstance& plugin, int 
     // somewhere on this machine.
     editor->setWorkingFolder(projectManager.getProject().samplesFolder);
 
+    editor->setTempoCallback([this] (double bpm) { setProjectTempoFromDetection(bpm); });
+
     editor->setSendToPlaylistCallback([this, trackIndex] (const juce::File& file, const juce::String& error)
     {
         if (file == juce::File())
@@ -3339,6 +3350,8 @@ void MainComponent::wireUndoHooks()
 {
     // Recording a point changes what Undo/Redo would do, so the menu has to be
     // rebuilt: it caches its state rather than asking each time it opens.
+    sampleEditorView.setTempoCallback([this] (double bpm) { setProjectTempoFromDetection(bpm); });
+
     sampleEditorView.setExportCallback([this] (const juce::File& file, const juce::String& error)
     {
         if (error.isNotEmpty())
@@ -3475,6 +3488,7 @@ void MainComponent::renamePattern(int patternIndex)
                                          TRANS("Name for PAT ") + juce::String(patternIndex + 1) + ":",
                                          juce::AlertWindow::NoIcon);
 
+    DJRLookAndFeel::makeRounded(*window, this);
     window->addTextEditor("name", sessionState.getCustomPatternName(patternIndex), juce::String());
     window->addButton(TRANS("Save"), 1, juce::KeyPress(juce::KeyPress::returnKey));
     window->addButton(TRANS("Cancel"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
@@ -3763,6 +3777,9 @@ void MainComponent::showSampleEditor(int trackIndex, int clipIndex)
     // The project's own Samples folder is where an exported edit belongs, so
     // that is where the chooser opens.
     sampleEditorView.setExportContext(&audioFormats, projectManager.getProject().samplesFolder);
+    // A cut or a paste makes audio no file holds yet: it is written beside the
+    // project's other media, so the project opens to what was edited.
+    sampleEditorView.setBakeFolder(Sessions::getMediaFolder(projectManager.getProject().projectFile, "Edits"));
     refreshMenuState();
 
     if (auto* editor = findBuiltInEditor(trackIndex))
@@ -3803,6 +3820,15 @@ void MainComponent::showSampleEditor(int trackIndex, int clipIndex)
             if (auto* editor = findBuiltInEditor(trackIndex))
                 openClipInBuiltInEditor(*editor, trackIndex, clipIndex);
         });
+}
+
+void MainComponent::setProjectTempoFromDetection(double bpm)
+{
+    // Whole and half BPM read cleaner than 123.87, and the detection is not
+    // finer than that anyway.
+    const auto rounded = std::round(bpm * 2.0) / 2.0;
+    audioEngine.getTransport().setTempoBpm(juce::jlimit(20.0, 999.0, rounded));
+    setStatusMessage(TRANS("Tempo set to ") + juce::String(rounded, 1) + " BPM");
 }
 
 AudioEditorProcessor* MainComponent::findBuiltInEditor(int trackIndex)
