@@ -62,6 +62,21 @@ public:
     double getSongLoopStartBeats() const noexcept;
     double getSongLoopEndBeats() const noexcept;
 
+    /** The piano roll's loop region - the pattern mode twin of the song's,
+        dragged out on the roll's ruler, with its own button. It stays inside
+        the pattern: cut at the pattern's end, and ignored (the whole pattern
+        loops, as before) when it starts past it.
+    */
+    void setPatternLoopRange(double startBeat, double endBeat) noexcept;
+    void clearPatternLoop() noexcept;
+    bool hasPatternLoop() const noexcept;
+    void setPatternLoopEnabled(bool shouldLoop) noexcept;
+    bool isPatternLoopEnabled() const noexcept;
+    /** Pattern mode looping, the button on and a region inside the pattern. */
+    bool isPatternLoopPlaying() const noexcept;
+    double getPatternLoopStartBeats() const noexcept;
+    double getPatternLoopEndBeats() const noexcept;
+
     /** How many of the next `numSamples` play before the loop comes round:
         all of them when it does not come round inside the block. The engine
         renders the block in two parts there, so the first beat of the loop
@@ -73,6 +88,20 @@ private:
     /** The loop playback follows now - the song's region in song mode when
         there is one, otherwise the pattern loop when it is on. */
     bool getActiveLoop(double& start, double& end) const noexcept;
+    /** The loop region being played now, song's or pattern's, if any. */
+    bool getPlayingRegion(double& start, double& end) const noexcept;
+
+    /** A loop region: its range in beats and its button. */
+    struct Region
+    {
+        std::atomic<double> start { 0.0 };
+        std::atomic<double> end { 0.0 };
+        std::atomic<bool> enabled { false };
+
+        void setRange(double startBeat, double endBeat) noexcept;
+        void clear() noexcept;
+        bool hasRange() const noexcept;
+    };
 
     std::atomic<bool> playing { false };
     std::atomic<bool> recording { false };
@@ -84,9 +113,7 @@ private:
     std::atomic<bool> looping { false };
     std::atomic<double> loopStartBeats { 0.0 };
     std::atomic<double> loopEndBeats { 16.0 };
-    std::atomic<double> songLoopStartBeats { 0.0 };
-    std::atomic<double> songLoopEndBeats { 0.0 };
-    std::atomic<bool> songLoopEnabled { false };
+    Region songLoop, patternLoop;
 };
 
 } // namespace djr

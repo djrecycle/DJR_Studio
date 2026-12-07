@@ -1,5 +1,7 @@
 #include "PianoRollView.h"
 
+#include "LoopRegion.h"
+#include "plugins/drums/DrumGrooves.h"
 #include "Theme.h"
 
 #include <algorithm>
@@ -305,6 +307,9 @@ void PianoRollView::paint(juce::Graphics& g)
         }
     }
 
+    drawGhostNotes(g, bounds);
+    drawGrooveDrop(g, bounds);
+
     // Notes ------------------------------------------------------------------
     {
         juce::Graphics::ScopedSaveState state(g);
@@ -418,6 +423,8 @@ void PianoRollView::paint(juce::Graphics& g)
         }
     }
 
+    drawPatternLoop(g, bounds);
+
     // Rubber bands ------------------------------------------------------------
     if (! zoomDrag.isEmpty())
     {
@@ -508,8 +515,16 @@ void PianoRollView::mouseDown(const juce::MouseEvent& event)
     // written up there, whichever tool is chosen.
     if (getRulerBounds().contains(event.getPosition()))
     {
+        if (event.mods.isPopupMenu())
+        {
+            showRulerMenu();
+            return;
+        }
+
         scrubbingRuler = true;
-        transport.setPositionBeats(juce::jmax(0.0, xToBeat(event.x)));
+        rulerAnchorBeat = juce::jmax(0.0, xToBeat(event.x));
+        rulerMarksLoop = transport.isPatternLoopEnabled();
+        transport.setPositionBeats(rulerAnchorBeat);
         repaint();
         return;
     }
@@ -651,7 +666,24 @@ void PianoRollView::mouseDrag(const juce::MouseEvent& event)
 
     if (scrubbingRuler)
     {
-        transport.setPositionBeats(juce::jmax(0.0, xToBeat(event.x)));
+        // With the loop button on, a clear pull along the ruler marks the
+        // pattern's loop region; anything less is a click, or a scrub.
+        if (rulerMarksLoop && std::abs(event.getDistanceFromDragStartX()) >= loopDragPixels)
+        {
+            const auto range = loopRegionFor(rulerAnchorBeat, juce::jmax(0.0, xToBeat(event.x)), model.getSnapBeats());
+            transport.setPatternLoopRange(range.getStart(), range.getEnd());
+
+            if (! transport.isPlaying())
+                transport.setPositionBeats(range.getStart());
+
+            if (onPatternLoopChanged)
+                onPatternLoopChanged();
+        }
+        else if (! rulerMarksLoop)
+        {
+            transport.setPositionBeats(juce::jmax(0.0, xToBeat(event.x)));
+        }
+
         repaint();
         return;
     }
@@ -1665,6 +1697,24 @@ void PianoRollView::dropStaleSelection()
 
 void PianoRollView::timerCallback()
 {
+    // Other tracks' notes change without telling the roll; three times a
+    // second is plenty for a guide, and spares a copy of every pattern per frame.
+    if (++ghostRefreshTicks >= 10)
+    {
+        ghostRefreshTicks = 0;
+        refreshGhostNotes();
+    }
+
+    // A project opened can switch the loop without passing through here.
+    if (lastSeenPatternLoop != transport.isPatternLoopEnabled())
+    {
+        lastSeenPatternLoop = transport.isPatternLoopEnabled();
+        repaint();
+
+        if (onPatternLoopChanged)
+            onPatternLoopChanged();
+    }
+
     // The mouse and the typing keyboard change the shared key state without
     // telling the roll, so it is looked at on every tick as well.
     refreshHeldKeys();
@@ -1820,6 +1870,286 @@ void PianoRollView::setScale(const Scale& newScale)
 const Scale& PianoRollView::getScale() const noexcept
 {
     return scale;
+}
+
+//==============================================================================
+namespace
+{
+    juce::String grooveIdFrom(const juce::var& description)
+    {
+        const auto text = description.toString();
+        return text.startsWith(drums::grooveDragPrefix) ? text.fromFirstOccurrenceOf(drums::grooveDragPrefix, false, false)
+                                                        : juce::String();
+    }
+}
+
+bool PianoRollView::isInterestedInDragSource(const SourceDetails& details)
+{
+    return model.getTargetClip() != nullptr && drums::findGroove(grooveIdFrom(details.description)) != nullptr;
+}
+
+void PianoRollView::itemDragEnter(const SourceDetails& details)
+{
+    itemDragMove(details);
+}
+
+void PianoRollView::itemDragMove(const SourceDetails& details)
+{
+    const auto id = grooveIdFrom(details.description);
+
+    if (id != hoverGroove || details.localPosition.x != hoverGrooveX)
+    {
+        hoverGroove = id;
+        hoverGrooveX = details.localPosition.x;
+        repaint();
+    }
+}
+
+void PianoRollView::itemDragExit(const SourceDetails&)
+{
+    hoverGroove = {};
+    repaint();
+}
+
+void PianoRollView::itemDropped(const SourceDetails& details)
+{
+    hoverGroove = {};
+    dropGroove(grooveIdFrom(details.description), details.localPosition.x);
+    repaint();
+}
+
+double PianoRollView::grooveDropBeat(int x) const
+{
+    const auto beatsPerBar = juce::jmax(1.0, transport.getBeatsPerBar());
+    return juce::jmax(0.0, std::floor(xToBeat(juce::jmax(keyboardWidth, x)) / beatsPerBar) * beatsPerBar);
+}
+
+bool PianoRollView::dropGroove(const juce::String& grooveId, int x)
+{
+    const auto* groove = drums::findGroove(grooveId);
+
+    if (groove == nullptr || model.getTargetClip() == nullptr)
+        return false;
+
+    // Laid down as written - its swing too, which snapping would undo - next
+    // to the notes already there, as one undo step.
+    auto notes = model.getNotes();
+    notes.addArray(drums::grooveNotes(*groove, grooveDropBeat(x)));
+    model.setNotes(notes);
+
+    // Drum notes sit low: bring them into view if the roll looks elsewhere.
+    const auto visibleRows = juce::jmax(1, (getHeight() - rulerHeight) / juce::jmax(1, keyHeight));
+
+    if (topPitch < 57 || topPitch - visibleRows > 36)
+        topPitch = juce::jlimit(11, 127, 57 + juce::jmax(0, (visibleRows - 22) / 2));
+
+    repaint();
+
+    if (onGrooveDropped)
+        onGrooveDropped(groove->name);
+
+    return true;
+}
+
+void PianoRollView::drawGrooveDrop(juce::Graphics& g, juce::Rectangle<int> bounds) const
+{
+    const auto* groove = hoverGroove.isNotEmpty() ? drums::findGroove(hoverGroove) : nullptr;
+
+    if (groove == nullptr)
+        return;
+
+    juce::Graphics::ScopedSaveState state(g);
+    const auto area = bounds.withTrimmedLeft(keyboardWidth).withTrimmedTop(rulerHeight);
+    g.reduceClipRegion(area);
+
+    const auto start = grooveDropBeat(hoverGrooveX);
+    const auto left = beatToX(start);
+    const auto right = beatToX(start + groove->lengthBeats);
+    const auto accent = juce::Colour(0xffd19a45);
+
+    // The span it will take, and each hit where it will land.
+    g.setColour(accent.withAlpha(0.08f));
+    g.fillRect(juce::Rectangle<int>::leftTopRightBottom(left, area.getY(), right, area.getBottom()));
+    g.setColour(accent.withAlpha(0.7f));
+    g.fillRect(left, area.getY(), 2, area.getHeight());
+
+    for (const auto& note : drums::grooveNotes(*groove, start))
+    {
+        const auto box = noteToBounds(note).toFloat();
+        g.setColour(accent.withAlpha(0.25f + 0.35f * note.velocity));
+        g.fillRoundedRectangle(box, 2.0f);
+    }
+
+    g.setColour(accent);
+    g.setFont(juce::FontOptions(12.0f, juce::Font::bold));
+    g.drawText(groove->name, left + 6, area.getY() + 4, 220, 16, juce::Justification::centredLeft, true);
+}
+
+} // namespace djr
+
+namespace djr
+{
+
+void PianoRollView::setPatternLoopEnabled(bool shouldLoop)
+{
+    transport.setPatternLoopEnabled(shouldLoop);
+    lastSeenPatternLoop = shouldLoop;
+    repaint();
+
+    if (onPatternLoopChanged)
+        onPatternLoopChanged();
+}
+
+bool PianoRollView::isPatternLoopEnabled() const noexcept
+{
+    return transport.isPatternLoopEnabled();
+}
+
+void PianoRollView::showRulerMenu()
+{
+    juce::PopupMenu menu;
+    menu.addSectionHeader(TRANS("Pattern loop region"));
+    menu.addItem(3, TRANS("Loop on"), true, transport.isPatternLoopEnabled());
+    menu.addSeparator();
+    menu.addItem(1, TRANS("Remove loop region"), transport.hasPatternLoop());
+    menu.addItem(2, TRANS("Loop the whole pattern"), true);
+    menu.addSeparator();
+    menu.addItem(4, TRANS("Show ghost notes (other instruments)"), true, ghostNotesVisible);
+
+    menu.showMenuAsync(juce::PopupMenu::Options()
+                           .withMousePosition()
+                           .withMinimumWidth(190)
+                           .withStandardItemHeight(21),
+        [safe = juce::Component::SafePointer<PianoRollView>(this)] (int result)
+        {
+            if (safe == nullptr || result == 0)
+                return;
+
+            auto& roll = *safe;
+
+            if (result == 1)
+            {
+                roll.transport.clearPatternLoop();
+            }
+            else if (result == 2)
+            {
+                // The pattern's own loop length, which the transport holds.
+                roll.transport.setPatternLoopRange(0.0, roll.transport.getLoopEndBeats());
+                roll.transport.setPatternLoopEnabled(true);
+            }
+            else if (result == 3)
+            {
+                roll.transport.setPatternLoopEnabled(! roll.transport.isPatternLoopEnabled());
+            }
+            else if (result == 4)
+            {
+                roll.setGhostNotesVisible(! roll.ghostNotesVisible);
+                return;
+            }
+
+            roll.lastSeenPatternLoop = roll.transport.isPatternLoopEnabled();
+            roll.repaint();
+
+            if (roll.onPatternLoopChanged)
+                roll.onPatternLoopChanged();
+        });
+}
+
+void PianoRollView::drawPatternLoop(juce::Graphics& g, juce::Rectangle<int> bounds) const
+{
+    if (! transport.hasPatternLoop())
+        return;
+
+    const auto ruler = getRulerBounds();
+    const auto left = juce::jmax(ruler.getX(), beatToX(transport.getPatternLoopStartBeats()));
+    const auto right = juce::jmin(ruler.getRight(), beatToX(transport.getPatternLoopEndBeats()));
+
+    if (right <= left)
+        return;
+
+    // Off, in song mode, or past the pattern's end it waits, dimmed.
+    const auto live = transport.isPatternLoopPlaying();
+    const auto colour = Theme::accent();
+
+    juce::Graphics::ScopedSaveState state(g);
+    g.reduceClipRegion(bounds.withTrimmedLeft(keyboardWidth));
+
+    g.setColour(colour.withAlpha(live ? 0.30f : 0.14f));
+    g.fillRect(left, ruler.getY(), right - left, ruler.getHeight());
+    g.setColour(colour.withAlpha(live ? 0.95f : 0.45f));
+    g.fillRect(left, ruler.getY(), right - left, 3);
+
+    const juce::Rectangle<int> wash(left, ruler.getBottom(), right - left, bounds.getBottom() - ruler.getBottom());
+    g.setColour(colour.withAlpha(live ? 0.06f : 0.025f));
+    g.fillRect(wash);
+    g.setColour(colour.withAlpha(live ? 0.55f : 0.25f));
+
+    if (beatToX(transport.getPatternLoopStartBeats()) >= ruler.getX())
+        g.fillRect(left, ruler.getY(), 1, bounds.getBottom() - ruler.getY());
+
+    if (beatToX(transport.getPatternLoopEndBeats()) <= ruler.getRight())
+        g.fillRect(right - 1, ruler.getY(), 1, bounds.getBottom() - ruler.getY());
+}
+
+} // namespace djr
+
+namespace djr
+{
+
+void PianoRollView::setGhostNotesProvider(std::function<std::vector<GhostNote>()> provider)
+{
+    ghostNotesProvider = std::move(provider);
+    refreshGhostNotes();
+}
+
+void PianoRollView::setGhostNotesVisible(bool shouldShow)
+{
+    if (ghostNotesVisible == shouldShow)
+        return;
+
+    ghostNotesVisible = shouldShow;
+    repaint();
+}
+
+void PianoRollView::refreshGhostNotes()
+{
+    auto fresh = ghostNotesProvider ? ghostNotesProvider() : std::vector<GhostNote>();
+
+    if (fresh == ghostNotes)
+        return;
+
+    ghostNotes = std::move(fresh);
+
+    if (ghostNotesVisible)
+        repaint();
+}
+
+void PianoRollView::drawGhostNotes(juce::Graphics& g, juce::Rectangle<int> bounds) const
+{
+    if (! ghostNotesVisible || ghostNotes.empty())
+        return;
+
+    juce::Graphics::ScopedSaveState state(g);
+    g.reduceClipRegion(bounds.withTrimmedLeft(keyboardWidth).withTrimmedTop(rulerHeight));
+
+    for (const auto& ghost : ghostNotes)
+    {
+        MidiNote note;
+        note.pitch = ghost.pitch;
+        note.startBeat = ghost.startBeat;
+        note.lengthBeats = ghost.lengthBeats;
+        const auto area = noteToBounds(note).toFloat();
+
+        if (! area.toNearestInt().intersects(bounds))
+            continue;
+
+        // Faint enough never to be taken for a note of this track: a wash of
+        // the other track's colour and a thin outline, nothing written on it.
+        g.setColour(ghost.colour.withAlpha(0.16f));
+        g.fillRoundedRectangle(area, 2.0f);
+        g.setColour(ghost.colour.withAlpha(0.45f));
+        g.drawRoundedRectangle(area.reduced(0.5f), 2.0f, 1.0f);
+    }
 }
 
 } // namespace djr

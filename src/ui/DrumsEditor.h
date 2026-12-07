@@ -40,7 +40,7 @@ public:
     bool keyPressed(const juce::KeyPress& key) override;
     bool keyStateChanged(bool isKeyDown) override;
 
-    enum class View { kit, pads, custom };
+    enum class View { kit, pads, custom, demo };
     void showView(View view);
     View getView() const noexcept { return view; }
 
@@ -168,6 +168,7 @@ private:
     class Stage;
     class PadsPage;
     class CustomPage;
+    class DemoPage;
     class InstrumentPanel;
     class MixerStrip;
     class Readouts;

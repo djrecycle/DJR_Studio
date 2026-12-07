@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "project/DrumsMigration.h"
 
 #include "app/Settings.h"
 #include "app/UiScale.h"
@@ -360,6 +361,37 @@ MainComponent::MainComponent(const UserPreferences& startWith)
     // DJR Drums' thirteen, or the four General MIDI ones for anything else.
     // Rows arranged by hand - with its + and x - are the track's own and are
     // saved with it.
+    // Ghost notes: what the other instruments play in this pattern, faintly
+    // behind the selected track's own notes, as FL shows them.
+    editorPanel.getPianoRoll().onGrooveDropped = [this] (const juce::String& name)
+    {
+        refreshPatternLength();
+        setStatusMessage(TRANS("Groove") + " \"" + name + "\" " + TRANS("added to the pattern. Ctrl+Z takes it out."));
+    };
+    editorPanel.getPianoRoll().setGhostNotesProvider([this]
+    {
+        std::vector<PianoRollView::GhostNote> ghosts;
+        const auto selected = sessionState.getSelectedTrack();
+        auto& mixer = audioEngine.getMixer();
+
+        for (int i = 0; i < mixer.getNumTracks(); ++i)
+        {
+            if (i == selected)
+                continue;
+
+            if (auto* track = dynamic_cast<MidiTrack*>(getTrack(i)))
+            {
+                const auto colour = Theme::trackColour(i);
+
+                for (const auto& note : track->getClip().getNotesSnapshot())
+                    if (! note.muted)
+                        ghosts.push_back({ note.pitch, note.startBeat, note.lengthBeats, colour });
+            }
+        }
+
+        return ghosts;
+    });
+
     editorPanel.getStepSequencer().setLanesProvider([this]
     {
         auto& steps = editorPanel.getStepSequencer();
@@ -1707,6 +1739,8 @@ void MainComponent::createSession(const juce::File& file)
     // The last session's loop region is not this one's.
     audioEngine.getTransport().clearSongLoop();
     audioEngine.getTransport().setSongLoopEnabled(false);
+    audioEngine.getTransport().clearPatternLoop();
+    audioEngine.getTransport().setPatternLoopEnabled(false);
 
     // Patterns the new tracks say nothing about would otherwise stay.
     for (int i = 0; i < audioEngine.getMixer().getNumTracks(); ++i)
@@ -1917,6 +1951,9 @@ void MainComponent::saveProject(bool forceChooser, std::function<void(bool)> onD
 
 void MainComponent::beginProjectLoad()
 {
+    // A different project: ask about its drums too.
+    drumsMigrationAsked = hashBeforeMigration.has_value();
+
     // A name half typed belongs to a track of the project that is going.
     arrangementView.cancelRename();
 
@@ -1946,10 +1983,25 @@ void MainComponent::updateSettledState()
     // What the session holds now is what the file holds: loading touches the
     // same models an edit does, so they have all reported changes by now.
     synchroniseProjectState();
-    savedContentHash = projectManager.getProject().getContentHash();
     sessionSettled = true;
-    projectDirty = false;
+
+    // Moved to DJR Drums while reloading: the file still has the sampler, so
+    // the session differs from it until it is saved.
+    if (const auto before = std::exchange(hashBeforeMigration, std::nullopt))
+    {
+        savedContentHash = *before;
+        projectDirty = true;
+    }
+    else
+    {
+        savedContentHash = projectManager.getProject().getContentHash();
+        projectDirty = false;
+    }
+
     refreshProjectInfo();
+
+    if (! sessionIsNew && ! std::exchange(drumsMigrationAsked, true))
+        offerDrumsMigration();
 
     // The window takes the keyboard when it opens, and keeps it to itself: the
     // shortcuts are in here, and would be dead until something was clicked.
@@ -1967,6 +2019,62 @@ void MainComponent::updateSettledState()
         // The instruments have put their samples in its folder meanwhile.
         browserPanel.refreshContent();
     }
+}
+
+void MainComponent::offerDrumsMigration()
+{
+    if (DrumsMigration::findCandidates(projectManager.getProject()).isEmpty())
+        return;
+
+    const auto options = juce::MessageBoxOptions::makeOptionsOkCancel(
+        juce::MessageBoxIconType::QuestionIcon,
+        TRANS("Move the drums to DJR Drums?"),
+        TRANS("This project's Drums track still plays DJR MIDI Sampler, from before DJR Drums existed.\n\n"
+              "Moving it over keeps your notes. Samples you loaded yourself come along, on the same drum. "
+              "Pads DJR Drums has no drum for go to a new track, \"Drums (extra)\", with their notes - nothing that played goes quiet. "
+              "The sampler's built-in starter sounds are replaced by DJR Drums' own.\n\n"
+              "Save the project afterwards to keep the change. \"Later\" asks again the next time it is opened."),
+        TRANS("Move to DJR Drums"),
+        TRANS("Later"));
+
+    juce::AlertWindow::showAsync(options, [safe = juce::Component::SafePointer<MainComponent>(this),
+                                           generation = projectGeneration] (int result)
+    {
+        // Answered after another project was opened: not this one's question.
+        if (safe != nullptr && result != 0 && generation == safe->projectGeneration)
+            safe->migrateDrumsTracks();
+    });
+}
+
+void MainComponent::migrateDrumsTracks()
+{
+    // The project's data has to hold the session as it is now - edits made
+    // while the question was up included - before it is changed and reloaded.
+    synchroniseProjectState();
+    auto& project = projectManager.getProject();
+    const auto before = savedContentHash;
+    const auto report = DrumsMigration::migrate(project);
+
+    if (report.tracksMoved == 0)
+        return;
+
+    hashBeforeMigration = before;
+    beginProjectLoad();
+    applyProjectToSession();
+    projectApplyPending = false;
+
+    auto message = TRANS("Drums moved to DJR Drums");
+
+    if (report.samplesCarried > 0)
+        message << " - " << juce::String(report.samplesCarried) << TRANS(" of your samples came along");
+
+    if (! report.extraTracks.isEmpty())
+        message << " - " << juce::String(report.padsToExtra) << TRANS(" pads moved to ") << report.extraTracks.joinIntoString(", ");
+
+    if (! report.missingFiles.isEmpty())
+        message << " - " << juce::String(report.missingFiles.size()) << TRANS(" sample files were missing");
+
+    setStatusMessage(message + TRANS(". Save to keep it."));
 }
 
 bool MainComponent::hasUnsavedChanges()
@@ -2951,6 +3059,21 @@ void MainComponent::prepareBuiltInEditor(juce::AudioPluginInstance& plugin, int 
             if (safe == nullptr || ! safe->playAsLiveNote(*drums, drums::noteForVoice(voice), velocity))
                 drums->hitPad(voice, velocity);
         };
+        // The Demo tab previews at the song's tempo, and its "Use in pattern"
+        // writes into the pattern of whichever track holds this kit now.
+        drums->tempoProvider = [safe = juce::Component::SafePointer<MainComponent>(this)]
+        {
+            return safe != nullptr ? safe->audioEngine.getTransport().getTempoBpm() : 0.0;
+        };
+        drums->isSongPlaying = [safe = juce::Component::SafePointer<MainComponent>(this)]
+        {
+            return safe != nullptr && safe->audioEngine.getTransport().isPlaying();
+        };
+        drums->onUseGroove = [safe = juce::Component::SafePointer<MainComponent>(this), drums] (const juce::String& grooveId)
+        {
+            if (safe != nullptr)
+                safe->useGroove(*drums, grooveId);
+        };
         return;
     }
 
@@ -3131,6 +3254,48 @@ void MainComponent::selectMaster()
     masterSelected = true;
     insertChainPanel.setSelectedTrack(Mixer::masterTrackIndex);
     mixerView.setSelectedTrack(Mixer::masterTrackIndex);
+}
+
+void MainComponent::useGroove(DrumsProcessor& drums, const juce::String& grooveId)
+{
+    const auto* groove = drums::findGroove(grooveId);
+    auto& mixer = audioEngine.getMixer();
+    auto trackIndex = -1;
+
+    for (int i = 0; i < mixer.getNumTracks() && trackIndex < 0; ++i)
+        if (auto* track = mixer.getTrack(i); track != nullptr && track->getInstrument() == &drums)
+            trackIndex = i;
+
+    auto* midiTrack = trackIndex >= 0 ? dynamic_cast<MidiTrack*>(getTrack(trackIndex)) : nullptr;
+
+    if (groove == nullptr || midiTrack == nullptr)
+    {
+        setStatusMessage(TRANS("This kit is not on a track, so there is no pattern to put the groove in."));
+        return;
+    }
+
+    // In place of what the pattern held - one undo step brings it back.
+    editHistory.pushSnapshot(TRANS("Use groove"));
+    auto& clip = midiTrack->getClip(sessionState.getActivePattern());
+    clip.setNotes(drums::grooveNotes(*groove));
+
+    selectTrack(trackIndex);
+    applySelectionToPanels();
+    pianoRollModel.notifyClipChanged();
+    refreshPatternLength();
+    editorPanel.showPianoRoll();
+    arrangementView.repaint();
+    markDirty();
+    refreshMenuState();
+    // After the track switch has had its say on the status line.
+    const auto message = TRANS("Groove") + " \"" + groove->name + "\" " + TRANS("is now pattern") + " "
+                       + sessionState.getPatternName(sessionState.getActivePattern()) + " " + TRANS("of") + " "
+                       + midiTrack->getName() + ". " + TRANS("Ctrl+Z brings back what was there.");
+    juce::MessageManager::callAsync([safe = juce::Component::SafePointer<MainComponent>(this), message]
+    {
+        if (safe != nullptr)
+            safe->setStatusMessage(message);
+    });
 }
 
 void MainComponent::selectTrack(int trackIndex)
@@ -3389,6 +3554,8 @@ void MainComponent::applySelectionToPanels()
     // selected track's clip - point them at it, or blank them for audio tracks.
     auto* midiTrack = dynamic_cast<MidiTrack*>(getTrack(trackIndex));
     pianoRollModel.setTargetClip(midiTrack != nullptr ? &midiTrack->getClip() : nullptr);
+    // The others are now a different set of tracks.
+    editorPanel.getPianoRoll().refreshGhostNotes();
 
     if (auto* track = getTrack(trackIndex))
     {
@@ -3418,6 +3585,9 @@ void MainComponent::synchroniseProjectState()
     project.songLoopStart = audioEngine.getTransport().getSongLoopStartBeats();
     project.songLoopEnd = audioEngine.getTransport().getSongLoopEndBeats();
     project.songLoopOn = audioEngine.getTransport().isSongLoopEnabled();
+    project.patternLoopStart = audioEngine.getTransport().getPatternLoopStartBeats();
+    project.patternLoopEnd = audioEngine.getTransport().getPatternLoopEndBeats();
+    project.patternLoopOn = audioEngine.getTransport().isPatternLoopEnabled();
     project.sampleRate = audioEngine.getCurrentSampleRate();
     project.tracks.clear();
     project.panelLayout = capturePanelLayout();
@@ -4105,6 +4275,8 @@ void MainComponent::applyProjectToSession()
     // An empty range clears whatever region the last project left behind.
     audioEngine.getTransport().setSongLoopRange(project.songLoopStart, project.songLoopEnd);
     audioEngine.getTransport().setSongLoopEnabled(project.songLoopOn);
+    audioEngine.getTransport().setPatternLoopRange(project.patternLoopStart, project.patternLoopEnd);
+    audioEngine.getTransport().setPatternLoopEnabled(project.patternLoopOn);
 
     // The session has to hold the project's tracks before any of their state is
     // applied: the loop below reaches a seventh track only once one exists, and

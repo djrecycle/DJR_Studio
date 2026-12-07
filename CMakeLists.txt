@@ -123,6 +123,7 @@ set(DJR_ENGINE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/drums/DrumKits.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/drums/DrumInputMap.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/drums/DrumImport.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/drums/DrumGrooves.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/project/Project.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/project/ProjectTrackLayout.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/recording/Recorder.cpp
@@ -155,6 +156,7 @@ set(DJR_STUDIO_SOURCES
     src/plugins/PluginDialogGuard.cpp
     src/plugins/PluginKeyboard.cpp
     src/plugins/PluginWindow.cpp
+    src/project/DrumsMigration.cpp
     src/project/ProjectManager.cpp
     src/project/ProjectSerializer.cpp
     src/project/Sessions.cpp

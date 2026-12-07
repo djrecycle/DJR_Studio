@@ -33,6 +33,7 @@ public:
     void showPianoRoll();
     void showStepSequencer();
     StepSequencerView& getStepSequencer() noexcept { return stepSequencer; }
+    PianoRollView& getPianoRoll() noexcept { return pianoRoll; }
     bool isPianoRollVisible() const noexcept;
     /** Quick quantize on the roll; the window's Ctrl+Q lands here when the
         roll itself does not have keyboard focus.
@@ -188,6 +189,9 @@ private:
         playlist's follow button.
     */
     IconChipButton followButton { "Ikuti playhead", Icon::chevronRight };
+    /** The pattern's loop region on and off, like the playlist's. */
+    IconChipButton loopButton { TRANS("Pattern loop region"), Icon::loop };
+    void refreshLoopButton();
     /** The roll's grid - where notes land when drawn or moved. It moves no
         note already there; Ctrl+Q does that, onto this grid.
     */

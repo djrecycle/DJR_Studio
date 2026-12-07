@@ -2800,16 +2800,475 @@ private:
 /** The editor's parts, kept where the timer reaches them. All are children of
     the content.
 */
+//==============================================================================
+/** The Demo tab: ready-made grooves to hear on the kit as it is now, and to
+    take into a pattern - by dragging one onto the piano roll, or with "Use in
+    pattern" for the pattern of this kit's own track.
+*/
+class DrumsEditor::DemoPage final : public juce::Component,
+                                    public juce::DragAndDropContainer,
+                                    private juce::ListBoxModel
+{
+public:
+    static constexpr int libraryWidth = 230;
+    static constexpr int labelWidth = 76;
+
+    explicit DemoPage(Content& contentToUse) : content(contentToUse)
+    {
+        for (const auto& style : dr::grooveStyles())
+        {
+            rows.push_back({ -1, style });
+
+            for (int i = 0; i < static_cast<int>(dr::grooves().size()); ++i)
+                if (dr::grooves()[static_cast<size_t>(i)].style == style)
+                    rows.push_back({ i, {} });
+        }
+
+        list.setModel(this);
+        list.setRowHeight(22);
+        list.setColour(juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
+        list.setColour(juce::ListBox::outlineColourId, juce::Colours::transparentBlack);
+        list.getVerticalScrollBar().setColour(juce::ScrollBar::thumbColourId, token::lineStrong);
+        addAndMakeVisible(list);
+
+        play.isOn = [this] { return content.drums.getPreviewingGroove().isNotEmpty(); };
+        play.onClick = [this] { togglePreview(); };
+        play.setTooltip(TRANS("Hear the groove on this kit, at the song's tempo, over and over"));
+        use.onClick = [this] { useInPattern(); };
+        use.setTooltip(TRANS("Put the groove into the pattern of this kit's track, in place of what is there"));
+
+        for (auto* button : { &play, &use })
+        {
+            button->fontSize = 11.0f;
+            addAndMakeVisible(*button);
+        }
+
+        choose(0);
+    }
+
+    ~DemoPage() override
+    {
+        content.drums.stopGroovePreview();
+    }
+
+    const dr::Groove& groove() const { return dr::grooves()[static_cast<size_t>(selected)]; }
+    int getSelected() const noexcept { return selected; }
+
+    void choose(int grooveIndex)
+    {
+        if (! juce::isPositiveAndBelow(grooveIndex, static_cast<int>(dr::grooves().size())))
+            return;
+
+        selected = grooveIndex;
+
+        // A groove that is playing gives way to the one just picked.
+        if (content.drums.getPreviewingGroove().isNotEmpty())
+            startPreview();
+
+        for (int row = 0; row < static_cast<int>(rows.size()); ++row)
+            if (rows[static_cast<size_t>(row)].groove == grooveIndex)
+                list.selectRow(row, true, true);
+
+        lanes.clear();
+
+        for (auto voice : CustomPage::rowOrder())
+            for (const auto& hit : groove().hits)
+                if (hit.voice == voice)
+                {
+                    lanes.push_back(voice);
+                    break;
+                }
+
+        use.setEnabled(content.drums.onUseGroove != nullptr);
+        repaint();
+    }
+
+    void togglePreview()
+    {
+        if (content.drums.getPreviewingGroove().isNotEmpty())
+            content.drums.stopGroovePreview();
+        else
+            startPreview();
+
+        play.repaint();
+        repaint(gridArea());
+    }
+
+    void startPreview()
+    {
+        // While the song plays it is the song that is heard.
+        if (content.drums.isSongPlaying != nullptr && content.drums.isSongPlaying())
+            return;
+
+        const auto bpm = content.drums.tempoProvider != nullptr ? content.drums.tempoProvider() : 0.0;
+        content.drums.startGroovePreview(groove().id, bpm);
+        play.repaint();
+    }
+
+    void useInPattern()
+    {
+        if (content.drums.onUseGroove != nullptr)
+            content.drums.onUseGroove(groove().id);
+    }
+
+    /** Called by the editor's timer while shown: moves the cursor along. */
+    void refresh()
+    {
+        // The song started: the preview stops rather than play over it.
+        if (content.drums.getPreviewingGroove().isNotEmpty() && content.drums.isSongPlaying != nullptr
+            && content.drums.isSongPlaying())
+            content.drums.stopGroovePreview();
+
+        const auto playing = content.drums.getPreviewingGroove() == groove().id;
+        const auto step = playing ? static_cast<int>(content.drums.getPreviewPosition() / stepBeats()) : -1;
+
+        if (step != shownStep)
+        {
+            shownStep = step;
+            repaint(gridArea());
+        }
+
+        play.setText(content.drums.getPreviewingGroove().isNotEmpty() ? TRANS("Stop") : TRANS("Play"));
+        const auto songPlaying = content.drums.isSongPlaying != nullptr && content.drums.isSongPlaying();
+
+        if (play.isEnabled() == songPlaying)
+        {
+            play.setEnabled(! songPlaying);
+            play.setAlpha(songPlaying ? 0.4f : 1.0f);
+            play.setTooltip(songPlaying ? TRANS("The song is playing - stop it to hear a groove on its own")
+                                        : TRANS("Hear the groove on this kit, at the song's tempo, over and over"));
+        }
+
+        if (playing != shownPlaying)
+        {
+            shownPlaying = playing;
+            play.repaint();
+            list.repaint();
+        }
+    }
+
+    double stepBeats() const
+    {
+        // Triplet grooves have a hit on a third of a beat; the rest sixteenths.
+        for (const auto& hit : groove().hits)
+        {
+            const auto thirds = hit.beat * 3.0;
+
+            if (std::abs(thirds - std::round(thirds)) < 1.0e-6 && std::abs(hit.beat * 4.0 - std::round(hit.beat * 4.0)) > 1.0e-6)
+                return 1.0 / 3.0;
+        }
+
+        return 0.25;
+    }
+
+    int numSteps() const { return juce::jmax(1, juce::roundToInt(groove().lengthBeats / stepBeats())); }
+
+    juce::Rectangle<int> rightArea() const
+    {
+        return getLocalBounds().reduced(14).withTrimmedLeft(libraryWidth + 14);
+    }
+
+    juce::Rectangle<int> gridArea() const
+    {
+        auto area = rightArea().withTrimmedTop(58);
+        return area.withHeight(juce::jmin(area.getHeight() - token::controlHeight - 52, static_cast<int>(lanes.size()) * 34));
+    }
+
+    juce::Rectangle<int> dragHandleArea() const
+    {
+        const auto area = rightArea();
+        return { area.getX(), area.getBottom() - token::controlHeight - 34, area.getWidth(), 26 };
+    }
+
+    juce::Rectangle<float> cellBounds(int lane, int step) const
+    {
+        const auto grid = gridArea().withTrimmedLeft(labelWidth);
+        const auto laneHeight = static_cast<float>(grid.getHeight()) / static_cast<float>(juce::jmax(1, static_cast<int>(lanes.size())));
+        const auto width = static_cast<float>(grid.getWidth()) / static_cast<float>(numSteps());
+        return { grid.getX() + step * width, grid.getY() + lane * laneHeight, width, laneHeight };
+    }
+
+    void resized() override
+    {
+        auto left = getLocalBounds().reduced(14).removeFromLeft(libraryWidth);
+        left.removeFromTop(26);
+        list.setBounds(left);
+
+        auto buttons = rightArea().removeFromBottom(token::controlHeight);
+        play.setBounds(buttons.removeFromLeft(96));
+        buttons.removeFromLeft(8);
+        use.setBounds(buttons.removeFromLeft(140));
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat();
+        g.setColour(token::bg100);
+        g.fillRoundedRectangle(area, token::radiusMd);
+        g.setColour(token::line);
+        g.drawRoundedRectangle(area.reduced(0.5f), token::radiusMd, 1.0f);
+
+        auto inner = getLocalBounds().reduced(14);
+        const auto left = inner.removeFromLeft(libraryWidth);
+        g.fillRect(left.getRight() + 7, inner.getY(), 1, inner.getHeight());
+
+        g.setFont(content.style.label());
+        g.setColour(token::inkMuted);
+        g.drawText(TRANS("Grooves").toUpperCase(), left.withHeight(18), juce::Justification::centredLeft, false);
+
+        const auto right = rightArea();
+        const auto& shown = groove();
+        g.setColour(token::ink);
+        g.setFont(content.style.panelTitle());
+        g.drawText(shown.name.toUpperCase(), right.withHeight(20), juce::Justification::centredLeft, true);
+
+        g.setColour(token::inkMuted);
+        g.setFont(content.style.readout());
+        const auto bars = juce::roundToInt(shown.lengthBeats / 4.0);
+        g.drawText(shown.style + "  -  " + juce::String(bars) + (bars == 1 ? " bar" : " bars") + "  -  "
+                       + TRANS("made at") + " " + juce::String(juce::roundToInt(shown.bpm)) + " BPM",
+                   right.withHeight(16).translated(0, 24), juce::Justification::centredLeft, true);
+
+        paintGrid(g);
+        paintDragHandle(g);
+    }
+
+    void paintGrid(juce::Graphics& g) const
+    {
+        const auto steps = numSteps();
+        const auto stepsPerBeat = juce::roundToInt(1.0 / stepBeats());
+
+        for (int lane = 0; lane < static_cast<int>(lanes.size()); ++lane)
+        {
+            const auto voice = lanes[static_cast<size_t>(lane)];
+            const auto first = cellBounds(lane, 0);
+
+            g.setColour(token::inkMuted);
+            g.setFont(content.style.label());
+            g.drawText(juce::String(dr::voiceName(voice)).toUpperCase(),
+                       juce::Rectangle<float>(static_cast<float>(gridArea().getX()), first.getY(), labelWidth - 6.0f, first.getHeight()),
+                       juce::Justification::centredLeft, true);
+
+            for (int step = 0; step < steps; ++step)
+            {
+                const auto cell = cellBounds(lane, step).reduced(1.0f, 2.0f);
+                const auto beatStart = step % stepsPerBeat == 0;
+                const auto barStart = step % (stepsPerBeat * 4) == 0;
+                g.setColour(step == shownStep ? token::bg300.brighter(0.15f)
+                          : (step / stepsPerBeat) % 2 == 0 ? token::bg200 : token::bg200.darker(0.25f));
+                g.fillRoundedRectangle(cell, 2.0f);
+
+                if (barStart && step > 0)
+                {
+                    g.setColour(token::lineStrong);
+                    g.fillRect(cell.getX() - 1.5f, cell.getY(), 1.0f, cell.getHeight());
+                }
+                else if (beatStart)
+                {
+                    g.setColour(token::line);
+                    g.fillRect(cell.getX() - 1.5f, cell.getY(), 1.0f, cell.getHeight());
+                }
+            }
+        }
+
+        // The hits, lit by how hard they are played; a swung one leans late in its cell.
+        for (const auto& hit : groove().hits)
+        {
+            const auto lane = static_cast<int>(std::find(lanes.begin(), lanes.end(), hit.voice) - lanes.begin());
+            const auto stepPosition = hit.beat / stepBeats();
+            const auto step = static_cast<int>(std::floor(stepPosition + 1.0e-6));
+            auto cell = cellBounds(lane, step).reduced(2.0f, 4.0f);
+            cell = cell.translated(static_cast<float>(stepPosition - step) * cell.getWidth(), 0.0f);
+            const auto lit = step == shownStep;
+            g.setColour((lit ? token::ledAmber : token::bronze).withAlpha(0.35f + 0.65f * hit.velocity));
+            g.fillRoundedRectangle(cell, 2.0f);
+        }
+    }
+
+    void paintDragHandle(juce::Graphics& g) const
+    {
+        const auto handle = dragHandleArea().toFloat();
+        g.setColour(handleHover ? token::bg300 : token::bg200);
+        g.fillRoundedRectangle(handle, token::radiusSm);
+        g.setColour(token::lineStrong);
+        const float dash[] = { 4.0f, 3.0f };
+        juce::Path outline;
+        outline.addRoundedRectangle(handle.reduced(0.5f), token::radiusSm);
+        juce::PathStrokeType(1.0f).createDashedStroke(outline, outline, dash, 2);
+        g.fillPath(outline);
+
+        // A grip, then what to do with it.
+        g.setColour(token::inkMuted);
+
+        for (int row = 0; row < 3; ++row)
+            for (int column = 0; column < 2; ++column)
+                g.fillEllipse(handle.getX() + 10.0f + column * 5.0f, handle.getCentreY() - 6.0f + row * 5.0f, 2.5f, 2.5f);
+
+        g.setColour(token::ink);
+        g.setFont(content.style.button(12.0f));
+        g.drawText(TRANS("Drag onto the piano roll").toUpperCase(), handle.withTrimmedLeft(28.0f),
+                   juce::Justification::centredLeft, true);
+        g.setColour(token::inkFaint);
+        g.setFont(content.style.readout());
+        g.drawText(TRANS("or a name from the list"), handle.withTrimmedRight(10.0f), juce::Justification::centredRight, false);
+    }
+
+    void mouseMove(const juce::MouseEvent& e) override { setHandleHover(dragHandleArea().contains(e.getPosition())); }
+    void mouseExit(const juce::MouseEvent&) override { setHandleHover(false); }
+
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        // A click on a drum's lane strikes it, like a pad.
+        const auto grid = gridArea().withTrimmedLeft(labelWidth);
+
+        if (grid.contains(e.getPosition()) && ! lanes.empty())
+        {
+            const auto lane = juce::jlimit(0, static_cast<int>(lanes.size()) - 1,
+                                           (e.y - grid.getY()) * static_cast<int>(lanes.size()) / juce::jmax(1, grid.getHeight()));
+            content.drums.strikeFromPanel(lanes[static_cast<size_t>(lane)], 0.8f);
+        }
+    }
+
+    void mouseDrag(const juce::MouseEvent& e) override
+    {
+        if (dragHandleArea().contains(e.getMouseDownPosition()) && e.getDistanceFromDragStart() > 4 && ! isDragAndDropActive())
+            startDragging(dr::grooveDragPrefix + groove().id, this, dragImage(), true);
+    }
+
+private:
+    struct Row
+    {
+        int groove;         // -1 for a heading
+        juce::String heading;
+    };
+
+    Content& content;
+    juce::ListBox list;
+    IconButton play { content.style, IconButton::Kind::text, TRANS("Play") };
+    IconButton use { content.style, IconButton::Kind::text, TRANS("Use in pattern") };
+    std::vector<Row> rows;
+    std::vector<int> lanes;
+    int selected = 0;
+    int shownStep = -1;
+    bool shownPlaying = false;
+    bool handleHover = false;
+
+    void setHandleHover(bool hover)
+    {
+        if (hover != handleHover)
+        {
+            handleHover = hover;
+            repaint(dragHandleArea());
+        }
+    }
+
+    juce::ScaledImage dragImage() const
+    {
+        juce::Image image(juce::Image::ARGB, 180, 26, true);
+        juce::Graphics g(image);
+        g.setColour(token::bronze.withAlpha(0.85f));
+        g.fillRoundedRectangle(0.0f, 0.0f, 180.0f, 26.0f, token::radiusSm);
+        g.setColour(token::onAccent);
+        g.setFont(content.style.button(12.0f));
+        g.drawText(groove().name.toUpperCase(), 0, 0, 180, 26, juce::Justification::centred, true);
+        return juce::ScaledImage(image);
+    }
+
+    // ListBoxModel ------------------------------------------------------------
+    int getNumRows() override { return static_cast<int>(rows.size()); }
+
+    void paintListBoxItem(int row, juce::Graphics& g, int width, int height, bool isSelected) override
+    {
+        if (! juce::isPositiveAndBelow(row, static_cast<int>(rows.size())))
+            return;
+
+        const auto& entry = rows[static_cast<size_t>(row)];
+        const auto area = juce::Rectangle<int>(width, height);
+
+        if (entry.groove < 0)
+        {
+            g.setColour(token::bronze);
+            g.setFont(content.style.button(11.0f));
+            g.drawText(entry.heading.toUpperCase(), area.withTrimmedTop(6), juce::Justification::centredLeft, false);
+            return;
+        }
+
+        const auto& item = dr::grooves()[static_cast<size_t>(entry.groove)];
+
+        if (isSelected)
+        {
+            g.setColour(token::bg300);
+            g.fillRoundedRectangle(area.toFloat().reduced(0.0f, 1.0f), token::radiusSm);
+        }
+
+        if (content.drums.getPreviewingGroove() == item.id)
+        {
+            g.setColour(token::ledGreen);
+            g.fillEllipse(static_cast<float>(width) - 14.0f, height * 0.5f - 3.0f, 6.0f, 6.0f);
+        }
+
+        g.setColour(isSelected ? token::ink : token::inkMuted);
+        g.setFont(content.style.body());
+        g.drawText(item.name, area.withTrimmedLeft(10).withTrimmedRight(70), juce::Justification::centredLeft, true);
+        g.setColour(token::inkFaint);
+        g.setFont(content.style.readout());
+        g.drawText(juce::String(juce::roundToInt(item.bpm)) + " BPM", area.withTrimmedRight(20), juce::Justification::centredRight, false);
+    }
+
+    void selectedRowsChanged(int lastRowSelected) override
+    {
+        if (! juce::isPositiveAndBelow(lastRowSelected, static_cast<int>(rows.size())))
+            return;
+
+        const auto grooveIndex = rows[static_cast<size_t>(lastRowSelected)].groove;
+
+        if (grooveIndex < 0)
+        {
+            // A heading: back to the groove that was chosen.
+            for (int row = 0; row < static_cast<int>(rows.size()); ++row)
+                if (rows[static_cast<size_t>(row)].groove == selected)
+                    list.selectRow(row, true, true);
+
+            return;
+        }
+
+        if (grooveIndex != selected)
+            choose(grooveIndex);
+    }
+
+    void listBoxItemDoubleClicked(int row, const juce::MouseEvent&) override
+    {
+        if (juce::isPositiveAndBelow(row, static_cast<int>(rows.size())) && rows[static_cast<size_t>(row)].groove >= 0)
+            startPreview();
+    }
+
+    juce::var getDragSourceDescription(const juce::SparseSet<int>& selectedRows) override
+    {
+        if (selectedRows.isEmpty())
+            return {};
+
+        const auto row = selectedRows[0];
+
+        if (! juce::isPositiveAndBelow(row, static_cast<int>(rows.size())) || rows[static_cast<size_t>(row)].groove < 0)
+            return {};
+
+        return dr::grooveDragPrefix + dr::grooves()[static_cast<size_t>(rows[static_cast<size_t>(row)].groove)].id;
+    }
+
+    bool mayDragToExternalWindows() const override { return true; }
+};
+
 struct DrumsEditor::Parts
 {
     std::unique_ptr<KitBar> kitBar;
     std::unique_ptr<Knob> master, velocity;
     std::unique_ptr<Readouts> readouts;
     std::unique_ptr<IconButton> settings;
-    std::unique_ptr<TabButton> kitTab, padsTab, customTab;
+    std::unique_ptr<TabButton> kitTab, padsTab, customTab, demoTab;
     std::unique_ptr<Stage> stage;
     std::unique_ptr<PadsPage> pads;
     std::unique_ptr<CustomPage> custom;
+    std::unique_ptr<DemoPage> demo;
     std::unique_ptr<InstrumentPanel> panel;
     std::vector<std::unique_ptr<MixerStrip>> strips;
 };
@@ -4003,6 +4462,10 @@ DrumsEditor::DrumsEditor(DrumsProcessor& processorToEdit)
     padsTab->setBounds(kitTab->getRight() + 24, headerHeight, padsTab->getIdealWidth(), tabsHeight);
     auto customTab = std::make_unique<TabButton>(*style, "Custom");
     customTab->setBounds(padsTab->getRight() + 24, headerHeight, customTab->getIdealWidth(), tabsHeight);
+    auto demoTab = std::make_unique<TabButton>(*style, "Demo");
+    demoTab->setBounds(customTab->getRight() + 24, headerHeight, demoTab->getIdealWidth(), tabsHeight);
+    demoTab->onClick = [this] { showView(View::demo); };
+    c->addAndMakeVisible(*demoTab);
     kitTab->onClick = [this] { showView(View::kit); };
     padsTab->onClick = [this] { showView(View::pads); };
     customTab->onClick = [this] { showView(View::custom); };
@@ -4049,11 +4512,15 @@ DrumsEditor::DrumsEditor(DrumsProcessor& processorToEdit)
     parts->pads = std::move(pads);
     parts->panel = std::move(panel);
     parts->customTab = std::move(customTab);
+    parts->demoTab = std::move(demoTab);
 
     // Made once the kit bar and panel it reaches for are in place.
     parts->custom = std::make_unique<CustomPage>(*c);
     parts->custom->setBounds(stageArea);
     c->addChildComponent(*parts->custom);
+    parts->demo = std::make_unique<DemoPage>(*c);
+    parts->demo->setBounds(stageArea);
+    c->addChildComponent(*parts->demo);
     parts->strips = std::move(strips);
 
     // Over everything else, so made last.
@@ -4139,12 +4606,19 @@ void DrumsEditor::showView(View newView)
     parts->stage->setVisible(view == View::kit);
     parts->pads->setVisible(view == View::pads);
     parts->custom->setVisible(view == View::custom);
+    parts->demo->setVisible(view == View::demo);
+
+    // A groove heard on the Demo tab stops when the tab is left.
+    if (view != View::demo)
+        drums.stopGroovePreview();
     parts->kitTab->selected = view == View::kit;
     parts->padsTab->selected = view == View::pads;
     parts->customTab->selected = view == View::custom;
+    parts->demoTab->selected = view == View::demo;
     parts->kitTab->repaint();
     parts->padsTab->repaint();
     parts->customTab->repaint();
+    parts->demoTab->repaint();
 
     if (view == View::custom)
         parts->custom->refresh();
@@ -4438,6 +4912,9 @@ void DrumsEditor::timerCallback()
     // The Custom page follows the kit, the samples and the Mix knobs.
     if (parts->custom->isVisible())
         parts->custom->refresh();
+
+    if (parts->demo->isVisible())
+        parts->demo->refresh();
 
     // A key given or a pad learned, here or in another kit's panel.
     if (const auto& map = dr::InputMap::shared(); map.getVersion() != shownMapVersion || map.getLearningVoice() != shownLearning)

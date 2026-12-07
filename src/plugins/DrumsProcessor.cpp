@@ -413,6 +413,7 @@ drums::ImportResult DrumsProcessor::importKit(const juce::File& source)
 
         set(blendParam(voice), 0.0f);
         set(paramIndex(voice, tune), result.tune[static_cast<size_t>(voice)]);
+        set(paramIndex(voice, level), result.level[static_cast<size_t>(voice)]);
     }
 
     for (int voice = 0; voice < drums::numVoices; ++voice)
@@ -541,8 +542,70 @@ const juce::String DrumsProcessor::getName() const { return "DJR Drums"; }
 
 void DrumsProcessor::prepareToPlay(double sampleRate, int)
 {
+    preparedRate = sampleRate > 0.0 ? sampleRate : 44100.0;
     engine.prepare(sampleRate);
     mergedMidi.ensureSize(4096);
+}
+
+void DrumsProcessor::startGroovePreview(const juce::String& grooveId, double bpm)
+{
+    const auto* groove = drums::findGroove(grooveId);
+
+    if (groove == nullptr || groove->lengthBeats <= 0.0)
+    {
+        stopGroovePreview();
+        return;
+    }
+
+    {
+        const juce::SpinLock::ScopedLockType lock(previewLock);
+        preview.hits = groove->hits;
+        preview.lengthBeats = groove->lengthBeats;
+        preview.bpm = juce::jlimit(20.0, 300.0, bpm > 0.0 ? bpm : groove->bpm);
+        preview.active = true;
+        previewBeat = 0.0;
+    }
+
+    previewPosition.store(0.0, std::memory_order_relaxed);
+    previewingGroove = grooveId;
+}
+
+void DrumsProcessor::stopGroovePreview()
+{
+    {
+        const juce::SpinLock::ScopedLockType lock(previewLock);
+        preview.active = false;
+    }
+
+    previewingGroove = {};
+}
+
+void DrumsProcessor::renderPreview(juce::MidiBuffer& midi, int numSamples)
+{
+    const juce::SpinLock::ScopedTryLockType lock(previewLock);
+
+    // Being changed this very moment: a block without it is not heard.
+    if (! lock.isLocked() || ! preview.active || preview.lengthBeats <= 0.0 || numSamples <= 0)
+        return;
+
+    const auto beatsPerSample = preview.bpm / 60.0 / preparedRate;
+    const auto blockBeats = numSamples * beatsPerSample;
+
+    // Every hit whose time comes round inside this block, wrapping at the end.
+    for (const auto& hit : preview.hits)
+    {
+        auto ahead = hit.beat - previewBeat;
+
+        if (ahead < 0.0)
+            ahead += preview.lengthBeats;
+
+        if (ahead < blockBeats)
+            midi.addEvent(juce::MidiMessage::noteOn(10, drums::noteForVoice(hit.voice), hit.velocity),
+                          juce::jlimit(0, numSamples - 1, static_cast<int>(ahead / beatsPerSample)));
+    }
+
+    previewBeat = std::fmod(previewBeat + blockBeats, preview.lengthBeats);
+    previewPosition.store(previewBeat, std::memory_order_relaxed);
 }
 
 void DrumsProcessor::hitPad(int voice, float velocity) noexcept
@@ -582,6 +645,8 @@ void DrumsProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     for (int voice = 0; voice < drums::numVoices; ++voice)
         if (const auto velocity = pendingHits[static_cast<size_t>(voice)].exchange(0.0f, std::memory_order_acquire); velocity > 0.0f)
             mergedMidi.addEvent(juce::MidiMessage::noteOn(10, drums::noteForVoice(voice), velocity), 0);
+
+    renderPreview(mergedMidi, buffer.getNumSamples());
 
     // Told to the panel as they are played, whatever played them.
     for (const auto metadata : mergedMidi)
