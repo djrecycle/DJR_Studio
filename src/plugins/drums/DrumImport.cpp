@@ -261,7 +261,7 @@ namespace
     enum Generator : juce::uint16
     {
         coarseTuneGen = 51, fineTuneGen = 52, instrumentGen = 41, keyRangeGen = 43, velRangeGen = 44,
-        sampleIdGen = 53, rootKeyGen = 58
+        sampleIdGen = 53, rootKeyGen = 58, attenuationGen = 48, scaleTuningGen = 56
     };
 
     struct Zone
@@ -269,6 +269,8 @@ namespace
         int keyLow = 0, keyHigh = 127, velHigh = 127;
         int target = -1;
         int rootKey = -1, coarse = 0, fine = 0;
+        int attenuation = 0;      ///< centibels; a preset zone's adds to its instrument's
+        int scaleTuning = 100;    ///< cents a key: 0 plays every key at the root's pitch
     };
 
     /** The zones of one preset or instrument, its global zone's values
@@ -301,6 +303,8 @@ namespace
                     case rootKeyGen:  zone.rootKey = static_cast<juce::int16>(amount); break;
                     case coarseTuneGen: zone.coarse = static_cast<juce::int16>(amount); break;
                     case fineTuneGen: zone.fine = static_cast<juce::int16>(amount); break;
+                    case attenuationGen: zone.attenuation = static_cast<juce::int16>(amount); break;
+                    case scaleTuningGen: zone.scaleTuning = static_cast<juce::int16>(amount); break;
                     default:
                         if (oper == targetGen)
                             zone.target = amount;
@@ -431,6 +435,23 @@ namespace
     }
 
     /** Adds a sound to what the source has, once per file. */
+    /** The levels made relative to the loudest drum the kit gave a sample:
+        that one at 0 dB, the rest under it by as much as the source has them,
+        never below the Level knob's floor. */
+    void normaliseLevels(ImportResult& result)
+    {
+        auto loudest = -1000.0f;
+
+        for (int voice = 0; voice < numVoices; ++voice)
+            if (result.samples[static_cast<size_t>(voice)] != juce::File())
+                loudest = juce::jmax(loudest, result.level[static_cast<size_t>(voice)]);
+
+        for (int voice = 0; voice < numVoices; ++voice)
+            result.level[static_cast<size_t>(voice)] = result.samples[static_cast<size_t>(voice)] != juce::File()
+                ? juce::jlimit(-40.0f, 0.0f, result.level[static_cast<size_t>(voice)] - loudest)
+                : 0.0f;
+    }
+
     void addSound(ImportResult& result, const juce::String& name, const juce::File& file, int voice, float tune)
     {
         for (const auto& sound : result.sounds)
@@ -761,7 +782,7 @@ ImportResult importSfz(const juce::File& file)
         juce::File sample;
         juce::String sampleName;
         int keyLow = 0, keyHigh = 127, keyCenter = 60, velHigh = 127;
-        float tune = 0.0f, keytrack = 100.0f;
+        float tune = 0.0f, keytrack = 100.0f, volume = 0.0f;
     };
 
     std::vector<Region> regions;
@@ -804,6 +825,7 @@ ImportResult importSfz(const juce::File& file)
 
         r.tune = (all.count("transpose") ? all["transpose"].getFloatValue() : 0.0f)
                + (all.count("tune") ? all["tune"].getFloatValue() / 100.0f : 0.0f);
+        r.volume = all.count("volume") ? all["volume"].getFloatValue() : 0.0f;
 
         if (r.keyLow >= 0 && r.keyHigh >= r.keyLow)
             regions.push_back(r);
@@ -873,8 +895,11 @@ ImportResult importSfz(const juce::File& file)
         result.samples[static_cast<size_t>(voice)] = best->sample;
         result.tune[static_cast<size_t>(voice)] = juce::jlimit(-12.0f, 12.0f,
             static_cast<float>(note - best->keyCenter) * best->keytrack / 100.0f + best->tune);
+        result.level[static_cast<size_t>(voice)] = best->volume;
         used.addIfNotAlreadyThere(best->sample.getFullPathName());
     }
+
+    normaliseLevels(result);
 
     for (const auto& r : regions)
         if (! used.contains(r.sample.getFullPathName()) && r.sample.existsAsFile())
@@ -1045,6 +1070,7 @@ namespace
                     best = iz;
                     best.coarse += pz.coarse;
                     best.fine += pz.fine;
+                    best.attenuation += pz.attenuation;
                     bestVel = iz.velHigh;
                     bestNamed = said >= 0;
                 }
@@ -1204,8 +1230,14 @@ ImportResult importSf2(const juce::File& file, const juce::File& extractTo)
         const auto root = zone.rootKey >= 0 && zone.rootKey <= 127 ? zone.rootKey : (originalPitch <= 127 ? originalPitch : 60);
         result.samples[static_cast<size_t>(voice)] = target;
         result.tune[static_cast<size_t>(voice)] = juce::jlimit(-12.0f, 12.0f,
-            static_cast<float>(note - root + zone.coarse) + static_cast<float>(zone.fine + correction) / 100.0f);
+            static_cast<float>(note - root) * static_cast<float>(zone.scaleTuning) / 100.0f
+                + static_cast<float>(zone.coarse) + static_cast<float>(zone.fine + correction) / 100.0f);
+        // Centibels, at the 0.4 FluidSynth (and the E-mu hardware SF2 came
+        // from) plays them at; 10 would make most kits' hats far too quiet.
+        result.level[static_cast<size_t>(voice)] = -0.04f * static_cast<float>(juce::jmax(0, zone.attenuation));
     }
+
+    normaliseLevels(result);
 
     if (result.countMatched() == 0)
         result.error = TRANS("Its drum preset plays nothing on the General MIDI drum notes.");

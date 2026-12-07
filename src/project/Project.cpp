@@ -27,6 +27,9 @@ void Project::reset()
     songLoopStart = 0.0;
     songLoopEnd = 0.0;
     songLoopOn = false;
+    patternLoopStart = 0.0;
+    patternLoopEnd = 0.0;
+    patternLoopOn = false;
 }
 
 juce::var Project::toVar() const
@@ -101,6 +104,9 @@ juce::var Project::toVar() const
     root->setProperty("songLoopStart", songLoopStart);
     root->setProperty("songLoopEnd", songLoopEnd);
     root->setProperty("songLoopOn", songLoopOn);
+    root->setProperty("patternLoopStart", patternLoopStart);
+    root->setProperty("patternLoopEnd", patternLoopEnd);
+    root->setProperty("patternLoopOn", patternLoopOn);
     root->setProperty("masterPlugins", masterPlugins);
     return root;
 }
@@ -162,6 +168,9 @@ void Project::fromVar(const juce::var& value)
     songLoopStart = static_cast<double>(getOr(*root, "songLoopStart", 0.0));
     songLoopEnd = static_cast<double>(getOr(*root, "songLoopEnd", 0.0));
     songLoopOn = static_cast<bool>(getOr(*root, "songLoopOn", false));
+    patternLoopStart = static_cast<double>(getOr(*root, "patternLoopStart", 0.0));
+    patternLoopEnd = static_cast<double>(getOr(*root, "patternLoopEnd", 0.0));
+    patternLoopOn = static_cast<bool>(getOr(*root, "patternLoopOn", false));
 
     if (auto* masterPluginArray = root->getProperty("masterPlugins").getArray())
         for (const auto& plugin : *masterPluginArray)

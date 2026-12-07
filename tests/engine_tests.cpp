@@ -27,6 +27,7 @@
 #include "export/ExportManager.h"
 #include "export/TrackRenderer.h"
 #include "project/Project.h"
+#include "project/DrumsMigration.h"
 #include "project/ProjectTrackLayout.h"
 #include "app/EditHistory.h"
 #include "ui/Theme.h"
@@ -34,6 +35,7 @@
 #include "recording/Recorder.h"
 #include "recording/SampleCapture.h"
 #include "plugins/DrumsProcessor.h"
+#include "plugins/drums/DrumGrooves.h"
 #include "plugins/drums/DrumInputMap.h"
 #include "plugins/PluginKeyboard.h"
 #include "ui/DrumsEditor.h"
@@ -1358,17 +1360,371 @@ int main()
               "ruler: the time beside a bar number reads m:ss");
     }
 
+    // --- An old project's sampler drums move to DJR Drums --------------------
+    {
+        const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("djr_drums_migration_test");
+        folder.deleteRecursively();
+        folder.createDirectory();
+
+        const auto writeHit = [&] (const juce::String& name)
+        {
+            const auto file = folder.getChildFile(name);
+            juce::WavAudioFormat wavFormat;
+            std::unique_ptr<juce::FileOutputStream> stream(file.createOutputStream());
+            std::unique_ptr<juce::AudioFormatWriter> writer(wavFormat.createWriterFor(stream.get(), 44100.0, 1, 16, {}, 0));
+
+            if (writer != nullptr)
+            {
+                stream.release();
+                juce::AudioBuffer<float> hit(1, 2205);
+                for (int i = 0; i < hit.getNumSamples(); ++i)
+                    hit.setSample(0, i, 0.5f * std::sin(0.07f * static_cast<float>(i)) * (1.0f - static_cast<float>(i) / 2205.0f));
+                writer->writeFromAudioSampleBuffer(hit, 0, hit.getNumSamples());
+            }
+
+            return file;
+        };
+
+        const auto myKick = writeHit("my kick.wav");
+        const auto starterSnare = writeHit("midi-sampler-pad-1a2b3c4d.wav");
+        const auto myTomPad = writeHit("my low tom 2.wav");   // pad on 43: no drum in DJR Drums
+        const auto gone = folder.getChildFile("deleted hat.wav");
+
+        juce::XmlElement samplerState("DJRMidiSampler");
+        const auto addPad = [&] (int index, int note, double gain, const juce::File& file)
+        {
+            auto* pad = samplerState.createNewChildElement("Pad");
+            pad->setAttribute("index", index);
+            pad->setAttribute("midiNote", note);
+            pad->setAttribute("gain", gain);
+            pad->setAttribute("keyboardMode", false);
+            if (file != juce::File())
+                pad->setAttribute("file", file.getFullPathName());
+        };
+        addPad(0, 36, 0.5, myKick);
+        addPad(2, 38, 1.0, starterSnare);
+        addPad(6, 42, 1.0, gone);
+        addPad(7, 43, 1.0, myTomPad);
+        addPad(8, 44, 1.0, {});
+
+        const auto entryFor = [] (const juce::PluginDescription& description, const juce::String& name, const juce::XmlElement* state)
+        {
+            auto* object = new juce::DynamicObject();
+            juce::MemoryBlock block;
+            if (state != nullptr)
+                juce::AudioProcessor::copyXmlToBinary(*state, block);
+            object->setProperty("name", name);
+            object->setProperty("isInstrument", true);
+            object->setProperty("bypassed", false);
+            object->setProperty("state", block.toBase64Encoding());
+            object->setProperty("description", description.createXml()->toString());
+            return juce::var(object);
+        };
+        const auto note = [] (int pitch, double beat) { djr::MidiNote n; n.pitch = pitch; n.startBeat = beat; n.lengthBeats = 0.25; return n.toVar(); };
+
+        djr::Project project;
+        djr::ProjectTrackState drumsTrack;
+        drumsTrack.name = "Drums";
+        drumsTrack.type = "midi";
+        drumsTrack.volume = 0.7f;
+        drumsTrack.pluginStates.add(entryFor(djr::MidiSamplerProcessor::getDescription(), "DJR MIDI Sampler", &samplerState));
+        drumsTrack.patterns.add({ note(36, 0.0), note(38, 1.0), note(42, 0.5), note(43, 2.0), note(44, 3.0) });
+        drumsTrack.patterns.add({ note(43, 0.0) });
+        drumsTrack.placements.add(djr::PatternPlacement{}.toVar());
+
+        djr::ProjectTrackState bass;
+        bass.name = "Bass";
+        bass.type = "midi";
+        bass.pluginStates.add(entryFor(djr::MidiSamplerProcessor::getDescription(), "DJR MIDI Sampler", nullptr));
+
+        djr::ProjectTrackState bus;
+        bus.name = "Bus 1";
+        bus.type = "bus";
+
+        project.tracks.add(drumsTrack);
+        project.tracks.add(bass);
+        project.tracks.add(bus);
+
+        const auto candidates = djr::DrumsMigration::findCandidates(project);
+        check(candidates.size() == 1 && candidates[0] == 0, "drums migration: only the Drums track on the sampler is a candidate");
+
+        const auto report = djr::DrumsMigration::migrate(project);
+        check(report.tracksMoved == 1 && report.samplesCarried == 1 && report.startersDropped == 1
+                  && report.padsToExtra == 1 && report.missingFiles.size() == 1,
+              "drums migration: own sample carried, starter left, unmatched pad moved, missing file reported");
+
+        // The Drums track now plays DJR Drums, with the kick sample at the pad's level.
+        const auto* drumsEntry = project.tracks[0].pluginStates[0].getDynamicObject();
+        juce::PluginDescription drumsDescription;
+        drumsDescription.loadFromXml(*juce::parseXML(drumsEntry->getProperty("description").toString()));
+        check(djr::DrumsProcessor::matches(drumsDescription), "drums migration: the Drums track's instrument is DJR Drums");
+
+        djr::DrumsProcessor reloaded;
+        juce::MemoryBlock drumsState;
+        drumsState.fromBase64Encoding(drumsEntry->getProperty("state").toString());
+        reloaded.setStateInformation(drumsState.getData(), static_cast<int>(drumsState.getSize()));
+        namespace dr = djr::drums;
+        check(reloaded.getSampleFile(dr::kick) == myKick && reloaded.hasSample(dr::kick),
+              "drums migration: the user's kick sample is on DJR Drums' kick");
+        check(! reloaded.hasSample(dr::snare) && reloaded.getSampleFile(dr::snare) == juce::File(),
+              "drums migration: the starter snare is not carried - DJR Drums plays its own");
+        check(std::abs(reloaded.getParam(djr::DrumsProcessor::paramIndex(dr::kick, djr::DrumsProcessor::level)).get() + 6.0f) < 0.2f,
+              "drums migration: a pad at half gain comes in at -6 dB");
+
+        // Nothing goes quiet: the pad on 43 and its notes are on a new track, at the end.
+        check(project.tracks.size() == 4 && project.tracks[3].name == "Drums (extra)" && project.tracks[2].name == "Bus 1",
+              "drums migration: the extra track is added last, so saved track indices stay put");
+        const auto pitchesOf = [] (const juce::Array<juce::var>& notes)
+        {
+            juce::Array<int> pitches;
+            for (const auto& n : notes) pitches.add(djr::MidiNote::fromVar(n).pitch);
+            return pitches;
+        };
+        check(pitchesOf(project.tracks[0].patterns[0]) == juce::Array<int>({ 36, 38, 42, 44 }),
+              "drums migration: notes on DJR Drums' drums stay on the Drums track");
+        check(pitchesOf(project.tracks[3].patterns[0]) == juce::Array<int>({ 43 })
+                  && pitchesOf(project.tracks[3].patterns[1]) == juce::Array<int>({ 43 })
+                  && project.tracks[0].patterns[1].isEmpty(),
+              "drums migration: notes for the moved pad go with it, in every pattern");
+        check(project.tracks[3].placements.size() == 1 && project.tracks[3].volume == 0.7f,
+              "drums migration: the extra track plays where the Drums track did, at its level");
+
+        const auto extraState = juce::AudioProcessor::getXmlFromBinary(
+            [&] { juce::MemoryBlock b; b.fromBase64Encoding(project.tracks[3].pluginStates[0].getDynamicObject()->getProperty("state").toString()); return b; }().getData(),
+            static_cast<int>([&] { juce::MemoryBlock b; b.fromBase64Encoding(project.tracks[3].pluginStates[0].getDynamicObject()->getProperty("state").toString()); return b; }().getSize()));
+        auto extraPads = 0;
+        if (extraState != nullptr)
+            for (auto* pad : extraState->getChildWithTagNameIterator("Pad"))
+                extraPads += pad->getIntAttribute("midiNote") == 43 ? 1 : 100;
+        check(extraPads == 1, "drums migration: the extra track's sampler holds only the moved pad");
+
+        check(djr::DrumsMigration::findCandidates(project).isEmpty(), "drums migration: done once, nothing is left to move");
+        check(project.tracks[1].pluginStates.size() == 1 && project.tracks[1].name == "Bass",
+              "drums migration: other tracks on the sampler are left alone");
+
+        folder.deleteRecursively();
+    }
+
+    // --- The pattern's loop region, dragged out on the piano roll's ruler ----
+    {
+        djr::Transport pattern;
+        pattern.setTempoBpm(120.0);
+        pattern.setSongMode(false);
+        pattern.setLoopEnabled(true);
+        pattern.setLoopRangeBeats(0.0, 16.0);   // a four bar pattern
+        pattern.setPatternLoopRange(4.0, 8.0);  // bar 2
+
+        check(! pattern.isPatternLoopPlaying(), "pattern loop: the button starts off");
+        pattern.setPositionBeats(7.95);
+        pattern.play();
+        pattern.advanceSamples(4410, 44100.0);
+        check(pattern.getPositionBeats() > 8.0, "pattern loop: off, the whole pattern plays");
+
+        pattern.setPatternLoopEnabled(true);
+        check(pattern.isPatternLoopPlaying(), "pattern loop: on, the region plays");
+        pattern.setPositionBeats(7.95);
+        pattern.advanceSamples(4410, 44100.0);
+        check(std::abs(pattern.getPositionBeats() - 4.15) < 1.0e-6, "pattern loop: at its end it comes round to its start");
+
+        pattern.stop();
+        check(pattern.getPositionBeats() == 4.0, "pattern loop: stop goes back to the top of the region");
+        pattern.setPositionBeats(0.0);
+        pattern.play();
+        check(pattern.getPositionBeats() == 4.0, "pattern loop: play from outside the region starts at its start");
+
+        // Cut at the pattern's end; ignored when it starts past it.
+        pattern.setPatternLoopRange(12.0, 24.0);
+        pattern.setPositionBeats(15.95);
+        pattern.advanceSamples(4410, 44100.0);
+        check(std::abs(pattern.getPositionBeats() - 12.15) < 1.0e-6, "pattern loop: a region past the pattern's end stops at it");
+        pattern.setLoopRangeBeats(0.0, 8.0);
+        check(! pattern.isPatternLoopPlaying(), "pattern loop: a region starting past a shortened pattern is left alone");
+
+        // The song's region and the pattern's are separate.
+        pattern.setLoopRangeBeats(0.0, 16.0);
+        pattern.setPatternLoopRange(4.0, 8.0);
+        pattern.setSongMode(true);
+        check(! pattern.isPatternLoopPlaying(), "pattern loop: song mode does not play it");
+        pattern.stop();
+    }
+
+    // --- The piano roll's ruler: the loop button, the drag, ghost notes ------
+    {
+        djr::MidiClip clip;
+        djr::PianoRollModel model;
+        model.setTargetClip(&clip);
+        model.setSnapBeats(1.0);
+        djr::Transport rollTransport;
+        rollTransport.setLoopEnabled(true);
+        rollTransport.setLoopRangeBeats(0.0, 16.0);
+        djr::PianoRollView roll(model, rollTransport);
+        roll.setSize(900, 500);
+
+        const auto press = [&] (int fromX, int toX)
+        {
+            const auto at = [&] (int x, bool dragged)
+            {
+                return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), juce::Point<float>((float) x, 8.0f),
+                                        juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier), 1.0f, 0, 0, 0, 0,
+                                        &roll, &roll, juce::Time::getCurrentTime(), juce::Point<float>((float) fromX, 8.0f),
+                                        juce::Time::getCurrentTime(), 1, dragged);
+            };
+            roll.mouseDown(at(fromX, false));
+            roll.mouseDrag(at(toX, true));
+            roll.mouseUp(at(toX, true));
+        };
+
+        press(120, 300);
+        check(! rollTransport.hasPatternLoop(), "roll ruler: with the loop button off, a drag only scrubs");
+
+        roll.setPatternLoopEnabled(true);
+        check(rollTransport.isPatternLoopEnabled(), "roll ruler: the button switches the pattern loop on");
+        press(120, 126);
+        check(! rollTransport.hasPatternLoop(), "roll ruler: a short pull is still a click");
+        press(120, 300);
+        const auto start = rollTransport.getPatternLoopStartBeats(), end = rollTransport.getPatternLoopEndBeats();
+        check(rollTransport.hasPatternLoop() && start == std::floor(start) && end == std::floor(end) && end - start >= 2.0
+                  && rollTransport.getPositionBeats() == start,
+              "roll ruler: a pull marks a loop region on the grid, the playhead at its start");
+
+        // Ghost notes: whatever the provider says the other instruments play.
+        std::vector<djr::PianoRollView::GhostNote> others { { 36, 0.0, 1.0, juce::Colours::orange },
+                                                            { 64, 2.0, 0.5, juce::Colours::cyan } };
+        roll.setGhostNotesProvider([&] { return others; });
+        check(roll.getGhostNotes().size() == 2 && roll.getGhostNotes()[1].pitch == 64,
+              "ghost notes: the other instruments' notes are taken in");
+        others.pop_back();
+        roll.refreshGhostNotes();
+        check(roll.getGhostNotes().size() == 1, "ghost notes: and follow them when they change");
+        check(roll.areGhostNotesVisible(), "ghost notes: shown by default");
+        roll.setGhostNotesVisible(false);
+        check(! roll.areGhostNotesVisible(), "ghost notes: can be hidden");
+        check(clip.getNotesSnapshot().isEmpty(), "ghost notes: never become notes of this pattern");
+    }
+
+    // --- DJR Drums' Demo tab: the grooves, their preview, the drop ----------
+    {
+        namespace dr = djr::drums;
+        auto wellFormed = ! dr::grooves().empty();
+        juce::StringArray ids;
+
+        for (const auto& groove : dr::grooves())
+        {
+            wellFormed = wellFormed && groove.id.isNotEmpty() && ! ids.contains(groove.id) && groove.name.isNotEmpty()
+                      && std::abs(groove.lengthBeats - 8.0) < 1.0e-9 && ! groove.hits.empty() && groove.bpm >= 60.0
+                      && groove.bpm <= 180.0;
+            ids.add(groove.id);
+            auto previous = -1.0;
+
+            for (const auto& hit : groove.hits)
+            {
+                wellFormed = wellFormed && juce::isPositiveAndBelow(hit.voice, (int) dr::numVoices) && hit.beat >= previous
+                          && hit.beat >= 0.0 && hit.beat < groove.lengthBeats && hit.velocity > 0.0f && hit.velocity <= 1.0f;
+                previous = hit.beat;
+            }
+        }
+
+        check(wellFormed && dr::grooveStyles().size() >= 3 && dr::grooves().size() >= 12,
+              "drum grooves: every groove is two bars of real drums, in order, under its own id");
+        check(dr::findGroove("house-four-floor") != nullptr && dr::findGroove("no-such-groove") == nullptr,
+              "drum grooves: found by id");
+
+        const auto& house = *dr::findGroove("house-four-floor");
+        const auto notes = dr::grooveNotes(house, 4.0);
+        auto kicks = 0;
+        auto onGm = true;
+
+        for (const auto& note : notes)
+        {
+            kicks += note.pitch == 36 ? 1 : 0;
+            onGm = onGm && dr::voiceForNote(note.pitch) >= 0 && note.startBeat >= 4.0 && note.startBeat < 12.0;
+        }
+
+        check(notes.size() == (int) house.hits.size() && kicks == 8 && onGm,
+              "drum grooves: become pattern notes on the General MIDI drums, from where they are put");
+
+        // Swing: the off sixteenth of a swung groove leans late, a straight one does not.
+        const auto offBeatHat = [] (const dr::Groove& groove)
+        {
+            for (const auto& hit : groove.hits)
+                if (hit.voice == dr::closedHat && hit.beat > 0.2 && hit.beat < 0.5)
+                    return hit.beat;
+            return -1.0;
+        };
+        check(offBeatHat(*dr::findGroove("rock-driving")) == 0.25 && offBeatHat(*dr::findGroove("funk-ghosts")) > 0.25,
+              "drum grooves: swing pushes the off sixteenths late, only where a groove swings");
+
+        // The preview plays the groove round and round, through the kit.
+        djr::DrumsProcessor drums;
+        drums.prepareToPlay(48000.0, 480);
+        juce::AudioBuffer<float> out(2, 480);
+        juce::MidiBuffer none;
+        drums.startGroovePreview("house-four-floor", 120.0);
+        check(drums.getPreviewingGroove() == "house-four-floor", "groove preview: says what it plays");
+
+        // Two bars at 120 BPM: four seconds, 400 blocks of 10 ms.
+        for (int block = 0; block < 400; ++block)
+            drums.processBlock(out, none);
+        check(drums.getHitCount(dr::kick) == 8 && drums.getHitCount(dr::clap) == 4 && drums.getHitCount(dr::crash) == 1,
+              "groove preview: every hit of the groove sounds, once, in its two bars");
+
+        for (int block = 0; block < 400; ++block)
+            drums.processBlock(out, none);
+        check(drums.getHitCount(dr::kick) == 16 && drums.getHitCount(dr::crash) == 2, "groove preview: and goes round again");
+
+        drums.stopGroovePreview();
+        for (int block = 0; block < 400; ++block)
+            drums.processBlock(out, none);
+        check(drums.getHitCount(dr::kick) == 16 && drums.getPreviewingGroove().isEmpty(), "groove preview: stops when told");
+
+        // Dropped on the piano roll: from the bar under the pointer, next to
+        // what is there, swing and all, as one undo step.
+        djr::MidiClip clip;
+        djr::PianoRollModel model;
+        model.setTargetClip(&clip);
+        model.setSnapBeats(0.25);
+        model.addNote(72, 0.0, 1.0, 0.8f);
+        auto edits = 0;
+        model.onBeforeEdit = [&] { ++edits; };
+        djr::Transport rollTransport;
+        djr::PianoRollView roll(model, rollTransport);
+        roll.setSize(900, 500);
+
+        const juce::String description = dr::grooveDragPrefix + "funk-ghosts";
+        juce::Component source;
+        check(roll.isInterestedInDragSource({ description, &source, {} })
+                  && ! roll.isInterestedInDragSource({ juce::String("djr:file:/tmp/x.wav"), &source, {} }),
+              "groove drop: the piano roll takes a groove, and nothing else this way");
+
+        const auto x = roll.beatToX(5.3);
+        check(roll.grooveDropBeat(x) == 4.0, "groove drop: lands on the start of the bar under the pointer");
+        check(roll.dropGroove("funk-ghosts", x), "groove drop: goes in");
+
+        const auto& funk = *dr::findGroove("funk-ghosts");
+        const auto after = clip.getNotesSnapshot();
+        auto swungKept = false;
+        for (const auto& note : after)
+            swungKept = swungKept || (note.startBeat > 4.25 && note.startBeat < 4.5);
+        check(after.size() == 1 + (int) funk.hits.size() && after.getFirst().pitch == 72 && swungKept && edits == 1,
+              "groove drop: added beside the notes there, its swing kept, as one undo step");
+    }
+
     // --- The loop region is saved with the project --------------------------
     {
         djr::Project saved;
         saved.songLoopStart = 8.0;
         saved.songLoopEnd = 16.0;
         saved.songLoopOn = true;
+        saved.patternLoopStart = 4.0;
+        saved.patternLoopEnd = 6.0;
+        saved.patternLoopOn = true;
 
         djr::Project read;
         read.fromVar(juce::JSON::parse(juce::JSON::toString(saved.toVar())));
         check(read.songLoopStart == 8.0 && read.songLoopEnd == 16.0 && read.songLoopOn,
               "project: the loop region and its button come back as saved");
+        check(read.patternLoopStart == 4.0 && read.patternLoopEnd == 6.0 && read.patternLoopOn,
+              "project: so do the pattern's");
 
         djr::Project old;
         old.fromVar(juce::JSON::parse(R"({"name":"old","tempo":100})"));
@@ -7147,12 +7503,14 @@ int main()
         pgen.writeShort(41); pgen.writeShort(0); pgen.writeShort(0); pgen.writeShort(0);
         name20(inst, "Kit"); inst.writeShort(0);
         name20(inst, "EOI"); inst.writeShort(3);
-        for (const auto gen : { 0, 2, 5, 8 }) { ibag.writeShort(static_cast<short>(gen)); ibag.writeShort(0); }
+        for (const auto gen : { 0, 3, 6, 10 }) { ibag.writeShort(static_cast<short>(gen)); ibag.writeShort(0); }
         imod.writeRepeatedByte(0, 10);
         const auto keyRange = [&] (int lo, int hi) { igen.writeShort(43); igen.writeByte(static_cast<char>(lo)); igen.writeByte(static_cast<char>(hi)); };
-        keyRange(36, 36); igen.writeShort(53); igen.writeShort(0);
+        // The kick 10 dB down by its initial attenuation (48, centibels); the
+        // hat half-tracking the key (scale tuning 56 at 50 cents a key).
+        keyRange(36, 36); igen.writeShort(48); igen.writeShort(100); igen.writeShort(53); igen.writeShort(0);
         keyRange(38, 38); igen.writeShort(58); igen.writeShort(38); igen.writeShort(53); igen.writeShort(1);
-        keyRange(42, 42); igen.writeShort(58); igen.writeShort(40); igen.writeShort(53); igen.writeShort(0);
+        keyRange(42, 42); igen.writeShort(58); igen.writeShort(40); igen.writeShort(56); igen.writeShort(50); igen.writeShort(53); igen.writeShort(0);
         igen.writeShort(0); igen.writeShort(0);
         const auto sampleHeader = [&] (const char* name, int start, int end, int pitch, int link, int type)
         {
@@ -7192,8 +7550,10 @@ int main()
                   && fromSf2.samples[dr::kick].isAChildOf(extracted.getChildFile("Test Kit")),
               "drum import: an SF2's drum preset is written out, sample by sample, as files for its pads");
         check(snareAudio != nullptr && snareAudio->audio.getNumChannels() == 2 && snareAudio->audio.getSample(0, 5) < 0.0f && snareAudio->audio.getSample(1, 5) > 0.0f
-                  && fromSf2.tune[dr::snare] == 0.0f && std::abs(fromSf2.tune[dr::closedHat] - 2.0f) < 1.0e-4f && fromSf2.name.contains("Standard Drums"),
-              "drum import: a stereo pair stays stereo, and each zone is tuned from its root note");
+                  && fromSf2.tune[dr::snare] == 0.0f && std::abs(fromSf2.tune[dr::closedHat] - 1.0f) < 1.0e-4f && fromSf2.name.contains("Standard Drums"),
+              "drum import: a stereo pair stays stereo, and each zone is tuned from its root note as far as it follows the key");
+        check(std::abs(fromSf2.level[dr::kick] - -4.0f) < 1.0e-4f && fromSf2.level[dr::snare] == 0.0f && fromSf2.level[dr::closedHat] == 0.0f,
+              "drum import: each zone's attenuation becomes its drum's level, the loudest at 0 dB, as FluidSynth plays it");
         check(fromSf2.samples[dr::ride] == juce::File() && dr::importSf2(sfz, extracted).error.isNotEmpty(),
               "drum import: a drum the SF2 has nothing for keeps its synthesis; a file that is not an SF2 is refused");
 
@@ -7234,7 +7594,8 @@ int main()
               "drums plugin: importing a folder makes it the kit, named after it; drums it had no file for go back to synthesis");
 
         const auto fromPluginSf2 = drums.importKit(sf2File);
-        check(fromPluginSf2.countMatched() == 3 && drums.hasSample(dr::snare) && drums.getParam(djr::DrumsProcessor::paramIndex(dr::closedHat, djr::DrumsProcessor::tune)).get() == 2.0f
+        check(fromPluginSf2.countMatched() == 3 && drums.hasSample(dr::snare) && drums.getParam(djr::DrumsProcessor::paramIndex(dr::closedHat, djr::DrumsProcessor::tune)).get() == 1.0f
+                  && std::abs(drums.getParam(djr::DrumsProcessor::paramIndex(dr::kick, djr::DrumsProcessor::level)).get() - -4.0f) < 1.0e-3f
                   && drums.getSampleFile(dr::snare).isAChildOf(folder.getChildFile("kits").getChildFile("Samples")),
               "drums plugin: an SF2's samples land with the user's kits, and its tuning on the Tune knobs");
 

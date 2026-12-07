@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include "AppCommands.h"
 #include "ArrangementView.h"
 #include "BrowserPanel.h"
@@ -44,6 +46,7 @@
 
 namespace djr
 {
+class DrumsProcessor;
 
 class MainComponent final : public juce::Component,
                             public juce::DragAndDropContainer,
@@ -220,6 +223,10 @@ private:
     void beginProjectLoad();
     /** Notes the moment the session is whole, and what it holds right then. */
     void updateSettledState();
+    /** Asks, once a project has loaded, whether its Drums tracks still on
+        DJR MIDI Sampler should move to DJR Drums - and does it if so. */
+    void offerDrumsMigration();
+    void migrateDrumsTracks();
     /** Compares the session, as it would be saved, with what was last saved. */
     bool hasUnsavedChanges();
     void refreshProjectInfo();
@@ -308,6 +315,9 @@ private:
     void endPatternAuditionSolo();
     void soloTrackExclusively(int trackIndex);
     void selectTrack(int trackIndex);
+    /** The Demo tab's "Use in pattern": the groove becomes the active pattern
+        of the track holding `drums`. */
+    void useGroove(DrumsProcessor& drums, const juce::String& grooveId);
     /** Points the mixer and its insert column at the master. */
     void selectMaster();
     /** Pushes the current selection into every panel and the audio engine. */
@@ -441,6 +451,11 @@ private:
         ones do, and the file is written again once they have it.
     */
     bool sessionIsNew = false;
+    /** Asked already for the project now open: "Later" means the next open. */
+    bool drumsMigrationAsked = false;
+    /** The project was changed by the migration as it reloaded: once settled,
+        it has unsaved changes against this - what the file holds. */
+    std::optional<juce::int64> hashBeforeMigration;
     int ticksSinceLoad = 0;
     /** Built-ins a new track is given by itself that are still on their way. */
     int autoLoadsPending = 0;

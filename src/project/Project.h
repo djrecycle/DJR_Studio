@@ -102,6 +102,10 @@ public:
     double songLoopStart = 0.0;
     double songLoopEnd = 0.0;
     bool songLoopOn = false;
+    /** The piano roll's loop region and button, the same way. */
+    double patternLoopStart = 0.0;
+    double patternLoopEnd = 0.0;
+    bool patternLoopOn = false;
 
     void reset();
     juce::var toVar() const;

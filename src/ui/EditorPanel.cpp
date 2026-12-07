@@ -28,6 +28,7 @@ namespace
     constexpr int helperBadgeWidth = 116;
     constexpr int velocityToggleWidth = 64;
     constexpr int followButtonWidth = 22;
+    constexpr int loopButtonWidth = 24;
     constexpr int fullGridWidth = 108;
     constexpr int compactGridWidth = 70;
 }
@@ -104,6 +105,12 @@ EditorPanel::EditorPanel(PianoRollModel& modelToUse, Transport& transport)
     followButton.addListener(this);
     followButton.setTooltip(TRANS("Follow playhead during playback"));
     addAndMakeVisible(followButton);
+
+    loopButton.setIconInset(3.5f);
+    loopButton.addListener(this);
+    addAndMakeVisible(loopButton);
+    pianoRoll.onPatternLoopChanged = [this] { refreshLoopButton(); };
+    refreshLoopButton();
 
     gridButton.setCornerSize(3.0f);
     gridButton.addListener(this);
@@ -200,6 +207,15 @@ void EditorPanel::refreshFollowButton()
     // Following only means anything while the roll itself is on screen.
     followButton.setVisible(pianoRollVisible);
     gridButton.setVisible(pianoRollVisible);
+    loopButton.setVisible(pianoRollVisible);
+}
+
+void EditorPanel::refreshLoopButton()
+{
+    const auto on = pianoRoll.isPatternLoopEnabled();
+    loopButton.setHighlighted(on);
+    loopButton.setTooltip(on ? TRANS("Pattern loop region on - drag on the ruler to mark the part to loop, click to turn off")
+                             : TRANS("Pattern loop region off - click to turn on, then drag on the ruler"));
 }
 
 EditorPanel::~EditorPanel()
@@ -216,6 +232,7 @@ EditorPanel::~EditorPanel()
     velocityToggle.removeListener(this);
     followButton.removeListener(this);
     gridButton.removeListener(this);
+    loopButton.removeListener(this);
 }
 
 void EditorPanel::paint(juce::Graphics& g)
@@ -416,7 +433,7 @@ bool EditorPanel::usesTwoRows() const
     // own. Only the roll has tools; the step sequencer's strip always fits.
     const auto needed = getPatternLengthBounds().getRight() + 10
                       + toolButtons.size() * toolButtonPitch + 8 + helperBadgeWidth + 8
-                      + compactGridWidth + 6 + followButtonWidth + velocityToggleWidth + 5;
+                      + compactGridWidth + 6 + followButtonWidth + loopButtonWidth + velocityToggleWidth + 5;
 
     return pianoRollVisible && getWidth() < needed;
 }
@@ -743,6 +760,7 @@ void EditorPanel::resized()
     auto strip = getToolRow().reduced(5, 0);
     velocityToggle.setBounds(strip.removeFromRight(velocityToggleWidth).withSizeKeepingCentre(velocityToggleWidth, 18));
     followButton.setBounds(strip.removeFromRight(followButtonWidth).withSizeKeepingCentre(21, 21));
+    loopButton.setBounds(strip.removeFromRight(loopButtonWidth).withSizeKeepingCentre(21, 21));
     strip.removeFromRight(2);
 
     // The right-hand cluster is laid out from the right and the tools and
@@ -921,6 +939,10 @@ void EditorPanel::buttonClicked(juce::Button* button)
     else if (button == &velocityToggle)
     {
         setVelocityLaneVisible(! velocityLaneVisible);
+    }
+    else if (button == &loopButton)
+    {
+        pianoRoll.setPatternLoopEnabled(! pianoRoll.isPatternLoopEnabled());
     }
     else if (button == &gridButton)
     {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "drums/DrumEngine.h"
+#include "drums/DrumGrooves.h"
 #include "drums/DrumImport.h"
 #include "drums/DrumKits.h"
 
@@ -133,6 +134,24 @@ public:
     juce::uint32 getHitCount(int voice) const noexcept;
     float getLastHitVelocity(int voice) const noexcept;
 
+    // Demo grooves (message thread) -------------------------------------------
+    /** Plays a groove from the Demo tab over and over, through the kit as it
+        is now, until stopped - at `bpm`, or the groove's own tempo for 0. */
+    void startGroovePreview(const juce::String& grooveId, double bpm);
+    void stopGroovePreview();
+    /** The groove being previewed, or empty. */
+    juce::String getPreviewingGroove() const { return previewingGroove; }
+    /** Where the preview is in its groove, in beats - for the panel's cursor. */
+    double getPreviewPosition() const noexcept { return previewPosition.load(std::memory_order_relaxed); }
+    /** The song's tempo, which a preview plays at; the groove's own when unset. */
+    std::function<double()> tempoProvider;
+    /** Whether the song is playing: a preview gives way to it, so the two
+        never sound together out of time. Unset, nothing interrupts a preview. */
+    std::function<bool()> isSongPlaying;
+    /** "Use in pattern" - the app puts the groove into the pattern of the
+        track this kit is on. Unset, the panel's button is not offered. */
+    std::function<void(const juce::String& grooveId)> onUseGroove;
+
     /** For the meters: see drums::DrumEngine. */
     float takeChannelPeak(int channel) noexcept { return engine.takeChannelPeak(channel); }
     float takeOutputPeak(int side) noexcept { return engine.takeOutputPeak(side); }
@@ -185,6 +204,23 @@ private:
     /** What processBlock reads: changed only under the lock. */
     std::array<const drums::Sample*, drums::numVoices> samplePointers {};
     juce::SpinLock sampleLock;
+
+    /** The groove the audio thread is previewing: written under the lock on
+        the message thread, read with a try-lock on the audio thread. */
+    struct Preview
+    {
+        std::vector<drums::GrooveHit> hits;
+        double lengthBeats = 0.0;
+        double bpm = 120.0;
+        bool active = false;
+    };
+    Preview preview;
+    juce::SpinLock previewLock;
+    double previewBeat = 0.0;                     // under previewLock
+    double preparedRate = 44100.0;                // from prepareToPlay
+    std::atomic<double> previewPosition { 0.0 };
+    juce::String previewingGroove;
+    void renderPreview(juce::MidiBuffer& midi, int numSamples);
     juce::uint32 sampleVersion = 0;
     drums::SampleFiles kitSamples {};
 

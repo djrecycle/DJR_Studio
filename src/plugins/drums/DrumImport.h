@@ -31,6 +31,9 @@ struct ImportResult
     SampleFiles samples {};
     /** Semitones, for a sample recorded at another note than its drum's. */
     std::array<float, numVoices> tune {};
+    /** Decibels, at most 0: how much quieter the source plays each drum than
+        its loudest one - an SF2 zone's attenuation, an SFZ region's volume. */
+    std::array<float, numVoices> level {};
     /** Files or regions that fit no drum, for the user to hear about. */
     juce::StringArray unused;
     /** Drums a file was found for that turned out not to be audio this can

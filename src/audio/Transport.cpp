@@ -8,14 +8,16 @@ namespace djr
 
 void Transport::play() noexcept
 {
-    // Started outside the song's loop region, playback begins at its start -
-    // the region is what the user asked to hear.
-    if (isSongLoopPlaying())
+    // Started outside the loop region being played, playback begins at its
+    // start - the region is what the user asked to hear.
+    double start = 0.0, end = 0.0;
+
+    if (getPlayingRegion(start, end))
     {
         const auto position = getPositionBeats();
 
-        if (position < getSongLoopStartBeats() || position >= getSongLoopEndBeats())
-            positionBeats.store(getSongLoopStartBeats(), std::memory_order_release);
+        if (position < start || position >= end)
+            positionBeats.store(start, std::memory_order_release);
     }
 
     playing.store(true, std::memory_order_release);
@@ -25,8 +27,10 @@ void Transport::stop() noexcept
 {
     playing.store(false, std::memory_order_release);
     recording.store(false, std::memory_order_release);
-    // Back to the top - of the loop region, when the song has one.
-    positionBeats.store(isSongLoopPlaying() ? getSongLoopStartBeats() : 0.0, std::memory_order_release);
+
+    // Back to the top - of the loop region, when one is being played.
+    double start = 0.0, end = 0.0;
+    positionBeats.store(getPlayingRegion(start, end) ? start : 0.0, std::memory_order_release);
 }
 
 void Transport::pause() noexcept
@@ -122,9 +126,11 @@ void Transport::advanceSamples(int numSamples, double sampleRate) noexcept
 
         if (length > 0.0 && next >= end)
         {
-            // Sent past the end by a click on the ruler, the song's loop
-            // takes playback back to its start rather than somewhere inside.
-            if (isSongLoopPlaying() && position >= end)
+            // Sent past the end by a click on a ruler, a loop region takes
+            // playback back to its start rather than somewhere inside.
+            double regionStart = 0.0, regionEnd = 0.0;
+
+            if (getPlayingRegion(regionStart, regionEnd) && position >= end)
                 next = start;
             else
                 next = start + std::fmod(next - start, length);
@@ -134,59 +140,61 @@ void Transport::advanceSamples(int numSamples, double sampleRate) noexcept
     positionBeats.store(next, std::memory_order_release);
 }
 
-void Transport::setSongLoopRange(double startBeat, double endBeat) noexcept
+void Transport::Region::setRange(double startBeat, double endBeat) noexcept
 {
     startBeat = std::max(0.0, startBeat);
 
     if (! (endBeat > startBeat))
     {
-        clearSongLoop();
+        clear();
         return;
     }
 
     // End first, then start: the audio thread reading between the two stores
     // sees, at worst, the new end with the old start - still a real range.
-    songLoopEndBeats.store(endBeat, std::memory_order_release);
-    songLoopStartBeats.store(startBeat, std::memory_order_release);
+    end.store(endBeat, std::memory_order_release);
+    start.store(startBeat, std::memory_order_release);
 }
 
-void Transport::clearSongLoop() noexcept
+void Transport::Region::clear() noexcept
 {
-    songLoopEndBeats.store(0.0, std::memory_order_release);
-    songLoopStartBeats.store(0.0, std::memory_order_release);
+    end.store(0.0, std::memory_order_release);
+    start.store(0.0, std::memory_order_release);
 }
 
-bool Transport::hasSongLoop() const noexcept
+bool Transport::Region::hasRange() const noexcept
 {
-    return getSongLoopEndBeats() > getSongLoopStartBeats();
+    return end.load(std::memory_order_acquire) > start.load(std::memory_order_acquire);
 }
 
-double Transport::getSongLoopStartBeats() const noexcept
-{
-    return songLoopStartBeats.load(std::memory_order_acquire);
-}
-
-double Transport::getSongLoopEndBeats() const noexcept
-{
-    return songLoopEndBeats.load(std::memory_order_acquire);
-}
-
-void Transport::setSongLoopEnabled(bool shouldLoop) noexcept
-{
-    songLoopEnabled.store(shouldLoop, std::memory_order_release);
-}
-
-bool Transport::isSongLoopEnabled() const noexcept
-{
-    return songLoopEnabled.load(std::memory_order_acquire);
-}
+void Transport::setSongLoopRange(double startBeat, double endBeat) noexcept { songLoop.setRange(startBeat, endBeat); }
+void Transport::clearSongLoop() noexcept                                  { songLoop.clear(); }
+bool Transport::hasSongLoop() const noexcept                              { return songLoop.hasRange(); }
+double Transport::getSongLoopStartBeats() const noexcept                  { return songLoop.start.load(std::memory_order_acquire); }
+double Transport::getSongLoopEndBeats() const noexcept                    { return songLoop.end.load(std::memory_order_acquire); }
+void Transport::setSongLoopEnabled(bool shouldLoop) noexcept              { songLoop.enabled.store(shouldLoop, std::memory_order_release); }
+bool Transport::isSongLoopEnabled() const noexcept                        { return songLoop.enabled.load(std::memory_order_acquire); }
 
 bool Transport::isSongLoopPlaying() const noexcept
 {
     return isSongMode() && isSongLoopEnabled() && hasSongLoop();
 }
 
-bool Transport::getActiveLoop(double& start, double& end) const noexcept
+void Transport::setPatternLoopRange(double startBeat, double endBeat) noexcept { patternLoop.setRange(startBeat, endBeat); }
+void Transport::clearPatternLoop() noexcept                                  { patternLoop.clear(); }
+bool Transport::hasPatternLoop() const noexcept                              { return patternLoop.hasRange(); }
+double Transport::getPatternLoopStartBeats() const noexcept                  { return patternLoop.start.load(std::memory_order_acquire); }
+double Transport::getPatternLoopEndBeats() const noexcept                    { return patternLoop.end.load(std::memory_order_acquire); }
+void Transport::setPatternLoopEnabled(bool shouldLoop) noexcept              { patternLoop.enabled.store(shouldLoop, std::memory_order_release); }
+bool Transport::isPatternLoopEnabled() const noexcept                        { return patternLoop.enabled.load(std::memory_order_acquire); }
+
+bool Transport::isPatternLoopPlaying() const noexcept
+{
+    return ! isSongMode() && isLoopEnabled() && isPatternLoopEnabled() && hasPatternLoop()
+        && getPatternLoopStartBeats() < getLoopEndBeats();
+}
+
+bool Transport::getPlayingRegion(double& start, double& end) const noexcept
 {
     if (isSongLoopPlaying())
     {
@@ -194,6 +202,21 @@ bool Transport::getActiveLoop(double& start, double& end) const noexcept
         end = getSongLoopEndBeats();
         return end > start;
     }
+
+    if (isPatternLoopPlaying())
+    {
+        start = getPatternLoopStartBeats();
+        end = std::min(getPatternLoopEndBeats(), getLoopEndBeats());
+        return end > start;
+    }
+
+    return false;
+}
+
+bool Transport::getActiveLoop(double& start, double& end) const noexcept
+{
+    if (getPlayingRegion(start, end))
+        return true;
 
     if (isLoopEnabled())
     {

@@ -12,6 +12,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <bitset>
 #include <functional>
+#include <vector>
 
 namespace djr
 {
@@ -20,6 +21,7 @@ namespace djr
     and the transport playhead.
 */
 class PianoRollView final : public juce::Component,
+                            public juce::DragAndDropTarget,
                             private juce::ChangeListener,
                             private juce::Timer
 {
@@ -124,6 +126,52 @@ public:
     */
     std::function<void()> onHorizontalViewChanged;
 
+    /** The pattern's loop region button, as the playlist has for the song:
+        on, a drag along the ruler marks the part of the pattern to loop. */
+    void setPatternLoopEnabled(bool shouldLoop);
+    bool isPatternLoopEnabled() const noexcept;
+    /** The region or its button changed - from here, or a project opened. */
+    std::function<void()> onPatternLoopChanged;
+
+    /** A note of another instrument in the same pattern, drawn faintly behind
+        this one's - FL's ghost notes, a guide for writing a part that fits. */
+    struct GhostNote
+    {
+        int pitch = 60;
+        double startBeat = 0.0;
+        double lengthBeats = 1.0;
+        juce::Colour colour;
+
+        bool operator==(const GhostNote& other) const noexcept
+        {
+            return pitch == other.pitch && startBeat == other.startBeat
+                && lengthBeats == other.lengthBeats && colour == other.colour;
+        }
+    };
+    /** Asked a few times a second for the other instruments' notes. */
+    void setGhostNotesProvider(std::function<std::vector<GhostNote>()> provider);
+    void setGhostNotesVisible(bool shouldShow);
+    bool areGhostNotesVisible() const noexcept { return ghostNotesVisible; }
+    const std::vector<GhostNote>& getGhostNotes() const noexcept { return ghostNotes; }
+    /** Asks the provider again now, rather than at the next tick. */
+    void refreshGhostNotes();
+
+    // A groove dragged from DJR Drums' Demo tab ------------------------------
+    bool isInterestedInDragSource(const SourceDetails& details) override;
+    void itemDragEnter(const SourceDetails& details) override;
+    void itemDragMove(const SourceDetails& details) override;
+    void itemDragExit(const SourceDetails& details) override;
+    void itemDropped(const SourceDetails& details) override;
+    /** Puts the groove into the pattern from the bar under `x`, next to what
+        is already there. Returns false when there was nowhere to put it. */
+    bool dropGroove(const juce::String& grooveId, int x);
+    /** Where a groove dropped at `x` starts: the start of the bar under it. */
+    double grooveDropBeat(int x) const;
+    /** The x of a beat on the grid, as it is scrolled and zoomed now. */
+    int beatToX(double beat) const;
+    /** Told after a groove went in, with its name - for the status line. */
+    std::function<void(const juce::String& grooveName)> onGrooveDropped;
+
     /** Pulls the selected notes - or every note, with nothing selected - onto
         the grid (a sixteenth when snap is off). Ctrl+Q. Returns how many
         notes moved, so the caller can say so - zero means they already sat
@@ -161,7 +209,6 @@ private:
     int noteAtPosition(juce::Point<int> position) const;
     juce::Rectangle<int> noteToBounds(const MidiNote& note) const;
     double xToBeat(int x) const;
-    int beatToX(double beat) const;
     int yToPitch(int y) const;
     int pitchToY(int pitch) const;
 
@@ -330,6 +377,27 @@ private:
         the pointer has wandered down into the notes.
     */
     bool scrubbingRuler = false;
+    /** The ruler press, and whether - the loop button being on - pulling it
+        out lays down the pattern's loop region. */
+    double rulerAnchorBeat = 0.0;
+    bool rulerMarksLoop = false;
+    /** How far a ruler press must be pulled before it marks a loop, rather
+        than being a click that moves the playhead. */
+    static constexpr int loopDragPixels = 10;
+    /** What the timer last saw, to tell the panel when a project switched it. */
+    bool lastSeenPatternLoop = false;
+
+    std::function<std::vector<GhostNote>()> ghostNotesProvider;
+    std::vector<GhostNote> ghostNotes;
+    bool ghostNotesVisible = true;
+    int ghostRefreshTicks = 0;
+    void drawGhostNotes(juce::Graphics& g, juce::Rectangle<int> bounds) const;
+    /** The groove being dragged over the roll, drawn where it would land. */
+    juce::String hoverGroove;
+    int hoverGrooveX = 0;
+    void drawGrooveDrop(juce::Graphics& g, juce::Rectangle<int> bounds) const;
+    void showRulerMenu();
+    void drawPatternLoop(juce::Graphics& g, juce::Rectangle<int> bounds) const;
 
     /** What the drawing and the mouse both work inside: everything but the
         strips the two bars sit in.
