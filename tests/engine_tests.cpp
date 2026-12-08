@@ -301,6 +301,56 @@ namespace
         void fillInPluginDescription(juce::PluginDescription&) const override {}
     };
 
+    /** Laid out like Lemon Vocoder and Lemon Limiter (nih-plug VST3s): a
+        stereo input, a stereo sidechain, a stereo output - plus, optionally,
+        an extra output pair the way a multi-out drum plugin has one. Those
+        two crash in their own process() when the sidechain they declared is
+        switched off, reading channels that are not there; this one records
+        what it was given instead.
+    */
+    class FakeSidechainPluginInstance final : public juce::AudioPluginInstance
+    {
+    public:
+        explicit FakeSidechainPluginInstance(bool withExtraOutputs = false)
+            : juce::AudioPluginInstance(makeBuses(withExtraOutputs)) {}
+
+        static BusesProperties makeBuses(bool withExtraOutputs)
+        {
+            auto buses = BusesProperties().withInput("Input", juce::AudioChannelSet::stereo(), true)
+                                          .withInput("Sidechain", juce::AudioChannelSet::stereo(), true)
+                                          .withOutput("Output", juce::AudioChannelSet::stereo(), true);
+            return withExtraOutputs ? buses.withOutput("Aux", juce::AudioChannelSet::stereo(), true) : buses;
+        }
+
+        bool isBusesLayoutSupported(const BusesLayout&) const override { return true; }
+        const juce::String getName() const override { return "Fake Sidechain Plugin"; }
+        void prepareToPlay(double, int) override {}
+        void releaseResources() override {}
+
+        void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) override
+        {
+            channelsSeen = buffer.getNumChannels();
+            sidechainOnWhenProcessed = getBus(true, 1) != nullptr && getBus(true, 1)->isEnabled();
+        }
+
+        int channelsSeen = -1;
+        bool sidechainOnWhenProcessed = false;
+        using juce::AudioProcessor::processBlock;
+        double getTailLengthSeconds() const override { return 0.0; }
+        bool acceptsMidi() const override { return false; }
+        bool producesMidi() const override { return false; }
+        juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+        bool hasEditor() const override { return false; }
+        int getNumPrograms() override { return 0; }
+        int getCurrentProgram() override { return 0; }
+        void setCurrentProgram(int) override {}
+        const juce::String getProgramName(int) override { return {}; }
+        void changeProgramName(int, const juce::String&) override {}
+        void getStateInformation(juce::MemoryBlock&) override {}
+        void setStateInformation(const void*, int) override {}
+        void fillInPluginDescription(juce::PluginDescription&) const override {}
+    };
+
     /** An instrument that sounds for exactly as long as it holds a note, the
         way a synth with an endless sustain does. It obeys nothing but note-offs
         and the pedal, so a catch-all message alone does not let it off.
@@ -6585,6 +6635,34 @@ int main()
         }
     }
 
+    // --- Inserts with a sidechain: the sidechain stays on -------------------
+    {
+        // Lemon Vocoder and Lemon Limiter crashed the app (SEGV in their own
+        // buffer setup) because the chain switched their sidechain off.
+        djr::PluginChain chain;
+        chain.prepare(48000.0, 256);
+        auto sidechained = std::make_unique<FakeSidechainPluginInstance>(true);
+        auto* fake = sidechained.get();
+        chain.addPlugin(std::move(sidechained));
+
+        check(fake->getBus(true, 1)->isEnabled() && fake->getTotalNumInputChannels() == 4,
+              "sidechain: an insert's sidechain input is left switched on");
+        check(fake->getTotalNumOutputChannels() == 2,
+              "sidechain: its extra outputs are still switched off - nothing here routes a multi-out");
+
+        juce::AudioBuffer<float> block(2, 256);
+        block.clear();
+        juce::MidiBuffer none;
+        chain.process(block, none);
+        check(fake->channelsSeen == 4 && fake->sidechainOnWhenProcessed,
+              "sidechain: and it is given a buffer as wide as its inputs, the sidechain silent");
+
+        FakeSidechainPluginInstance instrument;
+        djr::PluginChain::configureAndPrepare(instrument, true, 48000.0, 256);
+        check(! instrument.getBus(true, 0)->isEnabled() && instrument.getBus(true, 1)->isEnabled(),
+              "sidechain: an instrument gets no main input, but keeps its sidechain");
+    }
+
     // --- processWithChannelAdaptation: a plugin narrower than the track ---
     // (a mono effect on a stereo track, in practice - every track buffer in
     // this app is stereo) gets every buffer channel downmixed into its own,
@@ -6593,6 +6671,7 @@ int main()
     // only ever processes the first channel(s) a plugin's own bus width
     // covers and leaves the rest sitting there unprocessed, next to a
     // channel that was.
+
     {
         FakeDoublingPluginInstance mono;
         mono.setPlayConfigDetails(1, 1, sampleRate, blockSize);

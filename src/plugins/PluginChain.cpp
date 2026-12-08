@@ -34,9 +34,26 @@ void PluginChain::configureAndPrepare(juce::AudioPluginInstance& plugin,
 {
     plugin.enableAllBuses();
 
-    // Instruments are fed MIDI, not audio, so they get no inputs; effects run
-    // in stereo. If a plugin refuses the layout it simply keeps its own.
-    plugin.setPlayConfigDetails(isInstrument ? 0 : 2, 2, sampleRate, blockSize);
+    // Instruments are fed MIDI, not audio, so their main input is off;
+    // effects run in stereo. Extra outputs go off too - nothing here routes a
+    // multi-out - but extra inputs, a sidechain, stay on: a plugin may read
+    // the sidechain it declared whether or not the host switched it off, and
+    // Lemon Vocoder and Lemon Limiter (nih-plug) crash the app doing exactly
+    // that. Left on, they are handed silence there (processWithChannelAdaptation).
+    auto layout = plugin.getBusesLayout();
+
+    if (! layout.inputBuses.isEmpty())
+        layout.inputBuses.getReference(0) = isInstrument ? juce::AudioChannelSet::disabled()
+                                                         : juce::AudioChannelSet::stereo();
+
+    for (int bus = 0; bus < layout.outputBuses.size(); ++bus)
+        layout.outputBuses.getReference(bus) = bus == 0 ? juce::AudioChannelSet::stereo()
+                                                        : juce::AudioChannelSet::disabled();
+
+    // A plugin that refuses the layout keeps its own: all buses on, which is
+    // safe to process, only wider.
+    plugin.setBusesLayout(layout);
+    plugin.setRateAndBufferSizeDetails(sampleRate, blockSize);
     plugin.prepareToPlay(sampleRate, blockSize);
 }
 
