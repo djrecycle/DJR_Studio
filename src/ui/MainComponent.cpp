@@ -9,6 +9,7 @@
 #include "PanelLayoutMigration.h"
 #include "Theme.h"
 #include "audio/BusTrack.h"
+#include "midi/MidiFileIO.h"
 #include "plugins/DrumsProcessor.h"
 #include "plugins/drums/DrumInputMap.h"
 #include "plugins/MidiSamplerProcessor.h"
@@ -128,7 +129,10 @@ MainComponent::MainComponent(const UserPreferences& startWith)
     // one: the pointer already said which track was meant.
     arrangementView.setFileDropCallback([this] (const juce::File& file, int trackIndex, double beat)
     {
-        addAudioClipToTrack(trackIndex, file, beat);
+        if (file.hasFileExtension(".mid;.midi"))
+            importMidiFile(file);
+        else
+            addAudioClipToTrack(trackIndex, file, beat);
     });
 
     browserPanel.setFileActivatedCallback([this] (const juce::File& file)
@@ -136,6 +140,12 @@ MainComponent::MainComponent(const UserPreferences& startWith)
         if (file.hasFileExtension(".djrs"))
         {
             switchToSession({ file, false });
+            return;
+        }
+
+        if (file.hasFileExtension(".mid;.midi"))
+        {
+            importMidiFile(file);
             return;
         }
 
@@ -870,6 +880,9 @@ void MainComponent::handleCommand(AppCommand command)
         case AppCommand::exportStems:
             exportAudio(true);
             break;
+
+        case AppCommand::importMidi:          importMidi(); break;
+        case AppCommand::exportMidi:          exportMidi(); break;
 
         case AppCommand::showProjectManager:
             projectManagerDialog.refresh();
@@ -2597,6 +2610,223 @@ void MainComponent::openProjectFile(const juce::File& file)
     setStatusMessage(TRANS("Project opened: ") + file.getFileName());
 }
 
+void MainComponent::importMidi()
+{
+    const auto projectFile = projectManager.getProject().projectFile;
+    const auto start = projectFile.existsAsFile() ? projectFile.getParentDirectory()
+                                                  : FileUtils::getDefaultProjectRoot();
+
+    fileChooser = std::make_unique<juce::FileChooser>(TRANS("Import MIDI file"), start, "*.mid;*.midi");
+
+    fileChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [this] (const juce::FileChooser& chooser)
+        {
+            if (const auto file = chooser.getResult(); file.existsAsFile())
+                importMidiFile(file);
+        });
+}
+
+void MainComponent::importMidiFile(const juce::File& file)
+{
+    MidiFileIO::Contents contents;
+    juce::String error;
+
+    if (! MidiFileIO::read(file, contents, error))
+    {
+        showError(TRANS("MIDI import failed"), error);
+        return;
+    }
+
+    auto& mixer = audioEngine.getMixer();
+    const auto pattern = sessionState.getActivePattern();
+    const auto barBeats = audioEngine.getTransport().getBeatsPerBar();
+
+    // Room on the playlist for the whole part, in whole bars - without a
+    // placement a part brought in for song mode would never be heard.
+    const auto placementFor = [&] (const juce::Array<MidiNote>& notes)
+    {
+        auto last = 0.0;
+
+        for (const auto& note : notes)
+            last = juce::jmax(last, note.startBeat + note.lengthBeats);
+
+        PatternPlacement placement;
+        placement.patternIndex = pattern;
+        placement.startBeat = 0.0;
+        placement.lengthBeats = juce::jmax(barBeats, std::ceil(last / barBeats) * barBeats);
+        return placement;
+    };
+
+    juce::String where;
+    const auto selected = sessionState.getSelectedTrack();
+    auto* selectedMidi = dynamic_cast<MidiTrack*>(getTrack(selected));
+
+    if (contents.parts.size() == 1 && selectedMidi != nullptr && ! selectedMidi->patternHasContent(pattern))
+    {
+        editHistory.pushSnapshot(TRANS("Import MIDI file"));
+        selectedMidi->getClip(pattern).setNotes(contents.parts.getReference(0).notes);
+        // The piano roll, velocity lane and step sequencer read the clip again.
+        pianoRollModel.sendChangeMessage();
+
+        if (selectedMidi->getPlacements().empty())
+            selectedMidi->addPlacement(placementFor(contents.parts.getReference(0).notes));
+
+        where = selectedMidi->getName() + ", " + sessionState.getPatternName(pattern);
+        arrangementView.repaint();
+    }
+    else
+    {
+        juce::StringArray names;
+        auto firstNew = -1;
+
+        for (const auto& part : contents.parts)
+        {
+            auto* added = dynamic_cast<MidiTrack*>(mixer.addTrack(std::make_unique<MidiTrack>(part.name)));
+
+            if (added == nullptr)
+            {
+                showError(TRANS("MIDI import incomplete"),
+                          TRANS("The mixer is full - no more tracks can be added. Imported so far: ")
+                              + (names.isEmpty() ? TRANS("nothing") : names.joinIntoString(", ")));
+                break;
+            }
+
+            const auto index = mixer.indexOf(added);
+            added->setActivePattern(pattern);
+            added->getClip(pattern).setNotes(part.notes);
+            added->addPlacement(placementFor(part.notes));
+
+            if (part.isDrums())
+                added->setPreviewDrumKit(true);
+
+            autoAddMidiSamplerToTrack(index, part.isDrums());
+
+            names.add(part.name);
+
+            if (firstNew < 0)
+                firstNew = index;
+        }
+
+        if (names.isEmpty())
+            return;
+
+        // Rebuilds the mixer, the insert chain and the plugin list, and
+        // re-selects - the same path a track added from the playlist takes.
+        arrangementView.notifyTrackListChanged();
+        selectTrack(firstNew);
+        where = juce::String(names.size()) + (names.size() == 1 ? TRANS(" new track: ") : TRANS(" new tracks: "))
+              + names.joinIntoString(", ");
+    }
+
+    markDirty();
+
+    auto message = TRANS("MIDI imported: ") + file.getFileName() + " -> " + where;
+    const auto tempo = audioEngine.getTransport().getTempoBpm();
+
+    // Not taken over: a different tempo would move every audio clip already
+    // in the project. Said, so a song that sounds slow is explained.
+    if (contents.tempoBpm > 0.0 && std::abs(contents.tempoBpm - tempo) > 0.05)
+        message << " (" << TRANS("the file is at ") << juce::String(contents.tempoBpm, 1) << " BPM, "
+                << TRANS("the project stays at ") << juce::String(tempo, 1) << " BPM)";
+
+    setStatusMessage(message);
+}
+
+void MainComponent::exportMidi()
+{
+    auto& mixer = audioEngine.getMixer();
+    const auto songMode = sessionState.isSongMode();
+    const auto pattern = sessionState.getActivePattern();
+    const auto drumsName = DrumsProcessor::getDescription().name;
+
+    juce::Array<MidiFileIO::Part> parts;
+    auto nextChannel = 1;
+
+    for (int i = 0; i < mixer.getNumTracks(); ++i)
+    {
+        const auto* track = dynamic_cast<const MidiTrack*>(mixer.getTrack(i));
+
+        // Left out as they are left out of the mixdown and the stems.
+        if (track == nullptr || track->isMuted())
+            continue;
+
+        MidiFileIO::Part part;
+        part.name = track->getName();
+        part.notes = songMode
+            ? MidiFileIO::flattenPlacements(track->getPlacements(),
+                                            [track] (int index) { return track->getClip(index).getNotesSnapshot(); })
+            : track->getClip(pattern).getNotesSnapshot();
+
+        auto sounding = false;
+
+        for (const auto& note : part.notes)
+            sounding = sounding || ! note.muted;
+
+        if (! sounding)
+            continue;
+
+        // Drums on channel 10, so another program plays them on a kit; the
+        // rest take the other fifteen in turn.
+        if (track->isPreviewDrumKit() || track->getInstrumentName() == drumsName)
+        {
+            part.channel = 10;
+        }
+        else
+        {
+            part.channel = nextChannel;
+            nextChannel = nextChannel % 16 + 1;
+
+            if (nextChannel == 10)
+                nextChannel = 11;
+        }
+
+        parts.add(std::move(part));
+    }
+
+    if (parts.isEmpty())
+    {
+        showError(TRANS("Nothing to export"),
+                  songMode ? TRANS("No MIDI track has notes placed on the playlist. Place a pattern, or switch to pattern mode to export the pattern.")
+                           : TRANS("No MIDI track has notes in ") + sessionState.getPatternName(pattern) + ".");
+        return;
+    }
+
+    auto start = projectManager.getProject().projectFile;
+    start = start.existsAsFile() ? start.getSiblingFile(start.getFileNameWithoutExtension() + ".mid")
+                                 : FileUtils::getDefaultProjectRoot().getChildFile("Export.mid");
+
+    fileChooser = std::make_unique<juce::FileChooser>(TRANS("Export MIDI file"), start, "*.mid");
+
+    fileChooser->launchAsync(juce::FileBrowserComponent::saveMode
+                           | juce::FileBrowserComponent::canSelectFiles
+                           | juce::FileBrowserComponent::warnAboutOverwriting,
+        [this, parts, songMode, pattern] (const juce::FileChooser& chooser)
+        {
+            auto file = chooser.getResult();
+
+            if (file == juce::File())
+                return;
+
+            if (! file.hasFileExtension(".mid;.midi"))
+                file = file.withFileExtension(".mid");
+
+            auto& transport = audioEngine.getTransport();
+            juce::String error;
+
+            if (! MidiFileIO::write(file, parts, transport.getTempoBpm(),
+                                    transport.getTimeSignatureNumerator(), transport.getTimeSignatureDenominator(), error))
+            {
+                showError(TRANS("MIDI export failed"), error);
+                return;
+            }
+
+            browserPanel.refreshContent();
+            setStatusMessage(TRANS("MIDI exported: ") + file.getFileName() + " ("
+                             + juce::String(parts.size()) + (parts.size() == 1 ? TRANS(" track, ") : TRANS(" tracks, "))
+                             + (songMode ? TRANS("the song") : sessionState.getPatternName(pattern)) + ")");
+        });
+}
+
 double MainComponent::getSongLengthBeats()
 {
     auto& mixer = audioEngine.getMixer();
@@ -4258,7 +4488,7 @@ void MainComponent::autoAddBuiltInEditorToTrack(int trackIndex)
         });
 }
 
-void MainComponent::autoAddMidiSamplerToTrack(int trackIndex)
+void MainComponent::autoAddMidiSamplerToTrack(int trackIndex, bool drums)
 {
     auto* track = getTrack(trackIndex);
 
@@ -4273,8 +4503,8 @@ void MainComponent::autoAddMidiSamplerToTrack(int trackIndex)
 
     // The Drums track gets the drum kit; every other one the sampler, with a
     // starter sound after its name.
-    const auto description = DrumsProcessor::isStarterFor(track->getName()) ? DrumsProcessor::getDescription()
-                                                                              : MidiSamplerProcessor::getDescription();
+    const auto description = drums || DrumsProcessor::isStarterFor(track->getName()) ? DrumsProcessor::getDescription()
+                                                                                       : MidiSamplerProcessor::getDescription();
 
     pluginManager.createPluginAsync(description,
                                     audioEngine.getCurrentSampleRate(),

@@ -3872,6 +3872,11 @@ bool ArrangementView::isAudioFileName(const juce::String& path)
     return juce::File(path).hasFileExtension("wav;aif;aiff;flac;mp3;ogg");
 }
 
+bool ArrangementView::isMidiFileName(const juce::String& path)
+{
+    return juce::File(path).hasFileExtension("mid;midi");
+}
+
 void ArrangementView::setFileDropCallback(std::function<void(const juce::File&, int trackIndex, double beat)> callback)
 {
     fileDropCallback = std::move(callback);
@@ -3958,7 +3963,7 @@ bool ArrangementView::isInterestedInFileDrag(const juce::StringArray& files)
     // One audio file among them is enough to accept the drag; the others are
     // skipped on the drop rather than refusing the whole thing.
     for (const auto& path : files)
-        if (isAudioFileName(path))
+        if (isAudioFileName(path) || isMidiFileName(path))
             return true;
 
     return false;
@@ -4005,8 +4010,9 @@ void ArrangementView::filesDropped(const juce::StringArray& files, int x, int y)
     const auto trackIndex = rows[static_cast<size_t>(row)].trackIndex;
     const auto beat = juce::jmax(0.0, snapBeat(xToBeat(x)));
 
+    // A MIDI file is brought in the way File > Import MIDI File brings it in.
     for (const auto& path : files)
-        if (isAudioFileName(path))
+        if (isAudioFileName(path) || isMidiFileName(path))
             fileDropCallback(juce::File(path), trackIndex, beat);
 }
 

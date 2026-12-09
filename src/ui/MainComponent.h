@@ -189,9 +189,10 @@ private:
         created, and it also runs once at startup over every MIDI track the
         mixer already has, so a fresh project never has a track that
         answers with nothing but the tonal preview voice. A track named
-        Drums gets DJR Drums instead (DrumsProcessor::isStarterFor).
+        Drums gets DJR Drums instead (DrumsProcessor::isStarterFor), and so
+        does one with `drums` set - a part read off MIDI channel 10.
     */
-    void autoAddMidiSamplerToTrack(int trackIndex);
+    void autoAddMidiSamplerToTrack(int trackIndex, bool drums = false);
     /** Loads a starter sound onto pad 0 (kit-appropriate pads for a track
         named "Drums") of a freshly created sampler, keyed on `trackName` -
         "Drums" gets a small kit, "Bass"/"Pad"/"Keys" (and anything else)
@@ -257,6 +258,17 @@ private:
     void exportAudio(bool stems = false);
     void exportAudioTo(const ExportManager::Options& choices);
     void exportStemsTo(const ExportManager::Options& choices);
+    /** Asks for a .mid file and brings its notes in (see importMidiFile). */
+    void importMidi();
+    /** One part on its own goes into the selected MIDI track's pattern when
+        that pattern is still empty; otherwise every part gets a new track,
+        so nothing already written is ever overwritten.
+    */
+    void importMidiFile(const juce::File& file);
+    /** Writes every unmuted MIDI track to a .mid file: the song as laid out
+        on the playlist in song mode, the active pattern in pattern mode.
+    */
+    void exportMidi();
     /** Format, depth and length the device and transport dictate right now. */
     ExportManager::Options withSessionSettings(ExportManager::Options options);
     /** Last beat any track has content on, so exports cover the whole song. */

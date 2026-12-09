@@ -115,6 +115,7 @@ set(DJR_ENGINE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/midi/MidiEngine.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/midi/Chord.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/midi/Scale.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/midi/MidiFileIO.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/PluginChain.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/Lv2TtlInspector.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/Lv2UiLibraryPinning.cpp

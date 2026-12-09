@@ -17,6 +17,8 @@ enum class AppCommand
     showProjectManager,
     exportAudio,
     exportStems,
+    importMidi,
+    exportMidi,
     showPreferences,
     quit,
 

@@ -513,7 +513,7 @@ void BrowserPanel::rebuildRows()
     switch (selectedSectionIndex)
     {
         case 0: appendFolder(root, "*.djrs"); break;
-        case 1: appendMedia("Samples", "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg"); break;
+        case 1: appendMedia("Samples", "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg;*.mid;*.midi"); break;
         case 2: appendMedia("Recordings", "*.wav;*.flac"); break;
         case 3: appendFolder(root.getChildFile("Presets"), "*.djrp;*.xml"); break;
 
