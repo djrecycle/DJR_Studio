@@ -391,6 +391,7 @@ private:
     double snapBeat(double beat) const noexcept;
     /** Whether a name is one of the audio files this playlist can place. */
     static bool isAudioFileName(const juce::String& path);
+    static bool isMidiFileName(const juce::String& path);
     /** Beats between grid lines: the snap length, widened when it would draw
         lines closer together than the eye can use.
     */

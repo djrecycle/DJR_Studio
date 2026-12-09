@@ -25,6 +25,7 @@
 #include "midi/MidiEngine.h"
 #include "midi/PianoRollModel.h"
 #include "midi/Scale.h"
+#include "midi/MidiFileIO.h"
 #include "export/ExportManager.h"
 #include "export/TrackRenderer.h"
 #include "project/Project.h"
@@ -11109,6 +11110,196 @@ int main()
 
         saved.reset();
         check(near(saved.masterGain, 1.0f, 1.0e-6f), "master: a new project starts at 0 dB");
+    }
+
+    // --- MIDI files -----------------------------------------------------------
+    {
+        namespace io = djr::MidiFileIO;
+        const auto near = [] (double a, double b, double tolerance) { return std::abs(a - b) < tolerance; };
+
+        const auto note = [] (int pitch, double start, double length, float velocity = 0.8f, bool muted = false)
+        {
+            djr::MidiNote n;
+            n.pitch = pitch;
+            n.startBeat = start;
+            n.lengthBeats = length;
+            n.velocity = velocity;
+            n.muted = muted;
+            return n;
+        };
+
+        const auto roundTrip = [] (const juce::MidiFile& file, io::Contents& contents, juce::String& error)
+        {
+            juce::MemoryOutputStream output;
+            file.writeTo(output, 1);
+            juce::MemoryInputStream input(output.getData(), output.getDataSize(), false);
+            return io::read(input, contents, error);
+        };
+
+        io::Part bass;
+        bass.name = "Bass";
+        bass.channel = 1;
+        bass.notes.add(note(36, 0.0, 0.5, 1.0f));
+        bass.notes.add(note(43, 1.5, 0.25, 0.5f));
+        bass.notes.add(note(48, 2.0, 1.0, 0.8f, true));     // muted: never sounds
+
+        io::Part drums;
+        drums.name = "Beat";
+        drums.channel = 10;
+        drums.notes.add(note(38, 1.0, 0.25));
+        drums.notes.add(note(36, 0.0, 0.25));
+
+        io::Contents read;
+        juce::String error;
+        const auto ok = roundTrip(io::build({ bass, drums }, 98.0, 6, 8), read, error);
+
+        check(ok && read.parts.size() == 2, "midi file: two parts written, two read back");
+
+        if (ok && read.parts.size() == 2)
+        {
+            const auto& b = read.parts.getReference(0);
+            const auto& d = read.parts.getReference(1);
+
+            check(b.name == "Bass" && b.channel == 1 && d.name == "Beat" && d.channel == 10 && d.isDrums(),
+                  "midi file: each part keeps its name and channel");
+            check(b.notes.size() == 2, "midi file: a muted note is left out of the file");
+            check(b.notes.size() == 2
+                      && b.notes[0].pitch == 36 && near(b.notes[0].startBeat, 0.0, 1.0e-6) && near(b.notes[0].lengthBeats, 0.5, 1.0e-6)
+                      && b.notes[1].pitch == 43 && near(b.notes[1].startBeat, 1.5, 1.0e-6) && near(b.notes[1].lengthBeats, 0.25, 1.0e-6),
+                  "midi file: pitch, start and length come back in beats");
+            check(b.notes.size() == 2 && near(b.notes[0].velocity, 1.0, 1.0e-6) && near(b.notes[1].velocity, 0.5, 1.0 / 127.0),
+                  "midi file: velocity comes back to within one MIDI step");
+            check(d.notes.size() == 2 && d.notes[0].pitch == 36 && d.notes[1].pitch == 38,
+                  "midi file: notes are read back in time order");
+        }
+
+        check(near(read.tempoBpm, 98.0, 0.01) && read.numerator == 6 && read.denominator == 8,
+              "midi file: tempo and time signature survive");
+
+        // Back to back on one pitch: the first one's note-off shares a tick
+        // with the second's note-on, and must not cut it off.
+        {
+            io::Part repeated;
+            repeated.channel = 2;
+            repeated.notes.add(note(60, 0.0, 1.0));
+            repeated.notes.add(note(60, 1.0, 1.0));
+
+            io::Contents back;
+            juce::String e;
+            const auto fine = roundTrip(io::build({ repeated }, 120.0, 4, 4), back, e);
+
+            check(fine && back.parts.size() == 1 && back.parts[0].notes.size() == 2
+                      && near(back.parts[0].notes[0].lengthBeats, 1.0, 1.0e-6)
+                      && near(back.parts[0].notes[1].lengthBeats, 1.0, 1.0e-6),
+                  "midi file: two notes back to back on one pitch both keep their length");
+            check(fine && back.parts.size() == 1 && back.parts[0].name == "MIDI 1",
+                  "midi file: an unnamed part is given a name");
+        }
+
+        // A type 0 file: one track, two channels, and a note-off written the
+        // other common way - a note-on at velocity 0.
+        {
+            juce::MidiFile file;
+            file.setTicksPerQuarterNote(480);
+            juce::MidiMessageSequence song;
+            song.addEvent(juce::MidiMessage::textMetaEvent(3, "Song"), 0.0);
+            song.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(100)), 0.0);
+            song.addEvent(juce::MidiMessage::noteOn(10, 36, static_cast<juce::uint8>(100)), 0.0);
+            song.addEvent(juce::MidiMessage::noteOn(10, 36, static_cast<juce::uint8>(0)), 120.0);
+            song.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(0)), 960.0);
+            file.addTrack(song);
+
+            io::Contents back;
+            juce::String e;
+            const auto fine = roundTrip(file, back, e);
+
+            check(fine && back.parts.size() == 2
+                      && back.parts[0].name == "Song (ch 1)" && back.parts[1].name == "Song (ch 10)"
+                      && back.parts[1].isDrums(),
+                  "midi file: a track playing two channels becomes two parts");
+            check(fine && back.parts.size() == 2
+                      && near(back.parts[0].notes[0].lengthBeats, 2.0, 1.0e-6)
+                      && near(back.parts[1].notes[0].lengthBeats, 0.25, 1.0e-6),
+                  "midi file: a note-on at velocity 0 ends the note");
+            check(back.tempoBpm == 0.0 && back.numerator == 0, "midi file: no tempo in the file reads as none");
+        }
+
+        {
+            const char junk[] = "this is not a midi file at all";
+            juce::MemoryInputStream input(junk, sizeof(junk), false);
+            io::Contents back;
+            juce::String e;
+            check(! io::read(input, back, e) && e.isNotEmpty(), "midi file: anything else is refused with a reason");
+        }
+
+        {
+            io::Contents back;
+            juce::String e;
+            check(! roundTrip(io::build({}, 120.0, 4, 4), back, e) && e.isNotEmpty(),
+                  "midi file: a file without notes is refused with a reason");
+        }
+
+        {
+            juce::MidiFile file;
+            file.setSmpteTimeFormat(25, 40);
+            juce::MidiMessageSequence sequence;
+            sequence.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(100)), 0.0);
+            sequence.addEvent(juce::MidiMessage::noteOff(1, 60), 100.0);
+            file.addTrack(sequence);
+
+            io::Contents back;
+            juce::String e;
+            check(! roundTrip(file, back, e) && e.containsIgnoreCase("SMPTE"), "midi file: SMPTE timing is refused with a reason");
+        }
+
+        {
+            const auto target = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                    .getNonexistentChildFile("djr-midi-test", ".mid");
+            juce::String e;
+            const auto written = io::write(target, { bass }, 140.0, 4, 4, e);
+
+            io::Contents back;
+            const auto readBack = written && io::read(target, back, e);
+            check(readBack && back.parts.size() == 1 && back.parts[0].notes.size() == 2 && near(back.tempoBpm, 140.0, 0.01),
+                  "midi file: written to disk and read back");
+            target.deleteFile();
+        }
+
+        // Song mode: each placement plays its slice of the pattern, cut at its
+        // edges - the export has to lay the notes out the same way.
+        {
+            juce::Array<djr::MidiNote> pattern;
+            pattern.add(note(60, 0.0, 1.0));          // ends where the slice starts
+            pattern.add(note(62, 2.0, 2.0));          // straddles the slice's end
+            pattern.add(note(64, 1.5, 0.5, 0.8f, true));
+            pattern.add(note(65, 3.5, 0.5));          // after the slice
+
+            djr::PatternPlacement trimmed;
+            trimmed.patternIndex = 0;
+            trimmed.startBeat = 8.0;
+            trimmed.sourceOffsetBeats = 1.0;
+            trimmed.lengthBeats = 2.0;
+
+            djr::PatternPlacement whole;
+            whole.patternIndex = 0;
+            whole.startBeat = 16.0;
+            whole.lengthBeats = 4.0;
+
+            auto silent = whole;
+            silent.startBeat = 32.0;
+            silent.muted = true;
+
+            const auto laidOut = io::flattenPlacements({ whole, trimmed, silent },
+                                                       [&] (int index) { return index == 0 ? pattern : juce::Array<djr::MidiNote>(); });
+
+            check(laidOut.size() == 4, "midi export: placements lay out their notes; muted notes and placements stay out");
+            check(laidOut.size() == 4 && laidOut[0].pitch == 62
+                      && near(laidOut[0].startBeat, 9.0, 1.0e-9) && near(laidOut[0].lengthBeats, 1.0, 1.0e-9),
+                  "midi export: a trimmed placement starts its notes at its left edge and cuts them at its right");
+            check(laidOut.size() == 4 && laidOut[1].pitch == 60 && near(laidOut[1].startBeat, 16.0, 1.0e-9)
+                      && laidOut[3].pitch == 65 && near(laidOut[3].startBeat, 19.5, 1.0e-9),
+                  "midi export: notes come out in time order along the song");
+        }
     }
 
     // --- Master limiter and EQ -------------------------------------------------

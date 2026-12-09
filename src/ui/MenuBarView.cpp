@@ -183,6 +183,9 @@ void MenuBarView::showMenuFor(int menuIndex, juce::Button& source)
             menu.addSeparator();
             add(7, "Export Audio...", true, false, Key::exportWave);
             menu.addItem(8, "Export Stems...", true, false);
+            menu.addItem(16, "Export MIDI File...", true, false);
+            menu.addSeparator();
+            menu.addItem(15, "Import MIDI File...", true, false);
             menu.addSeparator();
             menu.addItem(6, "Quit", true, false);
             break;
@@ -254,6 +257,8 @@ void MenuBarView::showMenuFor(int menuIndex, juce::Button& source)
                 case 6:  invoke(AppCommand::quit); break;
                 case 7:  invoke(AppCommand::exportAudio); break;
                 case 8:  invoke(AppCommand::exportStems); break;
+                case 15: invoke(AppCommand::importMidi); break;
+                case 16: invoke(AppCommand::exportMidi); break;
                 case 10: invoke(AppCommand::showPreferences); break;
                 case 11: invoke(AppCommand::audioSettings); break;
                 case 20: invoke(AppCommand::togglePlaylist); break;
