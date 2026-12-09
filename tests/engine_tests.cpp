@@ -54,6 +54,7 @@
 #include "plugins/PluginScanner.h"
 #include "plugins/StarterKitSamples.h"
 #include "plugins/PluginWindow.h"
+#include "plugins/LoadablePluginFile.h"
 #include "plugins/SynthProcessor.h"
 #include "ui/ParameterPanel.h"
 #include "ui/SynthEditor.h"
@@ -6633,6 +6634,40 @@ int main()
             track.setPluginBypassed(0, true);
             check(track.isPluginBypassed(0), "Track::setPluginBypassed reaches the chain");
         }
+    }
+
+    // --- Saved plugins: a VST3 is saved by its bundle -------------------------
+    {
+        // A running VST3 reports the .so inside its bundle; saved like that,
+        // Lemon Reverb on the master was gone the next time the project opened.
+        juce::TemporaryFile folder;
+        const auto bundle = folder.getFile().getChildFile("Fake Reverb.vst3");
+        const auto library = bundle.getChildFile("Contents/x86_64-linux/Fake Reverb.so");
+        library.getParentDirectory().createDirectory();
+        library.replaceWithText("not really a library");
+
+        juce::PluginDescription running;
+        running.pluginFormatName = "VST3";
+        running.fileOrIdentifier = library.getFullPathName();
+        check(djr::withLoadablePluginFile(running).fileOrIdentifier == bundle.getFullPathName(),
+              "saved plugins: a VST3 described by the library inside it is loaded by its bundle");
+
+        juce::VST3PluginFormat vst3;
+        check(vst3.fileMightContainThisPluginType(djr::withLoadablePluginFile(running).fileOrIdentifier),
+              "saved plugins: which is a file the VST3 format takes");
+
+        auto scanned = running;
+        scanned.fileOrIdentifier = bundle.getFullPathName();
+        check(djr::withLoadablePluginFile(scanned).fileOrIdentifier == bundle.getFullPathName(),
+              "saved plugins: one already given by its bundle is left as it is");
+
+        auto lv2 = running;
+        lv2.pluginFormatName = "LV2";
+        lv2.fileOrIdentifier = "http://example.org/plugin";
+        check(djr::withLoadablePluginFile(lv2).fileOrIdentifier == "http://example.org/plugin",
+              "saved plugins: other formats are left alone");
+
+        bundle.deleteRecursively();
     }
 
     // --- Inserts with a sidechain: the sidechain stays on -------------------

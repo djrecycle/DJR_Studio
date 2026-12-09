@@ -1,4 +1,5 @@
 #include "PluginManager.h"
+#include "LoadablePluginFile.h"
 
 #include "Lv2UiLibraryPinning.h"
 #include "utils/Logger.h"
@@ -126,11 +127,15 @@ juce::Array<juce::PluginDescription> PluginManager::getKnownPlugins() const
     return all;
 }
 
-void PluginManager::createPluginAsync(const juce::PluginDescription& description,
+void PluginManager::createPluginAsync(const juce::PluginDescription& requested,
                                       double sampleRate,
                                       int blockSize,
                                       std::function<void(std::unique_ptr<juce::AudioPluginInstance>, juce::String)> completion)
 {
+    // Projects saved before this was fixed name a VST3 by the library inside
+    // its bundle, which the format refuses; they open again by the bundle.
+    const auto description = withLoadablePluginFile(requested);
+
     // A built-in has no format behind it, so it never reaches the format
     // manager - which would only report that it cannot find the file. The
     // callback is still deferred: callers expect the async shape either way,

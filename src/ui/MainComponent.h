@@ -78,6 +78,14 @@ public:
         there is nothing in the studio yet to lose.
     */
     void startSession(const Sessions::Choice& session);
+    /** The opened project has been put into the studio. It is read at once
+        but applied on the next message, so until then what the studio shows
+        is the session before it. */
+    bool isProjectApplied() const noexcept { return ! projectApplyPending; }
+    /** Everything the project asked for is in: applied, its plugins loaded. */
+    bool isSessionSettled() const noexcept { return sessionSettled; }
+    /** How often the studio has been drawn: above zero, it is on screen. */
+    int getPaintCount() const noexcept { return paintCount; }
 
 private:
     /** Plain container that forwards its resize to an owner supplied layout pass,
@@ -449,6 +457,7 @@ private:
     bool masterSelected = false;
     /** False from asking for a project until the session holds all of it. */
     bool sessionSettled = false;
+    int paintCount = 0;
     /** The project file has been read, but the session still holds the old one. */
     bool projectApplyPending = false;
     /** The session was made just now: its MIDI tracks get the instrument new

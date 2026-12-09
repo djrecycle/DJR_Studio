@@ -8,6 +8,7 @@
 namespace djr
 {
 
+class LoadingScreen;
 class MainWindow;
 class SessionWindow;
 
@@ -31,11 +32,8 @@ private:
     /** Puts the session's own look in force and builds the studio around it. */
     void openStudio(const Sessions::Choice& session);
 
-    // Not owned via a smart pointer: SplashScreen::deleteAfterDelay() has it
-    // call `delete this` on its own timer once its time is up, so a
-    // unique_ptr here would double-free it once this application object is
-    // destroyed. Matches JUCE's own documented usage pattern for the class.
-    juce::SplashScreen* splashScreen = nullptr;
+    /** Up while the studio is being built and its session opened. */
+    std::unique_ptr<LoadingScreen> loadingScreen;
     std::unique_ptr<SessionWindow> sessionWindow;
     std::unique_ptr<MainWindow> mainWindow;
 };

@@ -2,6 +2,7 @@
 
 #include "BinaryData.h"
 #include "Localisation.h"
+#include "LoadingScreen.h"
 #include "MainWindow.h"
 #include "SessionWindow.h"
 #include "UiScale.h"
@@ -124,24 +125,65 @@ void DJRStudioApplication::openStudio(const Sessions::Choice& session)
                                            : UserPreferences::forSession(Sessions::readSettings(session.file));
     applyLook(preferences);
 
-    // Up first, before anything that takes real time to build - plugin
-    // scanning and MainComponent's own panel tree included - the way a DAW's
-    // splash covers its own startup rather than leaving a blank screen.
-    splashScreen = new juce::SplashScreen(
-        getApplicationName(),
-        juce::ImageCache::getFromMemory(BinaryData::splash_png, BinaryData::splash_pngSize),
-        false);
+    // Up first, before anything that takes real time - MainComponent's own
+    // panel tree, then the project. Each of those runs on this thread and
+    // nothing is drawn while it does, so each waits until the screen has
+    // shown what it is about to do: the old splash was built and covered by
+    // the work in the same breath, and came up as a black box - followed by
+    // a black main window, shown before its project had loaded.
+    loadingScreen = std::make_unique<LoadingScreen>();
+    loadingScreen->setStatus(TRANS("Preparing the studio..."), 0.15f);
 
-    mainWindow = std::make_unique<MainWindow>(getApplicationName(), preferences, session);
+    loadingScreen->afterDrawn([this, preferences, session]
+    {
+        mainWindow = std::make_unique<MainWindow>(getApplicationName(), preferences);
+        loadingScreen->setStatus(session.isNew ? TRANS("Creating the session...")
+                                               : TRANS("Opening ") + session.file.getFileNameWithoutExtension() + "...",
+                                 0.5f);
 
-    // Measured from the splash's own construction, not from here - so a slow
-    // first-run plugin scan doesn't linger any longer than it already did,
-    // and a fast startup still shows the logo long enough to register.
-    splashScreen->deleteAfterDelay(juce::RelativeTime::seconds(1.2), true);
+        loadingScreen->afterDrawn([this, session]
+        {
+            mainWindow->open(session);
+
+            // Shown once the project is in it - applied on a later message
+            // than the one that read it - and its plugins have arrived: a VST3
+            // is built on this thread too, and a window shown while one is
+            // sits black until it is done.
+            loadingScreen->waitUntil([this] { return mainWindow->isProjectApplied(); }, 15000, 0, [this]
+            {
+                loadingScreen->setStatus(TRANS("Loading plugins..."), -1.0f);
+
+                loadingScreen->waitUntil([this] { return mainWindow->isSessionSettled(); }, 10000, 0, [this]
+                {
+                    // Over the whole of where it opens first: its first paint
+                    // takes a moment, and the window is black until then. The
+                    // screen is drawn at that size before the window comes up
+                    // - after, this thread is busy painting the studio.
+                    if (const auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
+                        loadingScreen->cover(display->userArea.getUnion(mainWindow->getScreenBounds()));
+
+                    loadingScreen->setStatus(TRANS("Loading plugins..."), 1.0f);
+                    loadingScreen->afterDrawn([this]
+                    {
+                        mainWindow->show();
+                        loadingScreen->toFront(false);
+
+                        // Kept over it until it has been drawn, and never gone
+                        // under the second and a bit a logo needs.
+                        loadingScreen->waitUntil([this] { return mainWindow->hasBeenDrawn(); }, 4000, 1200, [this]
+                        {
+                            juce::MessageManager::callAsync([this] { loadingScreen.reset(); });
+                        });
+                    });
+                });
+            });
+        });
+    });
 }
 
 void DJRStudioApplication::shutdown()
 {
+    loadingScreen.reset();
     sessionWindow.reset();
     mainWindow.reset();
     Logger::write("DJR_Studio shutdown complete");

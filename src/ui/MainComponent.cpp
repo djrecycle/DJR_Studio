@@ -1,4 +1,6 @@
 #include "MainComponent.h"
+
+#include "plugins/LoadablePluginFile.h"
 #include "project/DrumsMigration.h"
 
 #include "app/Settings.h"
@@ -684,6 +686,7 @@ MainComponent::~MainComponent()
 
 void MainComponent::paint(juce::Graphics& g)
 {
+    ++paintCount;
     g.fillAll(Theme::windowBackground());
 }
 
@@ -3669,7 +3672,8 @@ void MainComponent::synchroniseProjectState()
         object->setProperty("bypassed", bypassed);
         object->setProperty("state", stateBlock.toBase64Encoding());
 
-        if (auto xml = plugin.getPluginDescription().createXml())
+        // By its bundle for a VST3, which is what it is loaded from again.
+        if (auto xml = withLoadablePluginFile(plugin.getPluginDescription()).createXml())
             object->setProperty("description", xml->toString());
 
         return juce::var(object);

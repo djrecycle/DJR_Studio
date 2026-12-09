@@ -9,7 +9,7 @@
 namespace djr
 {
 
-MainWindow::MainWindow(juce::String name, const UserPreferences& preferences, const Sessions::Choice& session)
+MainWindow::MainWindow(juce::String name, const UserPreferences& preferences)
     : DocumentWindow(std::move(name),
                      Theme::windowBackground(),
                      DocumentWindow::allButtons,
@@ -25,7 +25,7 @@ MainWindow::MainWindow(juce::String name, const UserPreferences& preferences, co
     setContentOwned(content, true);
     setResizeLimits(UiScale::minimumWindowWidth, UiScale::minimumWindowHeight, 10000, 10000);
 
-    auto userArea = juce::Rectangle<int>(1600, 1000);
+    userArea = juce::Rectangle<int>(1600, 1000);
     if (auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
         userArea = display->userArea;
 
@@ -37,6 +37,22 @@ MainWindow::MainWindow(juce::String name, const UserPreferences& preferences, co
     const auto width = juce::jmin(1600, juce::roundToInt(userArea.getWidth() * 0.9));
     const auto height = juce::jmin(1000, juce::roundToInt(userArea.getHeight() * 0.9));
     centreWithSize(width, height);
+}
+
+void MainWindow::open(const Sessions::Choice& session)
+{
+    // Opened before it is shown: the project - its audio read in, its panels
+    // laid out - is the slow part of starting, and a window up on screen
+    // while it runs is a black one. The loading screen covers this instead.
+    if (auto* content = dynamic_cast<MainComponent*>(getContentComponent()))
+        content->startSession(session);
+}
+
+void MainWindow::show()
+{
+    if (isOnDesktop())
+        return;
+
     addToDesktop();
     setVisible(true);
 
@@ -53,8 +69,38 @@ MainWindow::MainWindow(juce::String name, const UserPreferences& preferences, co
     // visible, hence this coming after setVisible() rather than before it.
     if (auto* peer = getPeer())
         peer->setIcon(juce::ImageCache::getFromMemory(BinaryData::djr_studio_png, BinaryData::djr_studio_pngSize));
+}
 
-    content->startSession(session);
+bool MainWindow::isProjectApplied() const
+{
+    const auto* content = dynamic_cast<const MainComponent*>(getContentComponent());
+    return content == nullptr || content->isProjectApplied();
+}
+
+bool MainWindow::hasBeenDrawn()
+{
+    const auto* content = dynamic_cast<const MainComponent*>(getContentComponent());
+
+    if (content == nullptr || ! isOnDesktop())
+        return true;
+
+    // The maximise that follows showing is the window manager's to do, and a
+    // paint at the first size is followed by a whole new one: drawn only once
+    // the size has held and been painted at.
+    if (shownSize != getBounds())
+    {
+        shownSize = getBounds();
+        paintsWhenSized = content->getPaintCount();
+        return false;
+    }
+
+    return content->getPaintCount() > paintsWhenSized;
+}
+
+bool MainWindow::isSessionSettled() const
+{
+    const auto* content = dynamic_cast<const MainComponent*>(getContentComponent());
+    return content == nullptr || content->isSessionSettled();
 }
 
 MainWindow::~MainWindow() = default;

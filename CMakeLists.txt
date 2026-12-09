@@ -139,6 +139,7 @@ set(DJR_STUDIO_SOURCES
     src/main.cpp
     src/app/DJRStudioApplication.cpp
     src/app/MainWindow.cpp
+    src/app/LoadingScreen.cpp
     src/app/SessionWindow.cpp
     src/app/Localisation.cpp
     src/app/Settings.cpp
