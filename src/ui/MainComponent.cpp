@@ -3967,7 +3967,7 @@ void MainComponent::synchroniseProjectState()
         object->setProperty("state", stateBlock.toBase64Encoding());
 
         // By its bundle for a VST3, which is what it is loaded from again.
-        if (auto xml = withLoadablePluginFile(plugin.getPluginDescription()).createXml())
+        if (auto xml = describedForProject(plugin.getPluginDescription()).createXml())
             object->setProperty("description", xml->toString());
 
         return juce::var(object);
