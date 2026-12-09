@@ -1331,6 +1331,10 @@ juce::Array<SampleEditorView::InfoCell> SampleEditorView::getInfoCells() const
 void SampleEditorView::paint(juce::Graphics& g)
 {
     refreshClipPointer();
+    // Once for each version of the audio, not for every repaint: zoomed out
+    // over a whole song, every column would otherwise read thousands of
+    // samples, many times a second while the meter and playhead move.
+    peaks.update(clip != nullptr ? clip->getSharedSamples() : nullptr);
 
     g.fillAll(Style::wave());
     drawToolbar(g);
@@ -1371,8 +1375,10 @@ void SampleEditorView::paint(juce::Graphics& g)
         }
     }
 
-    for (int channel = 0; channel < numChannels; ++channel)
-        drawChannel(g, channel, getChannelLane(channel, numChannels));
+    // A repaint of the meter or the bottom bar alone leaves the waveform as it was.
+    if (g.clipRegionIntersects(area))
+        for (int channel = 0; channel < numChannels; ++channel)
+            drawChannel(g, channel, getChannelLane(channel, numChannels));
 
     // What lies outside the part the clip plays, dimmed: an edit never
     // reaches it.
@@ -1588,7 +1594,7 @@ void SampleEditorView::drawOverview(juce::Graphics& g, juce::Rectangle<int> area
         {
             float low = 0.0f, high = 0.0f;
 
-            if (clip->getSampleRange(channel, from, count, low, high))
+            if (peaks.getRange(channel, from, count, low, high))
                 peak = juce::jmax(peak, std::abs(low), std::abs(high));
         }
 
@@ -1816,8 +1822,12 @@ void SampleEditorView::drawChannel(juce::Graphics& g, int channel, juce::Rectang
         // quietest sample it covers, which is the only honest way to draw more
         // samples than there are pixels.
         juce::RectangleList<float> columns;
+        // Only the columns being repainted: a playhead strip is a few pixels.
+        const auto painted = g.getClipBounds();
+        const auto fromX = juce::jmax(lane.getX(), painted.getX());
+        const auto toX = juce::jmin(lane.getRight(), painted.getRight());
 
-        for (int x = lane.getX(); x < lane.getRight(); ++x)
+        for (int x = fromX; x < toX; ++x)
         {
             const auto firstSample = static_cast<int>(std::floor(sampleAtX(x)));
             const auto count = juce::jmax(1, static_cast<int>(std::ceil(samplesPerPixel)));
@@ -1825,7 +1835,7 @@ void SampleEditorView::drawChannel(juce::Graphics& g, int channel, juce::Rectang
             float lowest = 0.0f;
             float highest = 0.0f;
 
-            if (! clip->getSampleRange(channel, firstSample, count, lowest, highest))
+            if (! peaks.getRange(channel, firstSample, count, lowest, highest))
                 continue;
 
             columns.addWithoutMerging(juce::Rectangle<float>(static_cast<float>(x), amplitudeToY(highest), 1.0f,
@@ -1852,7 +1862,7 @@ void SampleEditorView::drawChannel(juce::Graphics& g, int channel, juce::Rectang
         float value = 0.0f;
         float unused = 0.0f;
 
-        if (! clip->getSampleRange(channel, sample, 1, value, unused))
+        if (! peaks.getRange(channel, sample, 1, value, unused))
             continue;
 
         const auto x = static_cast<float>(xAtSample(sample));
@@ -2530,6 +2540,7 @@ void SampleEditorView::followPlayhead()
     if (std::abs(position - shownPlayhead) < 0.5)
         return;
 
+    const auto previous = shownPlayhead;
     shownPlayhead = position;
     playButton.setGlyph(shownPlayhead >= 0.0 ? EditorStyle::Glyph::pause : EditorStyle::Glyph::play);
 
@@ -2554,10 +2565,33 @@ void SampleEditorView::followPlayhead()
         }
     }
 
-    repaint(getWaveformArea());
+    if (previous < 0.0 || shownPlayhead < 0.0)
+    {
+        // Starting or stopping: the cursor line comes or goes with it.
+        repaint(getWaveformArea());
+    }
+    else
+    {
+        // Moving: only the strips it left and reached, ruler marker included,
+        // rather than the whole waveform thirty times a second.
+        repaintPlayheadStrip(previous);
+        repaintPlayheadStrip(shownPlayhead);
+    }
 
     if (shownPlayhead < 0.0)
         playheadTimer.stopTimer();
+}
+
+void SampleEditorView::repaintPlayheadStrip(double sample)
+{
+    const auto wave = getWaveformArea();
+    const auto top = getRulerArea().getY();
+    const auto x = juce::roundToInt(xAtSample(sample));
+    const auto strip = juce::Rectangle<int>(x - 7, top, 14, wave.getBottom() - top)
+                           .getIntersection(wave.withTop(top));
+
+    if (! strip.isEmpty())
+        repaint(strip);
 }
 
 const juce::AudioBuffer<float>& SampleEditorView::getClipboard()

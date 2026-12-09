@@ -95,6 +95,7 @@ set(DJR_ENGINE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/AudioTrack.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/PlaylistClipboard.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/AudioClip.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/PeakSummary.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/SampleTools.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/AudioAnalysis.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/TimeStretch.cpp
