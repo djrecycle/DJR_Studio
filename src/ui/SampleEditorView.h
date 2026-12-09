@@ -4,6 +4,7 @@
 #include "UiControls.h"
 
 #include "audio/AudioClip.h"
+#include "audio/PeakSummary.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -313,11 +314,17 @@ private:
         the pointer below is never older than the call it is used in.
     */
     void refreshClipPointer();
+    /** Repaints the few pixels a playhead at `sample` covers, its ruler marker too. */
+    void repaintPlayheadStrip(double sample);
 
     std::function<AudioClip*()> clipSource;
     juce::String emptyMessage { TRANS("Double click an audio clip in the playlist to edit its samples.") };
     AudioClip* clip = nullptr;
     juce::String clipTitle;
+    /** The clip's audio summarised in blocks, for drawing it zoomed out:
+        brought up to date at the top of paint(), read by what it draws.
+    */
+    PeakSummary peaks;
 
     /** How much of the source one pixel covers. Below 1 the drawing switches
         from a peak envelope to the samples themselves.

@@ -46,6 +46,7 @@
 #include "ui/PianoRollView.h"
 #include "plugins/AudioEditorProcessor.h"
 #include "ui/SampleEditorView.h"
+#include "audio/PeakSummary.h"
 #include "audio/SampleTools.h"
 #include "plugins/Lv2TtlInspector.h"
 #include "plugins/Lv2UiLibraryPinning.h"
@@ -6728,6 +6729,51 @@ int main()
               "saved plugins: and still by its bundle");
 
         bundle.deleteRecursively();
+    }
+
+    // --- Sample editor: a whole song is drawn from a summary of it ----------
+    {
+        // Zoomed out over a 3.5 minute file, every repaint - 30 a second while
+        // the meter moved - read every sample twice: the editor stuttered.
+        const int length = 100000;
+        juce::AudioBuffer<float> audio(2, length);
+        juce::Random random(3);
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < length; ++i)
+                audio.setSample(c, i, random.nextFloat() * 2.0f - 1.0f);
+        audio.setSample(1, 54321, 1.5f);
+
+        auto clip = djr::AudioClip::createFromBuffer("summary", audio, length, 48000.0);
+        djr::PeakSummary summary;
+        summary.update(clip->getSharedSamples());
+
+        auto same = true;
+        for (int round = 0; round < 2000 && same; ++round)
+        {
+            const auto channel = random.nextInt(2);
+            const auto first = random.nextInt(length + 50) - 20;
+            const auto count = random.nextBool() ? random.nextInt(600) : random.nextInt(length);
+            float wantLow = 0, wantHigh = 0, gotLow = 0, gotHigh = 0;
+            const auto want = clip->getSampleRange(channel, first, count, wantLow, wantHigh);
+            const auto got = summary.getRange(channel, first, count, gotLow, gotHigh);
+            same = want == got && (! want || (juce::exactlyEqual(wantLow, gotLow) && juce::exactlyEqual(wantHigh, gotHigh)));
+        }
+        check(same, "sample editor summary: any range reads the same as the samples themselves");
+
+        summary.update(clip->getSharedSamples());
+        check(summary.getBuildCount() == 1, "sample editor summary: the same audio is summarised once");
+
+        // An edit replaces the clip's audio; the summary follows the new one.
+        juce::AudioBuffer<float> quiet(2, length);
+        quiet.clear();
+        summary.update(std::make_shared<const juce::AudioBuffer<float>>(quiet));
+        float low = 1, high = -1;
+        check(summary.getBuildCount() == 2 && summary.getRange(1, 0, length, low, high)
+                  && juce::exactlyEqual(low, 0.0f) && juce::exactlyEqual(high, 0.0f),
+              "sample editor summary: new audio is summarised again");
+
+        summary.update(nullptr);
+        check(! summary.getRange(0, 0, 10, low, high), "sample editor summary: with no audio there is nothing to read");
     }
 
     // --- Playlist: copy, paste and duplicate clips --------------------------
