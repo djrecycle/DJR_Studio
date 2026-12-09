@@ -17,6 +17,7 @@
 #include "audio/Transport.h"
 #include "audio/AudioTrack.h"
 #include "audio/MidiTrack.h"
+#include "audio/PlaylistClipboard.h"
 #include "audio/Mixer.h"
 #include "audio/SimpleSynth.h"
 #include "app/SessionState.h"
@@ -40,6 +41,7 @@
 #include "plugins/PluginKeyboard.h"
 #include "ui/DrumsEditor.h"
 #include "app/TypingKeyboard.h"
+#include "app/Shortcuts.h"
 #include "ui/StepSequencerView.h"
 #include "ui/PianoRollView.h"
 #include "plugins/AudioEditorProcessor.h"
@@ -6670,6 +6672,202 @@ int main()
         bundle.deleteRecursively();
     }
 
+    // --- Playlist: copy, paste and duplicate clips --------------------------
+    {
+        // FL's Ctrl+C / Ctrl+V / Ctrl+B in the playlist did nothing here.
+        djr::Mixer playlistMixer;
+        auto* drums = dynamic_cast<djr::MidiTrack*>(playlistMixer.addTrack(std::make_unique<djr::MidiTrack>("Drums")));
+        auto* vocal = dynamic_cast<djr::AudioTrack*>(playlistMixer.addTrack(std::make_unique<djr::AudioTrack>("Vocal")));
+        djr::PatternPlacement intro;
+        intro.patternIndex = 2;
+        intro.startBeat = 4.0;
+        intro.lengthBeats = 4.0;
+        drums->addPlacement(intro);
+
+        juce::AudioBuffer<float> second(1, 48000);
+        second.clear();
+        auto take = djr::AudioClip::createFromBuffer("take", second, 48000, 48000.0);   // 2 beats at 120
+        take->setStartBeat(1.0);
+        take->setGain(0.5f);
+        vocal->addClip(std::move(take));
+
+        const auto all = djr::getAllPlaylistClips(playlistMixer);
+        check(all.size() == 2, "playlist clipboard: select all finds the pattern and the audio clip");
+
+        djr::PlaylistClipboard clipboard;
+        clipboard.copy(playlistMixer, all, 120.0);
+        check(! clipboard.isEmpty() && std::abs(clipboard.getStartBeat() - 1.0) < 1e-9
+                  && std::abs(clipboard.getSpanBeats() - 7.0) < 1e-9,
+              "playlist clipboard: held from the earliest start (beat 1) to the latest end (beat 8)");
+
+        // Duplicate: to the right, right after what was copied.
+        const auto added = clipboard.paste(playlistMixer, clipboard.getFirstTrack(),
+                                           clipboard.getStartBeat() + clipboard.getSpanBeats());
+        const auto placements = drums->getPlacements();
+        const auto* copiedTake = vocal->getClip(1);
+        check(added.size() == 2 && placements.size() == 2
+                  && std::abs(placements[1].startBeat - 11.0) < 1e-9 && placements[1].patternIndex == 2
+                  && copiedTake != nullptr && std::abs(copiedTake->getStartBeat() - 8.0) < 1e-9
+                  && std::abs(copiedTake->getGain() - 0.5f) < 1e-6,
+              "playlist clipboard: a duplicate keeps each clip's place in the group, and what it was");
+
+        check(std::find(added.begin(), added.end(), djr::PlaylistClipboard::ClipRef { 0, 1 }) != added.end()
+                  && std::find(added.begin(), added.end(), djr::PlaylistClipboard::ClipRef { 1, 1 }) != added.end(),
+              "playlist clipboard: and says where the copies went, so they can be selected");
+
+        check(clipboard.paste(playlistMixer, 1, 0.0).empty() && drums->getPlacements().size() == 2 && vocal->getNumClips() == 2,
+              "playlist clipboard: a clip only goes to a track of its own kind");
+    }
+
+    // --- Shortcuts: FL Studio's keys ----------------------------------------
+    {
+        using djr::Shortcuts::Action;
+        using djr::Shortcuts::Area;
+        using juce::KeyPress;
+        using juce::ModifierKeys;
+
+        const auto ctrl = ModifierKeys::commandModifier;
+        const auto shift = ModifierKeys::shiftModifier;
+        const auto alt = ModifierKeys::altModifier;
+        const auto is = [] (const KeyPress& key, Area area, Action action, bool typing = false)
+        {
+            const auto found = djr::Shortcuts::find(key, area, typing);
+            return found.has_value() && *found == action;
+        };
+        const auto none = [] (const KeyPress& key, Area area, bool typing = false)
+        {
+            return ! djr::Shortcuts::find(key, area, typing).has_value();
+        };
+
+        check(is(KeyPress(KeyPress::F5Key), Area::anywhere, Action::togglePlaylist)
+                  && is(KeyPress(KeyPress::F6Key), Area::anywhere, Action::showStepSequencer)
+                  && is(KeyPress(KeyPress::F7Key), Area::anywhere, Action::showPianoRoll)
+                  && is(KeyPress(KeyPress::F8Key), Area::anywhere, Action::togglePluginPicker)
+                  && is(KeyPress(KeyPress::F9Key), Area::anywhere, Action::toggleMixer)
+                  && is(KeyPress(KeyPress::F8Key, alt, 0), Area::anywhere, Action::toggleBrowser),
+              "shortcuts: F5 playlist, F6 step sequencer, F7 piano roll, F8 plugins, F9 mixer, Alt+F8 browser");
+
+        // Linux reports a letter with ctrl held as its uppercase key code.
+        check(is(KeyPress('S', ctrl, 0), Area::anywhere, Action::saveProject)
+                  && is(KeyPress('s', ctrl, 0), Area::anywhere, Action::saveProject)
+                  && is(KeyPress('S', ctrl | shift, 0), Area::anywhere, Action::saveProjectAs)
+                  && is(KeyPress('N', ctrl, 0), Area::anywhere, Action::saveNewVersion)
+                  && is(KeyPress('O', ctrl, 0), Area::anywhere, Action::openProject)
+                  && is(KeyPress('R', ctrl, 0), Area::anywhere, Action::exportWave)
+                  && is(KeyPress('R', ctrl | shift, 0), Area::anywhere, Action::exportMp3),
+              "shortcuts: FL's file keys - Ctrl+S, Ctrl+Shift+S, Ctrl+N new version, Ctrl+O, Ctrl+R export");
+
+        check(is(KeyPress('Z', ctrl, 0), Area::anywhere, Action::undoOrRedo)
+                  && is(KeyPress('Z', ctrl | alt, 0), Area::anywhere, Action::undoStep),
+              "shortcuts: Ctrl+Z undoes or redoes the last edit, Ctrl+Alt+Z steps back");
+
+        check(is(KeyPress(KeyPress::spaceKey), Area::anywhere, Action::playStop)
+                  && is(KeyPress(KeyPress::spaceKey, ctrl, 0), Area::anywhere, Action::playPause)
+                  && is(KeyPress('l'), Area::anywhere, Action::toggleSongMode)
+                  && is(KeyPress('r'), Area::anywhere, Action::toggleRecording)
+                  && is(KeyPress('M', ctrl, 0), Area::anywhere, Action::toggleMetronome)
+                  && is(KeyPress('T', ctrl, 0), Area::anywhere, Action::toggleTypingKeyboard)
+                  && is(KeyPress('H', ctrl, 0), Area::anywhere, Action::panic)
+                  && is(KeyPress(KeyPress::backspaceKey), Area::anywhere, Action::toggleSnap),
+              "shortcuts: transport - Space, Ctrl+Space, L, R, Ctrl+M, Ctrl+T, Ctrl+H, Backspace");
+
+        check(is(KeyPress(KeyPress::numberPadAdd), Area::anywhere, Action::nextPattern)
+                  && is(KeyPress(KeyPress::numberPadSubtract), Area::anywhere, Action::previousPattern),
+              "shortcuts: NumPad + and - pick the next and previous pattern");
+
+        check(is(KeyPress('S', ModifierKeys(ctrl | ModifierKeys::leftButtonModifier), 0), Area::anywhere, Action::saveProject),
+              "shortcuts: a mouse button held at the time does not change the key");
+
+        check(is(KeyPress('p'), Area::playlist, Action::toolDraw)
+                  && is(KeyPress('b'), Area::playlist, Action::toolPaint)
+                  && is(KeyPress('s'), Area::playlist, Action::toolSlip)
+                  && is(KeyPress('c'), Area::pianoRoll, Action::toolSlice)
+                  && is(KeyPress('d'), Area::pianoRoll, Action::toolDelete)
+                  && is(KeyPress('e'), Area::pianoRoll, Action::toolSelect)
+                  && is(KeyPress('t'), Area::pianoRoll, Action::toolMute)
+                  && is(KeyPress('y'), Area::pianoRoll, Action::toolPlayback)
+                  && is(KeyPress('z'), Area::pianoRoll, Action::toolZoom),
+              "shortcuts: the tool letters, in the playlist and the piano roll");
+
+        check(none(KeyPress('p'), Area::mixer) && is(KeyPress('s'), Area::mixer, Action::soloTrack),
+              "shortcuts: a tool letter means nothing in the mixer, where S solos the track");
+
+        check(is(KeyPress('B', ctrl, 0), Area::playlist, Action::duplicate)
+                  && is(KeyPress('V', ctrl, 0), Area::playlist, Action::paste)
+                  && none(KeyPress('B', ctrl, 0), Area::mixer),
+              "shortcuts: Ctrl+B duplicates in the playlist, and is nothing where there is nothing to duplicate");
+
+        check(is(KeyPress(KeyPress::F2Key), Area::mixer, Action::renameTrack)
+                  && is(KeyPress(KeyPress::F2Key), Area::playlist, Action::renamePattern),
+              "shortcuts: an area's own meaning comes before the one that holds anywhere");
+
+        check(is(KeyPress('P', shift, 0), Area::playlist, Action::toolDraw, true)
+                  && none(KeyPress('P', shift, 0), Area::playlist, false),
+              "shortcuts: with the typing keyboard on, Shift + the letter picks the tool");
+
+        check(djr::Shortcuts::describe(KeyPress('S', ctrl | shift, 0)) == "Ctrl+Shift+S"
+                  && djr::Shortcuts::describe(KeyPress(KeyPress::F5Key)) == "F5"
+                  && djr::Shortcuts::describe(KeyPress(KeyPress::F8Key, alt, 0)) == "Alt+F8"
+                  && djr::Shortcuts::describe(KeyPress(KeyPress::numberPadAdd)) == "NumPad +"
+                  && djr::Shortcuts::describe(KeyPress(KeyPress::spaceKey)) == "Space",
+              "shortcuts: keys are written the way FL's manual writes them");
+
+        auto clash = false;
+        const auto& bindings = djr::Shortcuts::getBindings();
+
+        for (size_t i = 0; i < bindings.size(); ++i)
+            for (size_t j = i + 1; j < bindings.size(); ++j)
+                clash = clash || (bindings[i].area == bindings[j].area && bindings[i].key == bindings[j].key);
+
+        check(! bindings.empty() && ! clash, "shortcuts: no key means two things in the same place");
+    }
+
+    // --- Saved plugins: one that could not be loaded is saved anyway --------
+    {
+        // Lemon Reverb failed to load once, the project was saved, and it was
+        // gone from the file for good - settings and all.
+        const auto entry = [] (const juce::String& name)
+        {
+            auto* object = new juce::DynamicObject();
+            object->setProperty("name", name);
+            return juce::var(object);
+        };
+        const auto names = [] (const juce::Array<juce::var>& list)
+        {
+            juce::StringArray out;
+            for (const auto& item : list)
+                out.add(item.getProperty("name", {}).toString());
+            return out.joinIntoString(",");
+        };
+
+        djr::MidiTrack track("Lead");
+        // Saved as: Synth (instrument), A, Reverb, B, Delay - Synth, Reverb
+        // and Delay did not load.
+        track.keepUnloadedPlugin(true, 0, entry("Synth"));
+        track.keepUnloadedPlugin(false, 1, entry("Reverb"));
+        track.keepUnloadedPlugin(false, 3, entry("Delay"));
+
+        check(names(djr::withUnloadedPlugins({ entry("A"), entry("B") }, false, track.getUnloadedPlugins()))
+                  == "Synth,A,Reverb,B,Delay",
+              "saved plugins: what did not load is saved back where it sat");
+
+        check(names(djr::withUnloadedPlugins({ entry("Sampler"), entry("A"), entry("B") }, true, track.getUnloadedPlugins()))
+                  == "Sampler,A,Reverb,B,Delay",
+              "saved plugins: an instrument put in its place since replaces the one that did not load");
+
+        check(names(djr::withUnloadedPlugins({}, false, track.getUnloadedPlugins())) == "Synth,Reverb,Delay",
+              "saved plugins: with every loaded plugin since removed, the rest keep their order");
+
+        // Still on its way in when saved: kept until it arrives, then the
+        // plugin itself is what is saved.
+        const auto id = track.keepUnloadedPlugin(false, 0, entry("Arriving"));
+        track.forgetUnloadedPlugin(id);
+        check(track.getUnloadedPlugins().size() == 3, "saved plugins: one that arrives is no longer kept as unloaded");
+
+        track.clearUnloadedPlugins();
+        check(track.getUnloadedPlugins().empty(), "saved plugins: and another project starts with none");
+    }
+
     // --- Inserts with a sidechain: the sidechain stays on -------------------
     {
         // Lemon Vocoder and Lemon Limiter crashed the app (SEGV in their own
@@ -8771,6 +8969,13 @@ int main()
               "typing keyboard: on a kit's track only its drum keys play, wherever the focus is, and R records again");
         typing.setDrumKeys({});
         check(! typing.isPlayingDrums() && typing.isKeyMapped(letter('r')), "typing keyboard: off the kit's track, the keymap is back");
+
+        // FL: with the typing keyboard on, Shift + a letter is the shortcut
+        // the letter is when it is off - Shift+P the draw tool - not a note.
+        const auto shifted = [] (char c) { return juce::KeyPress(static_cast<int>(c) - 'a' + 'A', juce::ModifierKeys::shiftModifier,
+                                                                 static_cast<juce::juce_wchar>(c - 'a' + 'A')); };
+        check(! typing.isKeyMapped(shifted('p')) && ! typing.isKeyMapped(shifted('r')),
+              "typing keyboard: Shift + a letter is left to the shortcuts");
     }
 
     // --- DJR Drums: the mixer ----------------------------------------------
@@ -10881,8 +11086,6 @@ int main()
               "auto-save: a deleted file is not quietly made again");
         check(with([] (Situation& s) { s.fileChangedOnDisk = true; }) == Verdict::fileChangedOnDisk,
               "auto-save: a file somebody else wrote is not overwritten");
-        check(with([] (Situation& s) { s.pluginsMissing = true; }) == Verdict::pluginsMissing,
-              "auto-save: plugins that failed to load are not saved out of the project");
 
         djr::Project project;
         djr::ProjectTrackState track;

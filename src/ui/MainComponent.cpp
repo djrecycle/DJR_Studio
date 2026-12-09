@@ -1905,8 +1905,8 @@ void MainComponent::saveProject(bool forceChooser, std::function<void(bool)> onD
 
     const auto saveTo = [this, finish] (const juce::File& file)
     {
-        // Asked for by hand, so it is written as it stands: whatever could not
-        // be loaded is not in the file any more, and not missing from it.
+        // Plugins that could not be loaded go into the file as they were saved
+        // - see Track::keepUnloadedPlugin() - so writing it loses none of them.
         juce::String error;
         const auto previousFile = projectManager.getProject().projectFile;
 
@@ -1920,7 +1920,6 @@ void MainComponent::saveProject(bool forceChooser, std::function<void(bool)> onD
             return;
         }
 
-        pluginsFailedToLoad.clear();
         setStatusMessage(TRANS("Saved: ") + file.getFileName());
         finish(true);
     };
@@ -2122,7 +2121,6 @@ void MainComponent::runAutoSave()
                   || juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown();
     situation.fileExists = file.existsAsFile();
     situation.fileChangedOnDisk = situation.fileExists && file.getLastModificationTime() != projectFileTime;
-    situation.pluginsMissing = ! getMissingPlugins().isEmpty();
 
     const auto verdict = AutoSave::decide(situation);
 
@@ -2160,10 +2158,7 @@ void MainComponent::runAutoSave()
 
     const auto reason = verdict == AutoSave::Verdict::fileMissing
                             ? TRANS("the project file is gone. Use Save As to choose a new place.")
-                      : verdict == AutoSave::Verdict::fileChangedOnDisk
-                            ? TRANS("the project file was changed by another program. Use Save to overwrite it.")
-                            : TRANS("these plugins could not be loaded and saving would remove them: ")
-                                  + getMissingPlugins().joinIntoString(", ");
+                            : TRANS("the project file was changed by another program. Use Save to overwrite it.");
 
     setStatusMessage(TRANS("Auto-save paused: ") + reason);
 }
@@ -2238,7 +2233,7 @@ void MainComponent::askToSaveBeforeClosing()
                  + TRANS("If you don't save, your changes will be lost.");
 
     if (const auto missing = getMissingPlugins(); ! missing.isEmpty())
-        message << "\n\n" << TRANS("These plugins could not be loaded. Saving removes them from the project: ")
+        message << "\n\n" << TRANS("These plugins could not be loaded. They stay in the project, and come back once they can be found: ")
                 << missing.joinIntoString(", ");
 
     auto* window = new juce::AlertWindow(TRANS("Save changes before closing?"), message,
@@ -3687,6 +3682,9 @@ void MainComponent::synchroniseProjectState()
         if (auto* insert = masterTrack.getPlugin(slot))
             project.masterPlugins.add(capturePlugin(*insert, false, masterTrack.isPluginBypassed(slot)));
 
+    // With whatever it was given that could not be loaded, back where it sat.
+    project.masterPlugins = withUnloadedPlugins(project.masterPlugins, false, masterTrack.getUnloadedPlugins());
+
     for (int i = 0; i < audioEngine.getMixer().getNumTracks(); ++i)
     {
         const auto* track = audioEngine.getMixer().getTrack(i);
@@ -3748,6 +3746,9 @@ void MainComponent::synchroniseProjectState()
             for (int slot = 0; slot < editableTrack->getPluginCount(); ++slot)
                 if (auto* insert = editableTrack->getPlugin(slot))
                     state.pluginStates.add(capturePlugin(*insert, false, editableTrack->isPluginBypassed(slot)));
+
+            state.pluginStates = withUnloadedPlugins(state.pluginStates, editableTrack->getInstrument() != nullptr,
+                                                     editableTrack->getUnloadedPlugins());
 
             for (int lane = 0; lane < editableTrack->getNumAutomationLanes(); ++lane)
                 if (const auto* automationLane = editableTrack->getAutomationLane(lane))
@@ -4092,6 +4093,11 @@ void MainComponent::restorePluginsForTrack(int trackIndex, const juce::Array<juc
     // pick up an instrument before a project is opened over it.
     track->clearInstrument();
     track->clearPlugins();
+    track->clearUnloadedPlugins();
+
+    // Inserts ahead of each one in the saved chain: where it goes back to
+    // should it not load, and be saved again without being there.
+    auto insertsBefore = 0;
 
     for (const auto& entry : pluginStates)
     {
@@ -4105,6 +4111,11 @@ void MainComponent::restorePluginsForTrack(int trackIndex, const juce::Array<juc
         const auto isInstrument = static_cast<bool>(object->getProperty("isInstrument"));
         const auto bypassed = static_cast<bool>(object->getProperty("bypassed"));
         const auto name = object->getProperty("name").toString();
+        const auto position = isInstrument ? 0 : insertsBefore++;
+
+        // Kept as saved until it is on the track: a save before then - or
+        // when it never gets there - writes it back instead of losing it.
+        const auto unloadedId = track->keepUnloadedPlugin(isInstrument, position, entry);
 
         juce::PluginDescription description;
 
@@ -4120,7 +4131,7 @@ void MainComponent::restorePluginsForTrack(int trackIndex, const juce::Array<juc
         pluginManager.createPluginAsync(description,
                                         audioEngine.getCurrentSampleRate(),
                                         audioEngine.getCurrentBufferSize(),
-            [this, trackIndex, isInstrument, bypassed, stateBase64, name, generation = projectGeneration]
+            [this, trackIndex, isInstrument, bypassed, stateBase64, name, unloadedId, generation = projectGeneration]
             (std::unique_ptr<juce::AudioPluginInstance> instance, juce::String error)
             {
                 // Another project was opened meanwhile: this one belongs to
@@ -4149,6 +4160,8 @@ void MainComponent::restorePluginsForTrack(int trackIndex, const juce::Array<juc
 
                 if (auto* target = audioEngine.getMixer().getTrackOrMaster(trackIndex))
                 {
+                    target->forgetUnloadedPlugin(unloadedId);
+
                     if (isInstrument)
                         target->setInstrument(std::move(instance));
                     else

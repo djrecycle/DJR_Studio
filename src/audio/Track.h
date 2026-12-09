@@ -172,6 +172,27 @@ public:
     /** Prepares the plugin on the calling thread, then swaps it in under a short lock. */
     void addPlugin(std::unique_ptr<juce::AudioPluginInstance> plugin);
     void clearPlugins();
+
+    /** A plugin the project gave this track that is not on it: still on its
+        way in, or not to be found at all. Kept as the project saved it, so
+        that saving writes it back rather than dropping it, settings and all.
+    */
+    struct UnloadedPlugin
+    {
+        int id = 0;
+        bool isInstrument = false;
+        /** Inserts ahead of it in the chain it was saved with. */
+        int position = 0;
+        juce::var saved;
+    };
+
+    /** Message thread only, like everything about the project file. Returns
+        the id forgetUnloadedPlugin() takes. */
+    int keepUnloadedPlugin(bool isInstrument, int position, juce::var saved);
+    /** It has arrived, and is on the track now. */
+    void forgetUnloadedPlugin(int id);
+    void clearUnloadedPlugins();
+    const std::vector<UnloadedPlugin>& getUnloadedPlugins() const noexcept;
     /** Removes one insert without disturbing the rest of the chain - unlike
         clearPlugins(), which takes the whole thing. Fires
         onPluginAboutToBeRemoved before the instance is destroyed, same as
@@ -405,6 +426,16 @@ private:
     std::array<std::atomic<int>, maxSends> sendDestination {};
     std::array<std::atomic<float>, maxSends> sendLevel {};
     std::array<std::atomic<bool>, maxSends> sendPreFader {};
+
+    std::vector<UnloadedPlugin> unloadedPlugins;
+    int nextUnloadedPluginId = 1;
 };
+
+/** What is saved for a track's plugins: `loaded` - its instrument first, when
+    it has one, then its inserts in order - with `unloaded` put back where they
+    sat. An instrument that did not load gives way to one loaded since.
+*/
+juce::Array<juce::var> withUnloadedPlugins(juce::Array<juce::var> loaded, bool hasInstrument,
+                                           const std::vector<Track::UnloadedPlugin>& unloaded);
 
 } // namespace djr

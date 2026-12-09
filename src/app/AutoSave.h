@@ -26,10 +26,8 @@ namespace AutoSave
         bool fileExists = true;
         /** Written by something else since this session last read or wrote it. */
         bool fileChangedOnDisk = false;
-        /** Plugins the file has but this session could not load; saving would
-            drop them, settings and all.
-        */
-        bool pluginsMissing = false;
+        // Plugins that could not be loaded used to stop it here: saving dropped
+        // them. They are saved as they were now, so they are no reason to wait.
     };
 
     enum class Verdict
@@ -38,8 +36,7 @@ namespace AutoSave
         wait,
         save,
         fileMissing,
-        fileChangedOnDisk,
-        pluginsMissing
+        fileChangedOnDisk
     };
 
     inline Verdict decide(const Situation& now) noexcept
@@ -52,9 +49,6 @@ namespace AutoSave
 
         if (now.fileChangedOnDisk)
             return Verdict::fileChangedOnDisk;
-
-        if (now.pluginsMissing)
-            return Verdict::pluginsMissing;
 
         return Verdict::save;
     }

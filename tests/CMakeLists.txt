@@ -56,6 +56,7 @@ target_sources(djr_studio_engine_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/src/ui/SampleEditorView.cpp
     ${CMAKE_SOURCE_DIR}/src/plugins/AudioEditorProcessor.cpp
     ${CMAKE_SOURCE_DIR}/src/app/TypingKeyboard.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/Shortcuts.cpp
     # Which dialog to bring back is a plain decision; only the thread around
     # it needs an X server.
     ${CMAKE_SOURCE_DIR}/src/plugins/PluginDialogGuard.cpp

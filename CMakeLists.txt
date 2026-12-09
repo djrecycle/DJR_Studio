@@ -93,6 +93,7 @@ set(DJR_ENGINE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/ChannelEq.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/Track.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/AudioTrack.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/PlaylistClipboard.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/AudioClip.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/SampleTools.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/AudioAnalysis.cpp
@@ -140,6 +141,7 @@ set(DJR_STUDIO_SOURCES
     src/app/DJRStudioApplication.cpp
     src/app/MainWindow.cpp
     src/app/LoadingScreen.cpp
+    src/app/Shortcuts.cpp
     src/app/SessionWindow.cpp
     src/app/Localisation.cpp
     src/app/Settings.cpp

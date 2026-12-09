@@ -1,5 +1,6 @@
 #include "Track.h"
 
+#include <algorithm>
 #include <utility>
 #include <cmath>
 
@@ -388,6 +389,69 @@ void Track::addPlugin(std::unique_ptr<juce::AudioPluginInstance> plugin)
 
     const juce::SpinLock::ScopedLockType scoped(pluginLock);
     pluginChain.adoptPreparedPlugin(std::move(plugin));
+}
+
+int Track::keepUnloadedPlugin(bool isInstrument, int position, juce::var saved)
+{
+    const auto id = nextUnloadedPluginId++;
+    unloadedPlugins.push_back({ id, isInstrument, position, std::move(saved) });
+    return id;
+}
+
+void Track::forgetUnloadedPlugin(int id)
+{
+    unloadedPlugins.erase(std::remove_if(unloadedPlugins.begin(), unloadedPlugins.end(),
+                                         [id] (const UnloadedPlugin& plugin) { return plugin.id == id; }),
+                          unloadedPlugins.end());
+}
+
+void Track::clearUnloadedPlugins()
+{
+    unloadedPlugins.clear();
+}
+
+const std::vector<Track::UnloadedPlugin>& Track::getUnloadedPlugins() const noexcept
+{
+    return unloadedPlugins;
+}
+
+juce::Array<juce::var> withUnloadedPlugins(juce::Array<juce::var> loaded, bool hasInstrument,
+                                           const std::vector<Track::UnloadedPlugin>& unloaded)
+{
+    auto result = std::move(loaded);
+    auto instrumentSlots = hasInstrument ? 1 : 0;
+
+    if (! hasInstrument)
+    {
+        for (const auto& plugin : unloaded)
+        {
+            if (plugin.isInstrument)
+            {
+                result.insert(0, plugin.saved);
+                instrumentSlots = 1;
+                break;
+            }
+        }
+    }
+
+    std::vector<const Track::UnloadedPlugin*> inserts;
+
+    for (const auto& plugin : unloaded)
+        if (! plugin.isInstrument)
+            inserts.push_back(&plugin);
+
+    // In the order they sat, each going back where it was among what is there
+    // now - or at the end, once that is shorter than it was.
+    std::stable_sort(inserts.begin(), inserts.end(),
+                     [] (const auto* a, const auto* b) { return a->position < b->position; });
+
+    for (const auto* plugin : inserts)
+    {
+        const auto insertsNow = result.size() - instrumentSlots;
+        result.insert(instrumentSlots + juce::jlimit(0, insertsNow, plugin->position), plugin->saved);
+    }
+
+    return result;
 }
 
 void Track::clearPlugins()

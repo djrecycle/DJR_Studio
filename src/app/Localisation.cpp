@@ -342,6 +342,7 @@ juce::String Localisation::getIndonesianTranslations()
         + "\"Creating the session...\" = \"Membuat session...\"\n"
         + "\"Opening \" = \"Membuka \"\n"
         + "\"Loading plugins...\" = \"Memuat plugin...\"\n"
+        + "\"These plugins could not be loaded. They stay in the project, and come back once they can be found: \" = \"Plugin ini tidak bisa dimuat. Plugin tetap tersimpan di project, dan muncul lagi begitu bisa ditemukan: \"\n"
         + "\"Interface scale: \" = \"Skala tampilan: \"\n"
         + "\"Auto\" = \"Otomatis\"\n"
         + "\"auto\" = \"otomatis\"\n"

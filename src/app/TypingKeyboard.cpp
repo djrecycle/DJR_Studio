@@ -160,7 +160,9 @@ bool TypingKeyboard::isKeyMapped(const juce::KeyPress& key) const
 
     const auto modifiers = key.getModifiers();
 
-    if (modifiers.isCtrlDown() || modifiers.isCommandDown() || modifiers.isAltDown())
+    // Shift too, as in FL: with the keyboard on, Shift + a letter is the
+    // shortcut that letter is when it is off - Shift+P the draw tool.
+    if (modifiers.isCtrlDown() || modifiers.isCommandDown() || modifiers.isAltDown() || modifiers.isShiftDown())
         return false;
 
     // Two codes because JUCE reports punctuation and letters differently
@@ -227,7 +229,7 @@ void TypingKeyboard::timerCallback()
     // shouldListenToKeys() has established the events are reaching us.
     const auto modifiers = juce::ModifierKeys::getCurrentModifiers();
 
-    if (modifiers.isCtrlDown() || modifiers.isCommandDown() || modifiers.isAltDown())
+    if (modifiers.isCtrlDown() || modifiers.isCommandDown() || modifiers.isAltDown() || modifiers.isShiftDown())
     {
         releaseAllNotes();
         return;
