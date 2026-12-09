@@ -11111,6 +11111,161 @@ int main()
         check(near(saved.masterGain, 1.0f, 1.0e-6f), "master: a new project starts at 0 dB");
     }
 
+    // --- Master limiter and EQ -------------------------------------------------
+    {
+        const auto ceiling = juce::Decibels::decibelsToGain(djr::MasterBus::limiterCeilingDb);
+
+        const auto loudBlock = [] (float level)
+        {
+            juce::AudioBuffer<float> buffer(2, 512);
+            for (int i = 0; i < 512; ++i)
+            {
+                const auto value = level * std::sin(static_cast<float>(i) * 0.05f);
+                buffer.setSample(0, i, value);
+                buffer.setSample(1, i, -value);
+            }
+            return buffer;
+        };
+
+        djr::MasterBus off;
+        off.prepare(sampleRate);
+        auto unlimited = loudBlock(2.0f);
+        off.process(unlimited);
+        check(unlimited.getMagnitude(0, 512) > 1.9f && juce::exactlyEqual(off.getLimiterReductionDb(), 0.0f),
+              "master limiter: off, a hot mix goes out as it is");
+
+        djr::MasterBus bus;
+        bus.prepare(sampleRate);
+        bus.setLimiterEnabled(true);
+        auto limited = loudBlock(2.0f);
+        bus.process(limited);
+        check(limited.getMagnitude(0, 0, 512) <= ceiling + 1.0e-6f && limited.getMagnitude(1, 0, 512) <= ceiling + 1.0e-6f,
+              "master limiter: on, nothing passes the ceiling");
+        check(bus.getLimiterReductionDb() < -5.0f, "master limiter: and it says how far it turned the mix down");
+        check(bus.getPeakLevel() <= ceiling + 1.0e-6f, "master limiter: the meter reads what leaves");
+
+        // It comes back up smoothly, not at once: the next quiet block starts turned down.
+        auto after = loudBlock(0.5f);
+        const auto expected = after.getSample(0, 40);
+        bus.process(after);
+        check(std::abs(after.getSample(0, 40)) < std::abs(expected) - 1.0e-4f, "master limiter: it releases over time");
+
+        djr::MasterBus settled;
+        settled.prepare(sampleRate);
+        settled.setLimiterEnabled(true);
+        auto quiet = loudBlock(0.5f);
+        const auto untouched = loudBlock(0.5f);
+        settled.process(quiet);
+        auto same = true;
+        for (int i = 0; i < 512; ++i)
+            same = same && juce::exactlyEqual(quiet.getSample(0, i), untouched.getSample(0, i));
+        check(same && juce::exactlyEqual(settled.getLimiterReductionDb(), 0.0f),
+              "master limiter: a mix under the ceiling is left exactly alone");
+
+        auto stem = loudBlock(2.0f);
+        settled.process(stem, false);
+        check(stem.getMagnitude(0, 512) > 1.9f, "master limiter: a stem render goes past it");
+
+        // In the mixer: the EQ after the master's inserts, the limiter after
+        // its fader; a stem skips both, as it skips the inserts.
+        const auto render = [&] (int isolated, const std::function<void(djr::Mixer&)>& setUp)
+        {
+            djr::Mixer session;
+
+            if (auto* bass = dynamic_cast<djr::MidiTrack*>(session.getTrack(1)))
+                bass->setClipNotes(makeFourBarChord());
+
+            session.prepare(sampleRate, blockSize, 2);
+            setUp(session);
+            session.setIsolatedTrack(isolated);
+            session.getMasterBus().resetGainRamp();
+
+            juce::AudioBuffer<float> all(2, blockSize * 8), block(2, blockSize);
+
+            for (int i = 0; i < 8; ++i)
+            {
+                djr::TrackPlaybackContext context;
+                context.sampleRate = sampleRate;
+                context.tempoBpm = tempoBpm;
+                context.startBeat = i * (blockSize / sampleRate) * (tempoBpm / 60.0);
+                context.endBeat = (i + 1) * (blockSize / sampleRate) * (tempoBpm / 60.0);
+                context.isPlaying = true;
+                session.process(block, context);
+
+                for (int channel = 0; channel < 2; ++channel)
+                    all.copyFrom(channel, i * blockSize, block, channel, 0, blockSize);
+            }
+
+            return all;
+        };
+
+        const auto sameAudio = [] (const juce::AudioBuffer<float>& a, const juce::AudioBuffer<float>& b)
+        {
+            for (int channel = 0; channel < 2; ++channel)
+                for (int i = 0; i < a.getNumSamples(); ++i)
+                    if (std::abs(a.getSample(channel, i) - b.getSample(channel, i)) > 1.0e-6f)
+                        return false;
+            return true;
+        };
+
+        const auto boostEq = [] (djr::Mixer& m)
+        {
+            djr::ChannelEq::Settings boosted;
+            boosted.lowDb = 12.0f;
+            boosted.highDb = 12.0f;
+            m.getMasterTrack().getChannelEq().setSettings(boosted);
+        };
+
+        const auto dry = render(-1, [] (djr::Mixer&) {});
+        const auto eqd = render(-1, boostEq);
+        check(! isSilent(dry.getMagnitude(0, dry.getNumSamples())) && ! sameAudio(dry, eqd),
+              "master eq: the whole mix goes through it");
+
+        // The test mix doubled twice and the fader at +6 dB: well over 0 dB.
+        const auto hot = [] (djr::Mixer& m)
+        {
+            for (int i = 0; i < 3; ++i)
+                m.getMasterTrack().addPlugin(std::make_unique<FakeDoublingPluginInstance>());
+
+            m.getMasterBus().setGain(2.0f);
+        };
+        const auto hotLimited = [&] (djr::Mixer& m) { hot(m); m.getMasterBus().setLimiterEnabled(true); };
+        const auto hotMix = render(-1, hot);
+        const auto limitedMix = render(-1, hotLimited);
+        check(hotMix.getMagnitude(0, hotMix.getNumSamples()) > 1.0f
+                  && limitedMix.getMagnitude(0, limitedMix.getNumSamples()) <= ceiling + 1.0e-6f,
+              "master limiter: the mixer's output is held under the ceiling");
+
+        check(sameAudio(render(1, [] (djr::Mixer&) {}), render(1, [&] (djr::Mixer& m) { boostEq(m); m.getMasterBus().setLimiterEnabled(true); })),
+              "master eq and limiter: a stem goes past both");
+
+        // In the project: on for a new one, off for a file from before.
+        djr::Project fresh;
+        check(fresh.masterLimiter, "master limiter: a new project has it on");
+
+        djr::Project saved;
+        saved.masterLimiter = false;
+        djr::ChannelEq eq;
+        eq.setSettings([] { djr::ChannelEq::Settings settings; settings.midDb = -4.5f; settings.midHz = 2500.0f; return settings; }());
+        saved.masterEq = eq.toVar();
+
+        djr::Project reopened;
+        reopened.fromVar(juce::JSON::parse(juce::JSON::toString(saved.toVar())));
+        djr::ChannelEq reopenedEq;
+        reopenedEq.fromVar(reopened.masterEq);
+        check(! reopened.masterLimiter && std::abs(reopenedEq.getSettings().midDb + 4.5f) < 1.0e-4f
+                  && std::abs(reopenedEq.getSettings().midHz - 2500.0f) < 0.5f,
+              "master limiter and eq: both survive save and reopen");
+
+        auto legacy = fresh.toVar();
+        legacy.getDynamicObject()->removeProperty("masterLimiter");
+        legacy.getDynamicObject()->removeProperty("masterEq");
+        reopened.fromVar(legacy);
+        reopenedEq.fromVar(reopened.masterEq);
+        check(! reopened.masterLimiter && reopenedEq.getSettings().isNeutral(),
+              "master limiter and eq: a file from before opens with neither, sounding as it did");
+    }
+
     // --- Master insert effects --------------------------------------------------
     {
         djr::Project saved;

@@ -155,7 +155,8 @@ public:
         The master's inserts are skipped meanwhile: a compressor fed one track
         at a time does something else than it does to the mix, so running it
         would be what stops the stems adding up. They sum to the mix as it
-        reaches those inserts; the master fader still applies.
+        reaches those inserts; the master fader still applies. The master EQ
+        and limiter, after the inserts, are skipped with them.
     */
     void setIsolatedTrack(int index) noexcept;
     int getIsolatedTrack() const noexcept;
