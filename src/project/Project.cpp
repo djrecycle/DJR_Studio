@@ -24,6 +24,8 @@ void Project::reset()
     scaleType = 0;
     masterGain = 1.0f;
     masterPlugins.clear();
+    masterEq = juce::var();
+    masterLimiter = true;
     songLoopStart = 0.0;
     songLoopEnd = 0.0;
     songLoopOn = false;
@@ -108,6 +110,8 @@ juce::var Project::toVar() const
     root->setProperty("patternLoopEnd", patternLoopEnd);
     root->setProperty("patternLoopOn", patternLoopOn);
     root->setProperty("masterPlugins", masterPlugins);
+    root->setProperty("masterEq", masterEq);
+    root->setProperty("masterLimiter", masterLimiter);
     return root;
 }
 
@@ -165,6 +169,8 @@ void Project::fromVar(const juce::var& value)
     scaleRoot = static_cast<int>(getOr(*root, "scaleRoot", 0));
     scaleType = static_cast<int>(getOr(*root, "scaleType", 0));
     masterGain = static_cast<float>(static_cast<double>(getOr(*root, "masterGain", 1.0)));
+    masterEq = root->getProperty("masterEq");
+    masterLimiter = static_cast<bool>(getOr(*root, "masterLimiter", false));
     songLoopStart = static_cast<double>(getOr(*root, "songLoopStart", 0.0));
     songLoopEnd = static_cast<double>(getOr(*root, "songLoopEnd", 0.0));
     songLoopOn = static_cast<bool>(getOr(*root, "songLoopOn", false));

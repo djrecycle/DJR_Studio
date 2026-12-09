@@ -96,6 +96,12 @@ public:
     float masterGain = 1.0f;
     /** The master's insert effects with their state, like a track's pluginStates. */
     juce::Array<juce::var> masterPlugins;
+    /** The master's three-band EQ, as ChannelEq::toVar() writes it; void = flat. */
+    juce::var masterEq;
+    /** The built-in limiter after the master fader. On in a new project; a
+        file saved before there was one reads back off, so it sounds as it did.
+    */
+    bool masterLimiter = true;
     /** The playlist's loop region in beats and its button. End <= start is no
         region - what every file saved before loop regions reads back as.
     */

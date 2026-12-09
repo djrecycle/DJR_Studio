@@ -345,19 +345,45 @@ void MixerChannelStrip::paint(juce::Graphics& g)
         drawButton(getArmBounds(), "R", track->isRecordArmed(), Theme::pink(), true);
     }
 
+    // The master's limiter, where a channel has its M S R: lit while on, and
+    // how far it is turning the mix down, so a hot mix shows itself.
+    if (const auto limiterArea = getLimiterBounds(); ! limiterArea.isEmpty())
+    {
+        const auto on = masterBus->isLimiterEnabled();
+        const auto reduction = masterBus->getLimiterReductionDb();
+        g.setColour(on ? Theme::accent() : Theme::control());
+        g.fillRoundedRectangle(limiterArea.toFloat(), 3.0f);
+        g.setColour(on ? Theme::windowBackground() : Theme::mutedText());
+        g.setFont(Theme::ui(11.5f, true));
+
+        auto text = limiterArea.reduced(5, 0);
+
+        if (on && reduction < -0.05f)
+        {
+            g.drawText(juce::String(reduction, 1), text, juce::Justification::centredRight, false);
+            g.drawText("LIM", text, juce::Justification::centredLeft, false);
+        }
+        else
+        {
+            g.drawText("LIMIT", text, juce::Justification::centred, false);
+        }
+    }
+
     // Channel EQ -------------------------------------------------------------
     // One row: an on/off dot, "EQ" and the response in miniature, so a
     // channel that is being EQ'd says so at a glance.
     if (const auto eqRow = getEqRowBounds(); ! eqRow.isEmpty())
     {
-        const auto settings = track->getChannelEq().getSettings();
+        auto* eqTrack = getEqTrack();
+        const auto eqColour = isMaster() ? Theme::accent() : colour;
+        const auto settings = eqTrack->getChannelEq().getSettings();
         const auto hovered = eqRow.contains(hoverPosition);
 
         g.setColour(Theme::inset().brighter(hovered ? 0.15f : 0.0f));
         g.fillRoundedRectangle(eqRow.toFloat(), 2.5f);
 
         const auto dot = getBypassDotArea(eqRow).toFloat().withSizeKeepingCentre(5.0f, 5.0f);
-        g.setColour(settings.enabled ? colour : Theme::faintText());
+        g.setColour(settings.enabled ? eqColour : Theme::faintText());
 
         if (settings.enabled)
             g.fillEllipse(dot);
@@ -370,7 +396,7 @@ void MixerChannelStrip::paint(juce::Graphics& g)
         g.drawText("EQ", content.removeFromLeft(17), juce::Justification::centredLeft, false);
 
         ChannelEqEditor::drawCurve(g, content.reduced(2, 2).toFloat(), settings,
-                                   track->getPreparedSampleRate(), colour, false);
+                                   eqTrack->getPreparedSampleRate(), eqColour, false);
     }
 
     // Inserts ----------------------------------------------------------------
@@ -553,7 +579,11 @@ void MixerChannelStrip::mouseWheelMove(const juce::MouseEvent& event, const juce
 juce::String MixerChannelStrip::getTooltip()
 {
     if (getEqRowBounds().contains(hoverPosition))
-        return TRANS("Channel EQ - click: edit - dot: on/off - right-click: reset");
+        return isMaster() ? TRANS("Master EQ - click: edit - dot: on/off - right-click: reset")
+                          : TRANS("Channel EQ - click: edit - dot: on/off - right-click: reset");
+
+    if (getLimiterBounds().contains(hoverPosition))
+        return TRANS("Master limiter - keeps the mix from going over 0 dB. Click: on/off");
 
     if (const auto row = getInsertRowAt(hoverPosition); row >= 0 && insertTrack != nullptr)
     {
@@ -605,9 +635,32 @@ std::vector<int> MixerChannelStrip::getAssignedSends() const
     return assigned;
 }
 
+Track* MixerChannelStrip::getEqTrack() const noexcept
+{
+    return track != nullptr ? track : insertTrack;
+}
+
+juce::Rectangle<int> MixerChannelStrip::getLimiterBounds() const
+{
+    return isMaster() ? getButtonRow() : juce::Rectangle<int>();
+}
+
+void MixerChannelStrip::setLimiterEnabled(bool shouldBeOn)
+{
+    if (masterBus == nullptr)
+        return;
+
+    masterBus->setLimiterEnabled(shouldBeOn);
+
+    if (onEqChanged)
+        onEqChanged();
+
+    repaint();
+}
+
 juce::Rectangle<int> MixerChannelStrip::getEqRowBounds() const
 {
-    if (track == nullptr || isMaster())
+    if (getEqTrack() == nullptr)
         return {};
 
     auto area = getLocalBounds().reduced(stripPadding);
@@ -617,12 +670,14 @@ juce::Rectangle<int> MixerChannelStrip::getEqRowBounds() const
 
 void MixerChannelStrip::setEqEnabled(bool shouldBeEnabled)
 {
-    if (track == nullptr)
+    auto* eqTrack = getEqTrack();
+
+    if (eqTrack == nullptr)
         return;
 
-    auto settings = track->getChannelEq().getSettings();
+    auto settings = eqTrack->getChannelEq().getSettings();
     settings.enabled = shouldBeEnabled;
-    track->getChannelEq().setSettings(settings);
+    eqTrack->getChannelEq().setSettings(settings);
 
     if (onEqChanged)
         onEqChanged();
@@ -632,11 +687,14 @@ void MixerChannelStrip::setEqEnabled(bool shouldBeEnabled)
 
 void MixerChannelStrip::showEqEditor()
 {
-    if (track == nullptr)
+    auto* eqTrack = getEqTrack();
+
+    if (eqTrack == nullptr)
         return;
 
-    auto editor = std::make_unique<ChannelEqEditor>(track->getChannelEq(), track->getName(), colour,
-                                                    track->getPreparedSampleRate());
+    auto editor = std::make_unique<ChannelEqEditor>(eqTrack->getChannelEq(), eqTrack->getName(),
+                                                    isMaster() ? Theme::accent() : colour,
+                                                    eqTrack->getPreparedSampleRate());
 
     // The strip may be rebuilt while the call-out is open (a track added or
     // removed elsewhere), so the editor reaches back through a SafePointer.
@@ -658,13 +716,15 @@ void MixerChannelStrip::showEqEditor()
 
 void MixerChannelStrip::showEqMenu()
 {
-    if (track == nullptr)
+    auto* eqTrack = getEqTrack();
+
+    if (eqTrack == nullptr)
         return;
 
-    const auto settings = track->getChannelEq().getSettings();
+    const auto settings = eqTrack->getChannelEq().getSettings();
 
     juce::PopupMenu menu;
-    menu.addSectionHeader("EQ - " + track->getName());
+    menu.addSectionHeader("EQ - " + eqTrack->getName());
     menu.addItem(1, TRANS("Edit EQ..."));
     menu.addItem(2, TRANS("EQ on"), true, settings.enabled);
     menu.addItem(3, TRANS("Reset to flat"), settings.lowDb != 0.0f || settings.midDb != 0.0f || settings.highDb != 0.0f
@@ -676,7 +736,9 @@ void MixerChannelStrip::showEqMenu()
                            .withStandardItemHeight(21),
         [this] (int result)
         {
-            if (track == nullptr || result == 0)
+            auto* eqTrackNow = getEqTrack();
+
+            if (eqTrackNow == nullptr || result == 0)
                 return;
 
             if (result == 1)
@@ -687,15 +749,15 @@ void MixerChannelStrip::showEqMenu()
 
             if (result == 2)
             {
-                setEqEnabled(! track->getChannelEq().getSettings().enabled);
+                setEqEnabled(! eqTrackNow->getChannelEq().getSettings().enabled);
                 return;
             }
 
             if (result == 3)
             {
                 ChannelEq::Settings flat;
-                flat.enabled = track->getChannelEq().getSettings().enabled;
-                track->getChannelEq().setSettings(flat);
+                flat.enabled = eqTrackNow->getChannelEq().getSettings().enabled;
+                eqTrackNow->getChannelEq().setSettings(flat);
 
                 if (onEqChanged)
                     onEqChanged();
@@ -1232,6 +1294,27 @@ void MixerChannelStrip::mouseDown(const juce::MouseEvent& event)
     if (handleInsertPress(event))
         return;
 
+    if (isMaster())
+    {
+        if (getLimiterBounds().contains(position))
+        {
+            setLimiterEnabled(! masterBus->isLimiterEnabled());
+            return;
+        }
+
+        if (const auto eqRow = getEqRowBounds(); eqRow.contains(position))
+        {
+            if (event.mods.isRightButtonDown())
+                showEqMenu();
+            else if (getBypassDotArea(eqRow).contains(position))
+                setEqEnabled(! getEqTrack()->getChannelEq().getSettings().enabled);
+            else
+                showEqEditor();
+
+            return;
+        }
+    }
+
     if (! isMaster() && track != nullptr)
     {
         // Right clicking a control is where FL puts "create automation clip",
@@ -1446,9 +1529,13 @@ void MixerChannelStrip::timerCallback()
         stateKey << "|" << (int) track->isMuted() << (int) track->isSoloed() << (int) track->isRecordArmed()
                  << (int) track->isVolumeAutomated() << "|" << getOutputDestinationName();
 
-    if (track != nullptr)
+    if (masterBus != nullptr)
+        stateKey << "|lim" << (int) masterBus->isLimiterEnabled()
+                 << ":" << juce::String(masterBus->getLimiterReductionDb(), 1);
+
+    if (auto* eqTrack = getEqTrack())
     {
-        const auto eq = track->getChannelEq().getSettings();
+        const auto eq = eqTrack->getChannelEq().getSettings();
         stateKey << "|eq" << (int) eq.enabled << ":" << eq.lowDb << ":" << eq.midDb << ":" << eq.midHz << ":" << eq.highDb;
     }
 

@@ -104,6 +104,7 @@ void Mixer::prepare(double sampleRate, int blockSize, int numChannels)
 
     masterTrack->prepare(sampleRate, blockSize);
     masterBus.resetGainRamp();
+    masterBus.prepare(sampleRate);
 
     rebuildProcessOrder();
 }
@@ -415,9 +416,13 @@ void Mixer::process(juce::AudioBuffer<float>& output, const TrackPlaybackContext
         juce::AudioBuffer<float> mainPair(output.getArrayOfWritePointers(), juce::jmin(2, numChannels), numSamples);
         scratchMidi.clear();
         masterTrack->processInserts(mainPair, scratchMidi);
+
+        // The master EQ after its inserts, as on every channel.
+        masterTrack->getChannelEq().process(mainPair);
     }
 
-    masterBus.process(output);
+    // The limiter is skipped for a stem with the inserts, for the same reason.
+    masterBus.process(output, ! isolating);
 }
 
 void Mixer::setIsolatedTrack(int index) noexcept

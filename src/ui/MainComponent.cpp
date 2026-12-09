@@ -3975,6 +3975,8 @@ void MainComponent::synchroniseProjectState()
 
     auto& masterTrack = audioEngine.getMixer().getMasterTrack();
     project.masterGain = audioEngine.getMixer().getMasterBus().getGain();
+    project.masterEq = masterTrack.getChannelEq().toVar();
+    project.masterLimiter = audioEngine.getMixer().getMasterBus().isLimiterEnabled();
     project.masterPlugins.clear();
 
     for (int slot = 0; slot < masterTrack.getPluginCount(); ++slot)
@@ -4725,6 +4727,8 @@ void MainComponent::applyProjectToSession()
     // Set even when the file says nothing about them, so the master does not
     // keep what the project open before had on it.
     audioEngine.getMixer().getMasterBus().setGain(project.masterGain);
+    audioEngine.getMixer().getMasterBus().setLimiterEnabled(project.masterLimiter);
+    audioEngine.getMixer().getMasterTrack().getChannelEq().fromVar(project.masterEq);
     restorePluginsForTrack(Mixer::masterTrackIndex, project.masterPlugins);
 
     // Before the panels, which are laid out in the room the browser leaves.

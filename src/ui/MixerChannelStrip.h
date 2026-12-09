@@ -143,8 +143,13 @@ private:
     void showAutomationMenu(bool forPan);
     /** Where this track's audio goes, and what its sends are doing. */
     void showRoutingMenu();
-    /** The channel EQ row, between pan and the inserts; empty on master. */
+    /** The channel EQ row, between pan and the inserts. */
     juce::Rectangle<int> getEqRowBounds() const;
+    /** Whose EQ the row shows: the strip's track, or on master the master's. */
+    Track* getEqTrack() const noexcept;
+    /** The master strip's limiter switch, where a channel has M S R. */
+    juce::Rectangle<int> getLimiterBounds() const;
+    void setLimiterEnabled(bool shouldBeOn);
     void showEqEditor();
     void showEqMenu();
     void setEqEnabled(bool shouldBeEnabled);

@@ -318,6 +318,12 @@ void MixerView::refreshStrips()
             if (trackSelectedCallback)
                 trackSelectedCallback(Mixer::masterTrackIndex);
         };
+        // The master EQ and limiter are part of the project, like a channel's EQ.
+        masterStrip->onEqChanged = [this]
+        {
+            if (automationChangedCallback)
+                automationChangedCallback();
+        };
         masterClip.addAndMakeVisible(*masterStrip);
     }
 
