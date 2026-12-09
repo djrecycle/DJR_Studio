@@ -6715,6 +6715,18 @@ int main()
         check(djr::withLoadablePluginFile(lv2).fileOrIdentifier == "http://example.org/plugin",
               "saved plugins: other formats are left alone");
 
+        // JUCE stamps the time a running plugin is described: saved, the
+        // project never matched itself and asked to be saved on every close.
+        auto earlier = scanned;
+        auto later = scanned;
+        earlier.lastInfoUpdateTime = juce::Time(1000000);
+        later.lastInfoUpdateTime = juce::Time(2000000);
+        check(djr::describedForProject(earlier).createXml()->toString()
+                  == djr::describedForProject(later).createXml()->toString(),
+              "saved plugins: the same plugin described twice is saved the same");
+        check(djr::describedForProject(running).fileOrIdentifier == bundle.getFullPathName(),
+              "saved plugins: and still by its bundle");
+
         bundle.deleteRecursively();
     }
 
