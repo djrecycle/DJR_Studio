@@ -29,17 +29,6 @@ namespace
         "Open the plugin editor automatically after loading"
     };
 
-    const char* const shortcutRows[] = {
-        "Space", "Play / pause",
-        "R", "Arm / disarm recording",
-        "Ctrl + S", "Save project",
-        "Ctrl + O", "Open project",
-        "Ctrl + N", "New project",
-        "Ctrl + scroll", "Zoom playlist / piano roll",
-        "Shift + scroll", "Scroll horizontally",
-        "Right click (note)", "Delete note",
-        "Ctrl + Up / Down", "Raise / lower the keyboard octave"
-    };
 }
 
 PreferencesDialog::PreferencesDialog(juce::AudioDeviceManager& deviceManagerToUse,
@@ -113,6 +102,11 @@ PreferencesDialog::PreferencesDialog(juce::AudioDeviceManager& deviceManagerToUs
 
     audioSelector = std::make_unique<juce::AudioDeviceSelectorComponent>(
         deviceManager, 0, AudioEngine::maxInputChannels, 0, 2, false, false, true, false);
+    shortcutViewport.setViewedComponent(&shortcutList, false);
+    shortcutViewport.setScrollBarsShown(true, false);
+    shortcutViewport.setScrollBarThickness(8);
+    addChildComponent(shortcutViewport);
+
     audioViewport.setViewedComponent(audioSelector.get(), false);
     audioViewport.setScrollBarsShown(true, false);
     audioViewport.setScrollBarThickness(8);
@@ -145,6 +139,7 @@ PreferencesDialog::PreferencesDialog(juce::AudioDeviceManager& deviceManagerToUs
 PreferencesDialog::~PreferencesDialog()
 {
     audioViewport.setViewedComponent(nullptr, false);
+    shortcutViewport.setViewedComponent(nullptr, false);
     deviceManager.removeChangeListener(this);
     useJackButton.removeListener(this);
 
@@ -329,28 +324,9 @@ void PreferencesDialog::paint(juce::Graphics& g)
                            TRANS("Language"));
     }
 
+    // The shortcuts page is its list, in shortcutViewport.
     if (currentPage == 4)
-    {
-        const auto rowCount = static_cast<int>(std::size(shortcutRows)) / 2;
-
-        for (int i = 0; i < rowCount; ++i)
-        {
-            auto row = content.removeFromTop(30);
-            g.setColour(juce::Colour::fromString("ff1e2532"));
-            g.fillRect(row.withHeight(1).withY(row.getBottom() - 1));
-
-            auto keyArea = row.removeFromLeft(150);
-            g.setColour(Theme::accent());
-            g.setFont(Theme::mono(11.5f));
-            g.drawText(shortcutRows[i * 2], keyArea, juce::Justification::centredLeft, false);
-
-            g.setColour(Theme::textSoft());
-            g.setFont(Theme::ui(12.5f));
-            g.drawText(shortcutRows[i * 2 + 1], row, juce::Justification::centredLeft, true);
-        }
-
         return;
-    }
 
     if (currentPage == 0)
         paintAudioPage(g);
@@ -483,6 +459,9 @@ void PreferencesDialog::resized()
     closeButton.setBounds(content.removeFromTop(30).removeFromRight(26).withSizeKeepingCentre(26, 26));
 
     auto page = getContentBounds().withTrimmedTop(30 + 14);
+
+    shortcutViewport.setBounds(page);
+    shortcutList.layoutForWidth(page.getWidth() - shortcutViewport.getScrollBarThickness() - 2);
 
     if (audioSelector != nullptr)
     {
@@ -1053,6 +1032,7 @@ void PreferencesDialog::chooseFolderForFormat(const juce::String& formatName)
 void PreferencesDialog::refreshPageVisibility()
 {
     audioViewport.setVisible(currentPage == 0);
+    shortcutViewport.setVisible(currentPage == 4);
 
     if (audioSelector != nullptr)
         audioSelector->setVisible(true);

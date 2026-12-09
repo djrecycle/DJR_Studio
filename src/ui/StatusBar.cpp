@@ -72,7 +72,7 @@ void StatusBar::paint(juce::Graphics& g)
     auto right = area;
     const auto hintText = message.isNotEmpty()
         ? message
-        : juce::String("Space play - Ctrl+R rec - Ctrl+S save");
+        : TRANS("Space play - R record - Ctrl+S save - F1 shortcuts");
 
     const auto percentText = juce::String(juce::roundToInt(cpuUsage * 100.0f)) + "%";
 

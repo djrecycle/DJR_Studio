@@ -12,6 +12,7 @@ enum class AppCommand
     openProject,
     saveProject,
     saveProjectAs,
+    saveNewVersion,
     toggleAutoSave,
     showProjectManager,
     exportAudio,
@@ -31,6 +32,7 @@ enum class AppCommand
     scanPlugins,
     audioSettings,
     about,
+    showShortcuts,
 
     togglePlaylist,
     toggleEditor,

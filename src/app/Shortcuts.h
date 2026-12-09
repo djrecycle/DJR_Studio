@@ -39,7 +39,6 @@ namespace Shortcuts
         saveProject,
         saveProjectAs,
         exportWave,
-        exportMp3,
 
         // Transport and recording
         playStop,

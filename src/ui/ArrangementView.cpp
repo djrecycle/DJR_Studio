@@ -2841,6 +2841,101 @@ void ArrangementView::refreshToolButtons()
                                       : TRANS("Snap off - click to turn on"));
 }
 
+PlaylistClipboard& ArrangementView::getClipboard()
+{
+    static PlaylistClipboard clipboard;
+    return clipboard;
+}
+
+std::vector<PlaylistClipboard::ClipRef> ArrangementView::getSelectedClipRefs() const
+{
+    std::vector<PlaylistClipboard::ClipRef> refs;
+
+    for (const auto& ref : selectedClips)
+        refs.push_back({ ref.trackIndex, ref.clipIndex });
+
+    return refs;
+}
+
+void ArrangementView::selectClipRefs(const std::vector<PlaylistClipboard::ClipRef>& refs)
+{
+    selectedClips.clear();
+
+    for (const auto& ref : refs)
+        selectedClips.push_back({ ref.trackIndex, ref.clipIndex, 0.0 });
+
+    repaint();
+}
+
+void ArrangementView::selectAllClips()
+{
+    selectClipRefs(getAllPlaylistClips(mixer));
+}
+
+void ArrangementView::copySelectedClips()
+{
+    if (selectedClips.empty())
+        return;
+
+    getClipboard().copy(mixer, getSelectedClipRefs(), transport.getTempoBpm());
+}
+
+void ArrangementView::cutSelectedClips()
+{
+    if (selectedClips.empty())
+        return;
+
+    copySelectedClips();
+    deleteSelectedClips();
+}
+
+void ArrangementView::pasteClips()
+{
+    auto& clipboard = getClipboard();
+
+    if (clipboard.isEmpty())
+        return;
+
+    pushUndo(TRANS("Paste clips"));
+    const auto at = snapBeat(transport.getPositionBeats());
+    selectClipRefs(clipboard.paste(mixer, clipboard.getFirstTrack(), at));
+    notifyClipEdited();
+}
+
+void ArrangementView::duplicateSelectedClips()
+{
+    if (selectedClips.empty())
+        return;
+
+    // Its own copy, not the clipboard: duplicating leaves what was copied alone.
+    PlaylistClipboard copied;
+    copied.copy(mixer, getSelectedClipRefs(), transport.getTempoBpm());
+
+    if (copied.isEmpty())
+        return;
+
+    pushUndo(selectedClips.size() > 1 ? TRANS("Duplicate selected clips") : TRANS("Duplicate clip"));
+    selectClipRefs(copied.paste(mixer, copied.getFirstTrack(), copied.getStartBeat() + copied.getSpanBeats()));
+    notifyClipEdited();
+}
+
+void ArrangementView::nudgeSelectedClips(int direction)
+{
+    if (selectedClips.empty() || direction == 0)
+        return;
+
+    beginGroupDrag();
+    moveSelectedClips(getGridStepBeats() * (direction > 0 ? 1.0 : -1.0));
+    notifyClipEdited();
+}
+
+void ArrangementView::zoomByStep(bool zoomIn)
+{
+    zoomSlider.setValue(juce::jlimit(zoomSlider.getMinimum(), zoomSlider.getMaximum(),
+                                     pixelsPerBar * (zoomIn ? 1.25 : 0.8)),
+                        juce::sendNotificationSync);
+}
+
 void ArrangementView::setTool(Tool tool)
 {
     if (activeTool == tool)

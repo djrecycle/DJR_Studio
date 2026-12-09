@@ -786,4 +786,13 @@ const MasterBus& Mixer::getMasterBus() const noexcept
     return masterBus;
 }
 
+void Mixer::panic()
+{
+    for (int i = 0; i < getNumTracks(); ++i)
+        if (auto* track = getTrack(i))
+            track->requestPanic();
+
+    getMasterTrack().requestPanic();
+}
+
 } // namespace djr

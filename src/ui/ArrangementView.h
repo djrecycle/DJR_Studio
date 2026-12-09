@@ -7,6 +7,7 @@
 #include "app/SnapSetting.h"
 #include "audio/AutomationLane.h"
 #include "audio/Mixer.h"
+#include "audio/PlaylistClipboard.h"
 #include "midi/MidiNote.h"
 #include "audio/Transport.h"
 
@@ -57,6 +58,24 @@ public:
 
     void setTool(Tool tool);
     Tool getTool() const noexcept;
+
+    // FL's keys for the playlist ---------------------------------------------
+    /** Ctrl+A, Ctrl+D. */
+    void selectAllClips();
+    void deselectAllClips() { clearClipSelection(); }
+    /** Ctrl+C, Ctrl+X: the selection onto the playlist's clipboard. */
+    void copySelectedClips();
+    void cutSelectedClips();
+    /** Ctrl+V: what was copied, at the playhead, on the tracks it came from. */
+    void pasteClips();
+    /** Ctrl+B: a copy of the selection right after it, selected instead. */
+    void duplicateSelectedClips();
+    /** Del, as a key - the same as the delete key while the playlist has it. */
+    void deleteSelection() { deleteSelectedClips(); }
+    /** Shift+Left / Shift+Right: the selection one grid step along. */
+    void nudgeSelectedClips(int direction);
+    /** PgUp / PgDown. */
+    void zoomByStep(bool zoomIn);
     /** Snap can be switched off entirely with the magnet, like FL. */
     void setSnapEnabled(bool shouldSnap);
     bool isSnapEnabled() const noexcept;
@@ -527,6 +546,10 @@ private:
     juce::Rectangle<int> marquee;
     bool marqueeActive = false;
     std::vector<ClipRef> selectedClips;
+    /** One for every playlist, as in FL: copied here, pasted anywhere. */
+    static PlaylistClipboard& getClipboard();
+    void selectClipRefs(const std::vector<PlaylistClipboard::ClipRef>& refs);
+    std::vector<PlaylistClipboard::ClipRef> getSelectedClipRefs() const;
     /** Where the slice tool would cut. Track is -1 when there is nothing to cut. */
     int sliceTrack = -1;
     int sliceClipIndex = -1;

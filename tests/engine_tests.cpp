@@ -3607,6 +3607,52 @@ int main()
         }
     }
 
+    // --- Panic (FL's Ctrl+H): every note let go of, at once ------------------
+    {
+        djr::Mixer mixer;
+        mixer.prepare(sampleRate, blockSize);
+        auto* track = findFirstMidiTrack(mixer);
+        check(track != nullptr, "panic: there is a track to try it on");
+
+        if (track != nullptr)
+        {
+            const auto index = [&]
+            {
+                for (int i = 0; i < mixer.getNumTracks(); ++i)
+                    if (mixer.getTrack(i) == track)
+                        return i;
+
+                return -1;
+            }();
+
+            const auto send = [&] (std::initializer_list<juce::MidiMessage> messages)
+            {
+                juce::MidiBuffer midi;
+
+                for (const auto& message : messages)
+                    midi.addEvent(message, 0);
+
+                return renderPeak(mixer, false, 2, nullptr, 0.0, &midi);
+            };
+
+            auto owned = std::make_unique<FakeInstrument>();
+            auto* instrument = owned.get();
+            track->setInstrument(std::move(owned));
+            track->setClipNotes({});
+            mixer.setLiveMidiTarget(index);
+
+            // A note whose note-off never came: the stuck note panic is for.
+            send({ juce::MidiMessage::noteOn(1, 60, 0.9f), juce::MidiMessage::controllerEvent(1, 64, 127) });
+            check(! instrument->held.empty(), "panic: a stuck note is sounding");
+
+            mixer.panic();
+            check(isSilent(send({})) && instrument->held.empty() && ! instrument->pedal && instrument->soundsOff > 0,
+                  "panic: the instrument lets go of every note, the pedal too, and drops what rings");
+
+            check(! isSilent(send({ juce::MidiMessage::noteOn(1, 64, 0.9f) })), "panic: and plays again afterwards");
+        }
+    }
+
     // --- A track silenced while a note is held does not keep it ---------------
     // Mute returned before the instrument and solo skipped the track outright,
     // so the note-off that came meanwhile never arrived and the note droned on
@@ -6678,6 +6724,9 @@ int main()
         djr::Mixer playlistMixer;
         auto* drums = dynamic_cast<djr::MidiTrack*>(playlistMixer.addTrack(std::make_unique<djr::MidiTrack>("Drums")));
         auto* vocal = dynamic_cast<djr::AudioTrack*>(playlistMixer.addTrack(std::make_unique<djr::AudioTrack>("Vocal")));
+        // A new mixer comes with tracks of its own: these two are the last.
+        const auto drumsIndex = playlistMixer.getNumTracks() - 2;
+        const auto vocalIndex = playlistMixer.getNumTracks() - 1;
         djr::PatternPlacement intro;
         intro.patternIndex = 2;
         intro.startBeat = 4.0;
@@ -6692,7 +6741,9 @@ int main()
         vocal->addClip(std::move(take));
 
         const auto all = djr::getAllPlaylistClips(playlistMixer);
-        check(all.size() == 2, "playlist clipboard: select all finds the pattern and the audio clip");
+        check(all.size() == 2 && all[0] == djr::PlaylistClipboard::ClipRef { drumsIndex, 0 }
+                  && all[1] == djr::PlaylistClipboard::ClipRef { vocalIndex, 0 },
+              "playlist clipboard: select all finds the pattern and the audio clip");
 
         djr::PlaylistClipboard clipboard;
         clipboard.copy(playlistMixer, all, 120.0);
@@ -6711,12 +6762,38 @@ int main()
                   && std::abs(copiedTake->getGain() - 0.5f) < 1e-6,
               "playlist clipboard: a duplicate keeps each clip's place in the group, and what it was");
 
-        check(std::find(added.begin(), added.end(), djr::PlaylistClipboard::ClipRef { 0, 1 }) != added.end()
-                  && std::find(added.begin(), added.end(), djr::PlaylistClipboard::ClipRef { 1, 1 }) != added.end(),
+        check(std::find(added.begin(), added.end(), djr::PlaylistClipboard::ClipRef { drumsIndex, 1 }) != added.end()
+                  && std::find(added.begin(), added.end(), djr::PlaylistClipboard::ClipRef { vocalIndex, 1 }) != added.end(),
               "playlist clipboard: and says where the copies went, so they can be selected");
 
-        check(clipboard.paste(playlistMixer, 1, 0.0).empty() && drums->getPlacements().size() == 2 && vocal->getNumClips() == 2,
+        // One track down: the pattern would land on the audio track, the
+        // audio past the last track.
+        check(clipboard.paste(playlistMixer, vocalIndex, 0.0).empty() && drums->getPlacements().size() == 2 && vocal->getNumClips() == 2,
               "playlist clipboard: a clip only goes to a track of its own kind");
+    }
+
+    // --- Save new version (FL's Ctrl+N): numbered beside the project --------
+    {
+        juce::TemporaryFile folderFile;
+        const auto folder = folderFile.getFile();
+        folder.createDirectory();
+        const auto song = folder.getChildFile("My Song.djrs");
+        song.replaceWithText("{}");
+
+        check(djr::Sessions::nextVersionFile(song) == folder.getChildFile("My Song_2.djrs"),
+              "new version: the first is numbered 2, beside the project");
+
+        folder.getChildFile("My Song_2.djrs").replaceWithText("{}");
+        check(djr::Sessions::nextVersionFile(song) == folder.getChildFile("My Song_3.djrs"),
+              "new version: a number already taken is skipped");
+
+        check(djr::Sessions::nextVersionFile(folder.getChildFile("My Song_2.djrs")) == folder.getChildFile("My Song_3.djrs"),
+              "new version: from a numbered one, the number goes up rather than growing a second one");
+
+        check(djr::Sessions::nextVersionFile(folder.getChildFile("Mix_v2.djrs")) == folder.getChildFile("Mix_v2_2.djrs"),
+              "new version: a name that only looks numbered keeps all of itself");
+
+        folder.deleteRecursively();
     }
 
     // --- Shortcuts: FL Studio's keys ----------------------------------------
@@ -6753,8 +6830,7 @@ int main()
                   && is(KeyPress('S', ctrl | shift, 0), Area::anywhere, Action::saveProjectAs)
                   && is(KeyPress('N', ctrl, 0), Area::anywhere, Action::saveNewVersion)
                   && is(KeyPress('O', ctrl, 0), Area::anywhere, Action::openProject)
-                  && is(KeyPress('R', ctrl, 0), Area::anywhere, Action::exportWave)
-                  && is(KeyPress('R', ctrl | shift, 0), Area::anywhere, Action::exportMp3),
+                  && is(KeyPress('R', ctrl, 0), Area::anywhere, Action::exportWave),
               "shortcuts: FL's file keys - Ctrl+S, Ctrl+Shift+S, Ctrl+N new version, Ctrl+O, Ctrl+R export");
 
         check(is(KeyPress('Z', ctrl, 0), Area::anywhere, Action::undoOrRedo)
@@ -10288,6 +10364,36 @@ int main()
         host.applyLayoutState(oldFormat);
         check(right->getRight() == 1366 && right->getBottom() == 700,
               "layout: an older project's layout is fitted too, from its panels' extent");
+    }
+
+    // --- F9 on a mixer hidden behind another panel brings it forward --------
+    {
+        juce::Component editorContent, mixerContent;
+        djr::PanelHost host;
+        host.setTidyOnOpenClose(false);
+        host.addPanel("mixer", "Mixer", djr::Icon::grid, mixerContent);
+        host.addPanel("editor", "Editor", djr::Icon::grid, editorContent);
+        host.setSize(1000, 600);
+
+        auto* mixer = host.findPanel("mixer");
+        auto* editor = host.findPanel("editor");
+        mixer->setBounds(600, 300, 400, 300);
+        editor->setBounds(0, 300, 1000, 300);
+        editor->toFront(false);
+
+        check(host.isPanelCovered("mixer") && ! host.isPanelCovered("editor"),
+              "panels: one under another is covered, the one on top is not");
+
+        host.showOrHidePanel("mixer");
+        check(host.isPanelOpen("mixer") && ! host.isPanelCovered("mixer"),
+              "panels: F9 on a covered mixer brings it forward rather than closing it");
+
+        host.showOrHidePanel("mixer");
+        check(! host.isPanelOpen("mixer"), "panels: F9 on a mixer on top closes it");
+
+        host.showOrHidePanel("mixer");
+        check(host.isPanelOpen("mixer") && ! host.isPanelCovered("mixer"),
+              "panels: F9 on a closed mixer opens it, on top");
     }
 
     // --- Plugin panels: DJR's own plugins open inside the app's window -------

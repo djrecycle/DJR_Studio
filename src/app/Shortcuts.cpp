@@ -54,7 +54,6 @@ namespace
             { anywhere, key('N', ctrl),          Action::saveNewVersion,   "Save new version" },
             { anywhere, key('O', ctrl),          Action::openProject,      "Open project" },
             { anywhere, key('R', ctrl),          Action::exportWave,       "Export wave file" },
-            { anywhere, key('R', ctrl | shift),  Action::exportMp3,        "Export mp3 file" },
             { anywhere, key('Z', ctrl),          Action::undoOrRedo,       "Undo / redo last edit" },
             { anywhere, key('Z', ctrl | alt),    Action::undoStep,         "Undo step by step" },
             { anywhere, key('Z', ctrl | shift),  Action::redo,             "Redo" },

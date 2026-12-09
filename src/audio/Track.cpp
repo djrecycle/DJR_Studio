@@ -714,6 +714,15 @@ void Track::processAudio(juce::AudioBuffer<float>& buffer,
         strikeHeldNotesAgain();
     }
 
+    // Panic: what the sequence holds is forgotten first, so nothing is struck
+    // again afterwards; then the instrument is told to let go of the rest.
+    if (panicRequested.exchange(false, std::memory_order_acq_rel))
+    {
+        letGoOfNotes();
+        releaseInstrument(buffer, midi);
+        instrumentReleased = false;
+    }
+
     // Live playing is merged before rendering so the instrument - or the
     // preview synth - hears the keyboard as well as the sequence.
     if (context.liveMidi != nullptr && ! context.liveMidi->isEmpty())

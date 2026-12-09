@@ -25,6 +25,7 @@
 #include "TransportBar.h"
 
 #include "app/EditHistory.h"
+#include "app/Shortcuts.h"
 #include "app/SessionState.h"
 #include "app/Localisation.h"
 #include "app/TypingKeyboard.h"
@@ -224,7 +225,11 @@ private:
     /** `onDone` hears whether the project ended up saved - false when the
         write failed or the file chooser was cancelled.
     */
-    void saveProject(bool forceChooser, std::function<void(bool saved)> onDone = {});
+    /** `target`, given, is written to as Save As would, without asking. */
+    void saveProject(bool forceChooser, std::function<void(bool saved)> onDone = {}, const juce::File& target = {});
+    /** FL's Ctrl+N: the project saved again beside itself, numbered - song_2,
+        song_3 - and carried on with from there. */
+    void saveNewVersion();
     /** Writes the project and, if that worked, notes what is now on disk. */
     bool writeProjectTo(const juce::File& file, juce::String& error);
     /** Everything that decides whether saving is safe starts over: called
@@ -335,6 +340,33 @@ private:
     /** Reverses or replays the last edit, then re-reads the model everywhere. */
     void undoEdit();
     void redoEdit();
+
+    // Keyboard shortcuts - FL Studio's; see app/Shortcuts.h -------------------
+    /** Where the user last clicked, which decides what a key means there. */
+    enum class ClickedPanel { playlist, editor, mixer };
+    Shortcuts::Area getShortcutArea() const;
+    void notePanelClicked(juce::Component* clicked);
+    bool runShortcut(Shortcuts::Action action, const juce::KeyPress& key);
+    bool runPlaylistShortcut(Shortcuts::Action action);
+    void stepPattern(int delta);
+    void selectNextEmptyPattern();
+    void toggleSnapOff();
+    void togglePrecount();
+    void toggleTypingKeyboard();
+    void shiftKeyboardOctave(int delta);
+    void closePluginWindows();
+    void toggleEditorPage(bool pianoRoll);
+    void soloSelectedTrack();
+
+    struct ClickWatcher;
+    std::unique_ptr<ClickWatcher> clickWatcher;
+    ClickedPanel lastClickedPanel = ClickedPanel::playlist;
+    /** What Backspace puts back after turning the snap off. */
+    SnapUnit snapBeforeOff = SnapUnit::line;
+    /** What Ctrl+P puts back after turning the count-in off. */
+    int countInBeforeOff = 1;
+    /** Ctrl+Z undid last, with nothing done since: the next one redoes. */
+    bool ctrlZUndid = false;
     /** Points every editor's undo hook at the history. */
     void wireUndoHooks();
     /** Asks for a new name for `patternIndex` and stores it on the session. */

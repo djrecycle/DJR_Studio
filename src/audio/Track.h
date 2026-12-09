@@ -304,6 +304,13 @@ protected:
         itself, as opposed to its instrument.
     */
     virtual void letGoOfNotes() {}
+
+public:
+    /** Panic: on its next block the track lets go of every note and its
+        instrument drops what is still ringing. Any thread. */
+    void requestPanic() noexcept { panicRequested.store(true, std::memory_order_release); }
+
+protected:
     /** It is heard again after its instrument was told to let go: strike what
         the sequence is still holding once more.
     */
@@ -427,6 +434,7 @@ private:
     std::array<std::atomic<float>, maxSends> sendLevel {};
     std::array<std::atomic<bool>, maxSends> sendPreFader {};
 
+    std::atomic<bool> panicRequested { false };
     std::vector<UnloadedPlugin> unloadedPlugins;
     int nextUnloadedPluginId = 1;
 };

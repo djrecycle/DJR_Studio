@@ -43,6 +43,8 @@ public:
         is elsewhere. False when the roll is not showing or does not use it.
     */
     bool handlePianoRollShortcut(const juce::KeyPress& key);
+    /** A tool picked by its key, as by its button. */
+    void setPianoRollTool(PianoRollView::Tool tool);
     /** How many notes a quantize moved, for the status bar. */
     void setQuantizeCallback(std::function<void(int)> callback);
 

@@ -374,11 +374,13 @@ namespace
 class DetachedEditorWindow final : public juce::DocumentWindow
 {
 public:
-    DetachedEditorWindow(const juce::String& name, juce::Component& editor, std::function<void()> onCloseToUse)
+    DetachedEditorWindow(const juce::String& name, juce::Component& editor, std::function<void()> onCloseToUse,
+                         std::function<bool()> keyboardForPluginToUse)
         : DocumentWindow(name, Theme::panel(), DocumentWindow::closeButton,
                          // As PluginWindow: not on the desktop until it has its size.
                          false),
-          onClose(std::move(onCloseToUse))
+          onClose(std::move(onCloseToUse)),
+          keyboardForPlugin(std::move(keyboardForPluginToUse))
     {
         setUsingNativeTitleBar(true);
 
@@ -409,8 +411,25 @@ public:
         return DocumentWindow::getDesktopWindowStyleFlags() & ~juce::ComponentPeer::windowAppearsOnTaskbar;
     }
 
+    bool keyPressed(const juce::KeyPress& key) override
+    {
+        // As the channel window's: the app's shortcuts, unless the plugin was
+        // given the keyboard.
+        if (keyboardForPlugin != nullptr && keyboardForPlugin())
+            return false;
+
+        if (key == juce::KeyPress::escapeKey)
+        {
+            closeButtonPressed();
+            return true;
+        }
+
+        return PluginView::forwardShortcut != nullptr && PluginView::forwardShortcut(key);
+    }
+
 private:
     std::function<void()> onClose;
+    std::function<bool()> keyboardForPlugin;
 };
 
 void PluginShell::showGeneratorEditorDetached()
@@ -430,7 +449,8 @@ void PluginShell::showGeneratorEditorDetached()
                 onDetachedEditorClosed();
             else
                 setDetachedEditorVisible(false);
-        });
+        },
+        [this] { return pluginKeyboard.isEnabled(); });
 
     auto notice = std::make_unique<DetachedEditorNotice>([this] { bringDetachedEditorToFront(); });
     notice->setSize(380, 180);
@@ -1864,6 +1884,24 @@ void PluginPanel::fitToShell(bool keepPosition)
                        juce::jlimit(0, juce::jmax(0, area.getHeight() - bounds.getHeight()), bounds.getY()));
     panel->setBounds(bounds);
     panel->setRestoredBounds(bounds);
+}
+
+std::function<bool(const juce::KeyPress&)> PluginView::forwardShortcut;
+
+bool PluginWindow::keyPressed(const juce::KeyPress& key)
+{
+    // The plugin was given the keyboard: everything typed is its.
+    if (shell != nullptr && shell->isKeyboardForPlugin())
+        return false;
+
+    // FL: Esc closes the window.
+    if (key == juce::KeyPress::escapeKey)
+    {
+        closeButtonPressed();
+        return true;
+    }
+
+    return forwardShortcut != nullptr && forwardShortcut(key);
 }
 
 void PluginWindow::visibilityChanged()

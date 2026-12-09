@@ -83,6 +83,11 @@ public:
 
     /** Adds a track at any time; it is prepared before the audio thread can see it. */
     Track* addTrack(std::unique_ptr<Track> track);
+
+    /** FL's Ctrl+H: every track lets go of every note on its next block -
+        stuck ones included - and its instrument drops what is still ringing.
+        Message thread; the audio thread does the letting go. */
+    void panic();
     /** Swaps the track at `index` for another one, keeping every other index
         where it was. Loading a project uses this to turn a slot into the kind of
         track the file asks for without shuffling the ones around it.

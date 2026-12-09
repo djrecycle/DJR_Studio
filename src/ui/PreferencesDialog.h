@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Theme.h"
+#include "ShortcutListView.h"
 #include "UiControls.h"
 
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -157,6 +158,9 @@ private:
         under the latency block below it.
     */
     juce::Viewport audioViewport;
+    /** Shortcuts page: every key, written out from the table they are read from. */
+    ShortcutListView shortcutList;
+    juce::Viewport shortcutViewport;
     std::unique_ptr<juce::AudioDeviceSelectorComponent> audioSelector;
     /** One per AudioEngine::getBufferSizeChoices() entry, in that order. */
     juce::OwnedArray<TabChip> bufferChips;

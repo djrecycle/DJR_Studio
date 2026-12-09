@@ -128,6 +128,50 @@ void PanelHost::togglePanel(const juce::String& panelId)
     setPanelOpen(panelId, ! isPanelOpen(panelId));
 }
 
+void PanelHost::showOrHidePanel(const juce::String& panelId)
+{
+    auto* panel = findPanel(panelId);
+
+    if (panel == nullptr)
+        return;
+
+    if (! panel->isVisible())
+    {
+        setPanelOpen(panelId, true);
+        panel->toFront(false);
+        return;
+    }
+
+    if (isPanelCovered(panelId))
+    {
+        panel->toFront(false);
+        return;
+    }
+
+    setPanelOpen(panelId, false);
+}
+
+bool PanelHost::isPanelCovered(const juce::String& panelId) const
+{
+    const auto* panel = findPanel(panelId);
+
+    if (panel == nullptr || ! panel->isVisible())
+        return false;
+
+    // Children later in the list are drawn over earlier ones.
+    const auto bounds = panel->getBounds();
+
+    for (auto i = getIndexOfChildComponent(panel) + 1; i < getNumChildComponents(); ++i)
+    {
+        const auto* other = dynamic_cast<const PanelWindow*>(getChildComponent(i));
+
+        if (other != nullptr && other->isVisible() && other->getBounds().intersects(bounds))
+            return true;
+    }
+
+    return false;
+}
+
 void PanelHost::setLayoutBuilder(std::function<void(PanelHost&, juce::Rectangle<int>)> builder)
 {
     layoutBuilder = std::move(builder);

@@ -61,6 +61,18 @@ namespace
     }
 }
 
+struct MainComponent::ClickWatcher final : public juce::MouseListener
+{
+    explicit ClickWatcher(MainComponent& ownerToUse) : owner(ownerToUse) {}
+
+    void mouseDown(const juce::MouseEvent& event) override
+    {
+        owner.notePanelClicked(event.eventComponent);
+    }
+
+    MainComponent& owner;
+};
+
 MainComponent::MainComponent(const UserPreferences& startWith)
     : midiEngine(audioEngine.getDeviceManager(), audioEngine.getTransport()),
       transportBar(audioEngine),
@@ -650,6 +662,14 @@ MainComponent::MainComponent(const UserPreferences& startWith)
     setWantsKeyboardFocus(true);
     setSize(1600, 1000);
 
+    // A key means what it means where the user last clicked, as in FL.
+    clickWatcher = std::make_unique<ClickWatcher>(*this);
+    juce::Desktop::getInstance().addGlobalMouseListener(clickWatcher.get());
+
+    // Keys typed in a plugin's own window are shortcuts too, unless the
+    // plugin was given the keyboard.
+    PluginView::forwardShortcut = [this] (const juce::KeyPress& key) { return keyPressed(key); };
+
     if (! audioEngine.initialise())
         Logger::write("Audio engine started without an active device.");
 
@@ -669,6 +689,8 @@ MainComponent::MainComponent(const UserPreferences& startWith)
 
 MainComponent::~MainComponent()
 {
+    PluginView::forwardShortcut = nullptr;
+    juce::Desktop::getInstance().removeGlobalMouseListener(clickWatcher.get());
     stopTimer();
     midiEngine.onHardwareMessage = nullptr;
     audioEngine.stopAudioRecording();
@@ -837,6 +859,8 @@ void MainComponent::handleCommand(AppCommand command)
         case AppCommand::openProject:         chooseSession(SessionChooser::Page::recent); break;
         case AppCommand::saveProject:         saveProject(false); break;
         case AppCommand::saveProjectAs:       saveProject(true); break;
+        case AppCommand::saveNewVersion:      saveNewVersion(); break;
+        case AppCommand::showShortcuts:       openPreferences(4); break;
         case AppCommand::toggleAutoSave:      toggleAutoSave(); break;
 
         case AppCommand::exportAudio:
@@ -1226,25 +1250,6 @@ int MainComponent::getBrowserPrimarySize() const noexcept
 
 bool MainComponent::keyPressed(const juce::KeyPress& key)
 {
-    // FL's piano roll keys still reach the roll after a click elsewhere took
-    // focus from it - only the ones nothing else in the window uses.
-    if (editorPanel.isShowing() && editorPanel.isPianoRollVisible())
-    {
-        const auto mods = key.getModifiers();
-        const auto letter = juce::CharacterFunctions::toLowerCase(static_cast<juce::juce_wchar>(key.getKeyCode()));
-        const auto ctrl = mods.isCtrlDown() || mods.isCommandDown();
-        const auto arrow = key.isKeyCode(juce::KeyPress::upKey) || key.isKeyCode(juce::KeyPress::downKey)
-                        || key.isKeyCode(juce::KeyPress::leftKey) || key.isKeyCode(juce::KeyPress::rightKey);
-        const auto rollKey = (ctrl && ! mods.isShiftDown() && (letter == 'a' || letter == 'd' || letter == 'b'))
-                          || (mods.isShiftDown() && ! ctrl && arrow)
-                          || (mods.isAltDown() && ! ctrl && (letter == 's' || letter == 'f' || letter == 'a'))
-                          || (mods.isAnyModifierKeyDown() == false
-                              && (key.isKeyCode(juce::KeyPress::pageUpKey) || key.isKeyCode(juce::KeyPress::pageDownKey)));
-
-        if (rollKey && editorPanel.handlePianoRollShortcut(key))
-            return true;
-    }
-
     if (key == juce::KeyPress::escapeKey)
     {
         if (preferencesDialog.isVisible())
@@ -1255,99 +1260,368 @@ bool MainComponent::keyPressed(const juce::KeyPress& key)
         return true;
     }
 
-    if (key == juce::KeyPress::spaceKey)
-    {
-        audioEngine.getTransport().togglePlayStop();
-        return true;
-    }
-
     // The typing keyboard gets first refusal on every letter it maps, which is
-    // what FL does: with it on, R is F above middle C, not record. Bare-letter
-    // shortcuts only exist for the keys it leaves alone, or when it is off.
+    // what FL does: with it on, R is F above middle C, not record - and
+    // Shift + the letter is the shortcut instead (Shortcuts::find).
     if (typingKeyboard.isKeyMapped(key))
         return false;
 
-    if (key.getTextCharacter() == 'r' || key.getTextCharacter() == 'R')
+    const auto action = Shortcuts::find(key, getShortcutArea(), typingKeyboard.isEnabled());
+    return action.has_value() && runShortcut(*action, key);
+}
+
+void MainComponent::notePanelClicked(juce::Component* clicked)
+{
+    if (clicked == nullptr)
+        return;
+
+    const auto within = [clicked] (juce::Component& panel)
     {
-        toggleRecording();
-        return true;
+        return clicked == &panel || panel.isParentOf(clicked);
+    };
+
+    // Anywhere else - the header, a dialog, a plugin's window - leaves the
+    // keys meaning what they meant, as clicking a plugin's window does in FL.
+    if (within(arrangementView))
+        lastClickedPanel = ClickedPanel::playlist;
+    else if (within(editorPanel))
+        lastClickedPanel = ClickedPanel::editor;
+    else if (within(mixerView))
+        lastClickedPanel = ClickedPanel::mixer;
+}
+
+Shortcuts::Area MainComponent::getShortcutArea() const
+{
+    switch (lastClickedPanel)
+    {
+        case ClickedPanel::editor:
+            return editorPanel.isPianoRollVisible() ? Shortcuts::Area::pianoRoll : Shortcuts::Area::stepSequencer;
+        case ClickedPanel::mixer:
+            return Shortcuts::Area::mixer;
+        case ClickedPanel::playlist:
+        default:
+            return Shortcuts::Area::playlist;
     }
+}
 
-    // Octave shift for the typing keyboard. Ctrl is needed rather than a bare
-    // key because the FL layout leaves almost nothing on the letter rows free -
-    // Z and X are notes there, which is where most DAWs put this.
-    if ((key.getModifiers().isCtrlDown() || key.getModifiers().isCommandDown())
-        && (key.isKeyCode(juce::KeyPress::upKey) || key.isKeyCode(juce::KeyPress::downKey)))
+bool MainComponent::runPlaylistShortcut(Shortcuts::Action action)
+{
+    using A = Shortcuts::Action;
+    using Tool = ArrangementView::Tool;
+
+    const auto tool = [this] (Tool chosen)
     {
-        const auto shift = key.isKeyCode(juce::KeyPress::upKey) ? 1 : -1;
-        typingKeyboard.setBaseOctave(typingKeyboard.getBaseOctave() + shift);
-        preferencesDialog.setTypingKeyboardState(typingKeyboard.isEnabled(),
-                                                 typingKeyboard.getKeymap() == TypingKeyboard::Keymap::simple ? 1 : 0,
-                                                 typingKeyboard.getBaseOctave());
-        setStatusMessage(TRANS("Keyboard octave: ") + juce::String(typingKeyboard.getBaseOctave()));
+        panelHost.setPanelOpen(playlistPanelId, true);
+        arrangementView.setTool(chosen);
         return true;
-    }
+    };
 
-    if (key.getModifiers().isCommandDown() || key.getModifiers().isCtrlDown())
+    switch (action)
     {
-        // Not getTextCharacter(): with ctrl held, X11 reports a control code
-        // (ctrl+Z is 0x1A), so matching on the letter never fires on Linux.
-        // getKeyCode() gives the plain uppercase key regardless of modifiers.
-        const auto character = juce::CharacterFunctions::toLowerCase(
-            static_cast<juce::juce_wchar>(key.getKeyCode()));
+        // The playlist's paint tool is both FL's draw and its paint.
+        case A::toolDraw:
+        case A::toolPaint:    return tool(Tool::paint);
+        case A::toolSlice:    return tool(Tool::slice);
+        case A::toolDelete:   return tool(Tool::erase);
+        case A::toolSelect:   return tool(Tool::select);
+        case A::toolSlip:     return tool(Tool::slip);
+        case A::toolMute:     return tool(Tool::mute);
+        case A::toolPlayback: return tool(Tool::playback);
+        case A::toolZoom:     return tool(Tool::zoom);
 
-        if (character == 'z')
+        case A::selectAll:       arrangementView.selectAllClips(); return true;
+        case A::deselect:        arrangementView.deselectAllClips(); return true;
+        case A::copy:            arrangementView.copySelectedClips(); return true;
+        case A::cut:             arrangementView.cutSelectedClips(); return true;
+        case A::paste:           arrangementView.pasteClips(); return true;
+        case A::duplicate:       arrangementView.duplicateSelectedClips(); return true;
+        case A::deleteSelection: arrangementView.deleteSelection(); return true;
+        case A::zoomIn:          arrangementView.zoomByStep(true); return true;
+        case A::zoomOut:         arrangementView.zoomByStep(false); return true;
+        case A::moveLeft:        arrangementView.nudgeSelectedClips(-1); return true;
+        case A::moveRight:       arrangementView.nudgeSelectedClips(1); return true;
+        default:                 return false;
+    }
+}
+
+bool MainComponent::runShortcut(Shortcuts::Action action, const juce::KeyPress& key)
+{
+    using A = Shortcuts::Action;
+    using Area = Shortcuts::Area;
+    auto& transport = audioEngine.getTransport();
+    const auto area = getShortcutArea();
+
+    if (action != A::undoOrRedo)
+        ctrlZUndid = false;
+
+    if (area == Area::playlist && runPlaylistShortcut(action))
+        return true;
+
+    if (area == Area::pianoRoll)
+    {
+        using Tool = PianoRollView::Tool;
+        const auto tool = [this] (Tool chosen)
         {
-            if (key.getModifiers().isShiftDown())
+            editorPanel.setPianoRollTool(chosen);
+            return true;
+        };
+
+        switch (action)
+        {
+            case A::toolDraw:
+            case A::toolPaint:    return tool(Tool::draw);
+            case A::toolSlice:    return tool(Tool::slice);
+            case A::toolDelete:   return tool(Tool::erase);
+            case A::toolSelect:   return tool(Tool::select);
+            case A::toolMute:     return tool(Tool::mute);
+            case A::toolPlayback: return tool(Tool::playback);
+            case A::toolZoom:     return tool(Tool::zoom);
+
+            case A::quickQuantize:
+                editorPanel.quantizeNotes();
+                return true;
+
+            // The roll's own: it has these keys when it has the focus, and
+            // keeps them after a click elsewhere in it took the focus away.
+            case A::selectAll: case A::deselect: case A::copy: case A::cut: case A::paste:
+            case A::duplicate: case A::deleteSelection: case A::zoomIn: case A::zoomOut:
+            case A::moveLeft: case A::moveRight: case A::moveUp: case A::moveDown:
+            case A::strum: case A::flam: case A::arpeggiate:
+                editorPanel.handlePianoRollShortcut(key);
+                return true;
+
+            // Notes selected: they move an octave. None: the typing keyboard does.
+            case A::octaveUp:
+            case A::octaveDown:
+                if (! editorPanel.handlePianoRollShortcut(key))
+                    shiftKeyboardOctave(action == A::octaveUp ? 1 : -1);
+                return true;
+
+            default:
+                break;
+        }
+    }
+
+    switch (action)
+    {
+        case A::saveProject:    saveProject(false); return true;
+        case A::saveProjectAs:  saveProject(true); return true;
+        case A::saveNewVersion: saveNewVersion(); return true;
+        case A::openProject:    chooseSession(SessionChooser::Page::recent); return true;
+        case A::exportWave:     exportAudio(); return true;
+
+        // FL's Ctrl+Z: undo, and pressed again straight away, redo - the
+        // last edit can be looked at both ways. Ctrl+Alt+Z goes further back.
+        case A::undoOrRedo:
+            if (ctrlZUndid && editHistory.canRedo())
+            {
                 redoEdit();
+                ctrlZUndid = false;
+            }
             else
+            {
                 undoEdit();
-
+                ctrlZUndid = true;
+            }
             return true;
-        }
 
-        if (character == 'y')
+        case A::undoStep: undoEdit(); return true;
+        case A::redo:     redoEdit(); return true;
+
+        case A::playStop: transport.togglePlayStop(); return true;
+
+        case A::playPause:
+            if (transport.isPlaying())
+                transport.pause();
+            else
+                transport.play();
+            return true;
+
+        case A::toggleSongMode:       setPatternPlaybackMode(! transportBar.isPatternMode()); return true;
+        case A::toggleRecording:      toggleRecording(); return true;
+        case A::toggleMetronome:      toggleMetronome(); return true;
+        case A::togglePrecount:       togglePrecount(); return true;
+        case A::toggleTypingKeyboard: toggleTypingKeyboard(); return true;
+
+        case A::panic:
+            audioEngine.getMixer().panic();
+            typingKeyboard.releaseAllNotes();
+            setStatusMessage(TRANS("All sound stopped."));
+            return true;
+
+        case A::toggleSnap:         toggleSnapOff(); return true;
+        case A::goToStart:          transport.setPositionBeats(0.0); return true;
+        case A::nextPattern:        stepPattern(1); return true;
+        case A::previousPattern:    stepPattern(-1); return true;
+        case A::nextEmptyPattern:   selectNextEmptyPattern(); return true;
+        case A::renamePattern:      renamePattern(sessionState.getActivePattern()); return true;
+        case A::keyboardOctaveUp:   shiftKeyboardOctave(1); return true;
+        case A::keyboardOctaveDown: shiftKeyboardOctave(-1); return true;
+
+        case A::showShortcuts:      openPreferences(4); return true;
+        case A::togglePlaylist:     panelHost.showOrHidePanel(playlistPanelId); return true;
+        case A::showStepSequencer:  toggleEditorPage(false); return true;
+        case A::showPianoRoll:      toggleEditorPage(true); return true;
+        case A::togglePluginPicker: panelHost.showOrHidePanel(pluginsPanelId); return true;
+        case A::toggleMixer:        panelHost.showOrHidePanel(mixerPanelId); return true;
+        case A::toggleBrowser:      handleCommand(AppCommand::toggleBrowser); return true;
+        case A::midiSettings:       openPreferences(1); return true;
+        case A::arrangeWindows:     handleCommand(AppCommand::resetPanelLayout); return true;
+        case A::closePluginWindows: closePluginWindows(); return true;
+
+        case A::closeAllWindows:
+            closePluginWindows();
+            closeDialogs();
+            return true;
+
+        case A::soloTrack:   soloSelectedTrack(); return true;
+        case A::renameTrack: arrangementView.beginRename(sessionState.getSelectedTrack()); return true;
+
+        default:
+            return false;
+    }
+}
+
+void MainComponent::stepPattern(int delta)
+{
+    const auto pattern = juce::jlimit(0, MidiTrack::maxPatterns - 1, sessionState.getActivePattern() + delta);
+    sessionState.setActivePattern(pattern);
+    setStatusMessage(TRANS("Pattern ") + juce::String(pattern + 1));
+}
+
+void MainComponent::selectNextEmptyPattern()
+{
+    auto& mixer = audioEngine.getMixer();
+
+    for (int pattern = sessionState.getActivePattern() + 1; pattern < MidiTrack::maxPatterns; ++pattern)
+    {
+        auto empty = true;
+
+        for (int i = 0; i < mixer.getNumTracks() && empty; ++i)
+            if (const auto* midi = dynamic_cast<const MidiTrack*>(mixer.getTrack(i)))
+                empty = midi->getClip(pattern).getNumNotes() == 0;
+
+        if (empty)
         {
-            redoEdit();
-            return true;
-        }
-
-        if (character == 's')
-        {
-            saveProject(false);
-            return true;
-        }
-
-        if (character == 'o')
-        {
-            chooseSession(SessionChooser::Page::recent);
-            return true;
-        }
-
-        // The roll handles Ctrl+Q itself when it has focus; this catches it
-        // after a click elsewhere (the snap box, the playlist) took focus away.
-        if (character == 'q' && editorPanel.isShowing() && editorPanel.isPianoRollVisible())
-        {
-            editorPanel.quantizeNotes();
-            return true;
-        }
-
-        if (character == 'n')
-        {
-            chooseSession(SessionChooser::Page::create);
-            return true;
-        }
-
-        // R belongs to the typing keyboard while it is on, so record needs a
-        // combination the note rows can never claim.
-        if (character == 'r')
-        {
-            toggleRecording();
-            return true;
+            // FL's F4: the next empty pattern, and its name asked for.
+            sessionState.setActivePattern(pattern);
+            renamePattern(pattern);
+            return;
         }
     }
 
-    return false;
+    setStatusMessage(TRANS("There is no empty pattern left."));
+}
+
+void MainComponent::toggleSnapOff()
+{
+    // FL's Backspace: between no snap and what it was - Line, at first.
+    const auto current = transportBar.getSnapUnit();
+
+    if (current != SnapUnit::none)
+    {
+        snapBeforeOff = current;
+        transportBar.setSnapUnit(SnapUnit::none);
+    }
+    else
+    {
+        transportBar.setSnapUnit(snapBeforeOff);
+    }
+}
+
+void MainComponent::togglePrecount()
+{
+    if (countInBars > 0)
+    {
+        countInBeforeOff = countInBars;
+        setCountInBars(0);
+    }
+    else
+    {
+        setCountInBars(juce::jmax(1, countInBeforeOff));
+    }
+
+    setStatusMessage(countInBars > 0 ? TRANS("Count-in before recording: ") + juce::String(countInBars) + " bar"
+                                     : TRANS("Count-in before recording: off"));
+}
+
+void MainComponent::toggleTypingKeyboard()
+{
+    const auto enabled = ! typingKeyboard.isEnabled();
+    typingKeyboard.setEnabled(enabled);
+    preferences.typingKeyboard = enabled;
+    preferencesDialog.setTypingKeyboardState(enabled,
+                                             typingKeyboard.getKeymap() == TypingKeyboard::Keymap::simple ? 1 : 0,
+                                             typingKeyboard.getBaseOctave());
+    preferenceChanged();
+    setStatusMessage(enabled ? TRANS("Computer keyboard is now a MIDI controller.")
+                             : TRANS("The computer keyboard no longer plays notes."));
+}
+
+void MainComponent::shiftKeyboardOctave(int delta)
+{
+    typingKeyboard.setBaseOctave(typingKeyboard.getBaseOctave() + delta);
+    preferencesDialog.setTypingKeyboardState(typingKeyboard.isEnabled(),
+                                             typingKeyboard.getKeymap() == TypingKeyboard::Keymap::simple ? 1 : 0,
+                                             typingKeyboard.getBaseOctave());
+    setStatusMessage(TRANS("Keyboard octave: ") + juce::String(typingKeyboard.getBaseOctave()));
+}
+
+void MainComponent::closePluginWindows()
+{
+    // Each one says it is gone on its own, later; closing them all at once is
+    // letting go of them here.
+    pluginWindows.clear();
+}
+
+void MainComponent::toggleEditorPage(bool pianoRoll)
+{
+    // FL's F6 and F7: shown, or hidden when it is already what is showing.
+    const auto showing = panelHost.isPanelOpen(editorPanelId) && ! panelHost.isPanelCovered(editorPanelId)
+                         && editorPanel.isPianoRollVisible() == pianoRoll;
+
+    if (showing)
+    {
+        panelHost.setPanelOpen(editorPanelId, false);
+        return;
+    }
+
+    panelHost.setPanelOpen(editorPanelId, true);
+
+    if (auto* panel = panelHost.findPanel(editorPanelId))
+        panel->toFront(false);
+
+    if (pianoRoll)
+        editorPanel.showPianoRoll();
+    else
+        editorPanel.showStepSequencer();
+
+    lastClickedPanel = ClickedPanel::editor;
+}
+
+void MainComponent::soloSelectedTrack()
+{
+    // FL's S in the mixer: this track alone, or - already alone - everything back.
+    auto& mixer = audioEngine.getMixer();
+    const auto selected = sessionState.getSelectedTrack();
+    auto* track = mixer.getTrack(selected);
+
+    if (track == nullptr)
+        return;
+
+    auto alone = track->isSoloed();
+
+    for (int i = 0; i < mixer.getNumTracks() && alone; ++i)
+        if (i != selected)
+            if (const auto* other = mixer.getTrack(i))
+                alone = ! other->isSoloed();
+
+    if (alone)
+        track->setSoloed(false);
+    else
+        soloTrackExclusively(selected);
+
+    mixerView.repaint();
 }
 
 void MainComponent::prepareWarpedClips()
@@ -1893,7 +2167,7 @@ bool MainComponent::writeProjectTo(const juce::File& file, juce::String& error)
     return true;
 }
 
-void MainComponent::saveProject(bool forceChooser, std::function<void(bool)> onDone)
+void MainComponent::saveProject(bool forceChooser, std::function<void(bool)> onDone, const juce::File& target)
 {
     synchroniseProjectState();
 
@@ -1923,6 +2197,12 @@ void MainComponent::saveProject(bool forceChooser, std::function<void(bool)> onD
         setStatusMessage(TRANS("Saved: ") + file.getFileName());
         finish(true);
     };
+
+    if (target != juce::File())
+    {
+        saveTo(target);
+        return;
+    }
 
     const auto currentFile = projectManager.getProject().projectFile;
 
@@ -1956,6 +2236,25 @@ void MainComponent::saveProject(bool forceChooser, std::function<void(bool)> onD
 
             saveTo(file);
         });
+}
+
+void MainComponent::saveNewVersion()
+{
+    const auto currentFile = projectManager.getProject().projectFile;
+
+    // Never saved: there is nothing to number yet, so it is Save As.
+    if (! currentFile.existsAsFile())
+    {
+        saveProject(true);
+        return;
+    }
+
+    const auto file = Sessions::nextVersionFile(currentFile);
+    saveProject(false, [this, file] (bool saved)
+    {
+        if (saved)
+            setStatusMessage(TRANS("Saved new version: ") + file.getFileName());
+    }, file);
 }
 
 void MainComponent::beginProjectLoad()

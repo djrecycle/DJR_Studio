@@ -279,6 +279,12 @@ private:
         toggle.
     */
     IconChipButton keyboardButton { "keys to plugin", Icon::keyboard };
+
+public:
+    /** The plugin has the keyboard: what is typed is its, not a shortcut. */
+    bool isKeyboardForPlugin() const noexcept { return pluginKeyboard.isEnabled(); }
+
+private:
     PluginKeyboard pluginKeyboard { [this] { return hasNativeEditor ? generatorEditor.get() : nullptr; } };
 
     juce::OwnedArray<IconChipButton> tabButtons;
@@ -349,6 +355,12 @@ private:
 class PluginView
 {
 public:
+    /** Where a key typed in a plugin's own window goes when the plugin is not
+        the one taking the keyboard: the app's shortcuts, as in FL, where
+        Space still plays and F9 still opens the mixer from a plugin window.
+        Set by the main window; returns whether the key did something. */
+    static std::function<bool(const juce::KeyPress&)> forwardShortcut;
+
     virtual ~PluginView() = default;
     /** The generator this was opened for, or nullptr for a channel that has
         none. Together with getTrack() it is what identifies one.
@@ -381,6 +393,8 @@ public:
     int getDesktopWindowStyleFlags() const override;
     /** A detached editor's window comes and goes with this one. */
     void visibilityChanged() override;
+    /** Esc closes it; the rest are the app's shortcuts - see forwardShortcut. */
+    bool keyPressed(const juce::KeyPress& key) override;
 
 private:
     /** Keeps the window from being dragged smaller than the page can survive. */

@@ -247,5 +247,36 @@ juce::Result updateSettings(const juce::File& file, const juce::var& settings, c
                : juce::Result::fail("Cannot write project file");
 }
 
+juce::File nextVersionFile(const juce::File& projectFile)
+{
+    // song_2 is version 2 of "song": the number after the last underscore,
+    // when that is all digits, is the version - anything else is the name.
+    auto base = projectFile.getFileNameWithoutExtension();
+    auto version = 1;
+    const auto underscore = base.lastIndexOfChar('_');
+
+    if (underscore > 0)
+    {
+        const auto tail = base.substring(underscore + 1);
+
+        if (tail.isNotEmpty() && tail.containsOnly("0123456789"))
+        {
+            version = tail.getIntValue();
+            base = base.substring(0, underscore);
+        }
+    }
+
+    const auto extension = projectFile.getFileExtension().isNotEmpty() ? projectFile.getFileExtension()
+                                                                       : juce::String(".djrs");
+
+    for (auto next = juce::jmax(2, version + 1);; ++next)
+    {
+        const auto candidate = projectFile.getSiblingFile(base + "_" + juce::String(next) + extension);
+
+        if (! candidate.exists())
+            return candidate;
+    }
+}
+
 } // namespace Sessions
 } // namespace djr

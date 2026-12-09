@@ -920,6 +920,12 @@ bool EditorPanel::handlePianoRollShortcut(const juce::KeyPress& key)
     return pianoRollVisible && pianoRoll.isShowing() && pianoRoll.handleShortcut(key);
 }
 
+void EditorPanel::setPianoRollTool(PianoRollView::Tool tool)
+{
+    pianoRoll.setTool(tool);
+    refreshToolButtons();
+}
+
 void EditorPanel::quantizeNotes()
 {
     pianoRoll.quantizeSelectedNotes();

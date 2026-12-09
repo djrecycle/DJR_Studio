@@ -55,6 +55,10 @@ namespace Sessions
     /** Newest first, without duplicates, no longer than is useful. */
     juce::StringArray withRecent(juce::StringArray paths, const juce::String& newest);
     juce::StringArray loadRecent();
+
+    /** FL's "Save new version": song.djrs gives song_2.djrs, song_2.djrs gives
+        song_3.djrs - the first number beside it that is not taken yet. */
+    juce::File nextVersionFile(const juce::File& projectFile);
     void noteOpened(const juce::File& file);
     /** The ones opened lately, then whatever else is in the projects folder. */
     std::vector<Summary> findSessions(const juce::StringArray& recent, const juce::File& projectsFolder);

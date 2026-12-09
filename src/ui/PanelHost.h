@@ -37,6 +37,11 @@ public:
     bool isPanelOpen(const juce::String& panelId) const;
     void setPanelOpen(const juce::String& panelId, bool shouldBeOpen);
     void togglePanel(const juce::String& panelId);
+    /** FL's F5/F8/F9: a panel that is open but has another over it is brought
+        forward; one that is shown on top is closed; a closed one is opened. */
+    void showOrHidePanel(const juce::String& panelId);
+    /** Open, and some other open panel lies over part of it. */
+    bool isPanelCovered(const juce::String& panelId) const;
 
     /** Supplies the tiling used by resetLayout() and on first show. It is
         asked to place only the open panels, side by side, never overlapping.

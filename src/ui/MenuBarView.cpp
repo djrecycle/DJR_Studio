@@ -2,6 +2,7 @@
 
 #include "Icons.h"
 #include "Theme.h"
+#include "app/Shortcuts.h"
 
 namespace djr
 {
@@ -153,32 +154,44 @@ void MenuBarView::buttonClicked(juce::Button* button)
 void MenuBarView::showMenuFor(int menuIndex, juce::Button& source)
 {
     juce::PopupMenu menu;
+    using Key = Shortcuts::Action;
+
+    // An item with its FL shortcut written beside it, from the same table the
+    // keys are read from.
+    const auto add = [&menu] (int id, const juce::String& text, bool enabled, bool ticked, Key key)
+    {
+        juce::PopupMenu::Item item(text);
+        item.itemID = id;
+        item.isEnabled = enabled;
+        item.isTicked = ticked;
+        item.shortcutKeyDescription = Shortcuts::describeAction(key);
+        menu.addItem(std::move(item));
+    };
 
     switch (menuIndex)
     {
         case 0: // File
             menu.addItem(1, "New Session...", true, false);
-            menu.addItem(2, "Open Session...", true, false);
+            add(2, "Open Session...", true, false, Key::openProject);
             menu.addSeparator();
-            menu.addItem(3, "Save", true, false);
-            menu.addItem(4, "Save As...", true, false);
+            add(3, "Save", true, false, Key::saveProject);
+            add(4, "Save As...", true, false, Key::saveProjectAs);
+            add(14, "Save New Version", true, false, Key::saveNewVersion);
             menu.addItem(9, "Auto-Save", true, viewState.autoSaveOn);
             menu.addSeparator();
             menu.addItem(5, "Project Manager...", true, false);
             menu.addSeparator();
-            menu.addItem(7, "Export Audio...", true, false);
+            add(7, "Export Audio...", true, false, Key::exportWave);
             menu.addItem(8, "Export Stems...", true, false);
             menu.addSeparator();
             menu.addItem(6, "Quit", true, false);
             break;
 
         case 1: // Edit
-            menu.addItem(12, viewState.undoName.isEmpty() ? "Undo"
-                                                          : "Undo " + viewState.undoName,
-                         viewState.canUndo, false);
-            menu.addItem(13, viewState.redoName.isEmpty() ? "Redo"
-                                                          : "Redo " + viewState.redoName,
-                         viewState.canRedo, false);
+            add(12, viewState.undoName.isEmpty() ? "Undo" : "Undo " + viewState.undoName,
+                viewState.canUndo, false, Key::undoOrRedo);
+            add(13, viewState.redoName.isEmpty() ? "Redo" : "Redo " + viewState.redoName,
+                viewState.canRedo, false, Key::redo);
             menu.addSeparator();
             menu.addItem(10, "Preferences...", true, false);
             menu.addSeparator();
@@ -186,26 +199,26 @@ void MenuBarView::showMenuFor(int menuIndex, juce::Button& source)
             break;
 
         case 2: // View
-            menu.addItem(20, "Playlist", true, viewState.playlistVisible);
+            add(20, "Playlist", true, viewState.playlistVisible, Key::togglePlaylist);
             menu.addItem(26, "Editor", true, viewState.editorVisible);
-            menu.addItem(27, "Mixer", true, viewState.mixerVisible);
-            menu.addItem(28, "Plugins", true, viewState.pluginsVisible);
+            add(27, "Mixer", true, viewState.mixerVisible, Key::toggleMixer);
+            add(28, "Plugins", true, viewState.pluginsVisible, Key::togglePluginPicker);
             menu.addItem(29, "Insert Chain", true, viewState.insertChainVisible);
             menu.addItem(31, "Sample Editor", true, viewState.sampleEditorVisible);
             menu.addSeparator();
-            menu.addItem(30, TRANS("Tidy Panels"));
+            add(30, TRANS("Tidy Panels"), true, false, Key::arrangeWindows);
             menu.addSeparator();
             menu.addItem(21, "Velocity Lane", true, viewState.velocityLaneVisible);
-            menu.addItem(22, "Browser", true, viewState.browserVisible);
+            add(22, "Browser", true, viewState.browserVisible, Key::toggleBrowser);
             menu.addSeparator();
-            menu.addItem(23, "Piano Roll", true, viewState.pianoRollSelected);
-            menu.addItem(24, "Step Sequencer", true, ! viewState.pianoRollSelected);
+            add(23, "Piano Roll", true, viewState.pianoRollSelected, Key::showPianoRoll);
+            add(24, "Step Sequencer", true, ! viewState.pianoRollSelected, Key::showStepSequencer);
             menu.addSeparator();
             menu.addItem(25, "Cycle Browser Dock", true, false);
             break;
 
         case 3: // Tools
-            menu.addItem(42, "Metronome", true, viewState.metronomeOn);
+            add(42, "Metronome", true, viewState.metronomeOn, Key::toggleMetronome);
             menu.addItem(46, TRANS("Metronome volume & sound..."), true, false);
             menu.addSeparator();
             menu.addSectionHeader(TRANS("Count-in before recording"));
@@ -219,6 +232,7 @@ void MenuBarView::showMenuFor(int menuIndex, juce::Button& source)
 
         case 4: // Help
         default:
+            add(51, "Keyboard Shortcuts...", true, false, Key::showShortcuts);
             menu.addItem(50, "About DJR_Studio", true, false);
             break;
     }
@@ -264,6 +278,8 @@ void MenuBarView::showMenuFor(int menuIndex, juce::Button& source)
                 case 40: invoke(AppCommand::scanPlugins); break;
                 case 41: invoke(AppCommand::audioSettings); break;
                 case 50: invoke(AppCommand::about); break;
+                case 51: invoke(AppCommand::showShortcuts); break;
+                case 14: invoke(AppCommand::saveNewVersion); break;
                 default: break;
             }
         });

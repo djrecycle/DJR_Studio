@@ -194,6 +194,7 @@ set(DJR_STUDIO_SOURCES
     src/ui/ProjectManagerDialog.cpp
     src/ui/SessionChooser.cpp
     src/ui/PreferencesDialog.cpp
+    src/ui/ShortcutListView.cpp
     src/ui/Icons.cpp
     src/ui/UiControls.cpp
     src/ui/TrackNameEditor.cpp
