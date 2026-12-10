@@ -4,6 +4,8 @@
 
 #include "audio/AudioAnalysis.h"
 
+#include <algorithm>
+
 #include "Theme.h"
 #include "recording/SampleCapture.h"
 
@@ -74,7 +76,37 @@ namespace
     }
 
     const juce::String dot = juce::String::fromUTF8(" \xc2\xb7 ");
+    /** How sure the tempo has to be to be shown. */
+    constexpr double minimumBeatConfidence = 0.15;
+    /** The same for a pitch: a single note scores near 1, and a mix of many
+        instruments, which has no one pitch, mostly below this. */
+    constexpr double minimumPitchConfidence = 0.75;
+
+    /** A pitch as a tuner says it: the note, then how far off it is and its
+        frequency - "A3", "+14 cents - 220.0 Hz". Empty when it is not sure. */
+    struct PitchTexts
+    {
+        juce::String note, detail;
+        bool found() const { return note.isNotEmpty(); }
+        juce::String joined() const { return found() ? note + " " + detail : juce::String(); }
+    };
+
+    PitchTexts pitchTexts(const AudioAnalysis::Pitch& pitch)
+    {
+        PitchTexts texts;
+
+        if (pitch.midiNote < 0 || pitch.confidence < minimumPitchConfidence)
+            return texts;
+
+        const auto cents = juce::roundToInt(pitch.centsOff);
+        texts.note = pitch.getName();
+        texts.detail = (cents == 0 ? juce::String() : juce::String(cents > 0 ? "+" : "-") + juce::String(std::abs(cents))
+                                                       + juce::String::fromUTF8(" \xc2\xa2") + dot)
+                     + juce::String(pitch.frequencyHz, 1) + " Hz";
+        return texts;
+    }
     const juce::String approx = juce::String::fromUTF8("\xe2\x89\x88 ");
+
 
     /** A segmented choice: one of a row of labels, the picked one filled. */
     class Segments final : public juce::Component
@@ -243,7 +275,7 @@ class SampleEditorView::DetectCard final : public juce::Component
 public:
     /** The shadow falls outside the card, so the component is this much larger. */
     static constexpr int margin = 24;
-    static constexpr int cardWidth = 236;
+    static constexpr int cardWidth = 300;
 
     explicit DetectCard(SampleEditorView& owner) : view(owner)
     {
@@ -269,6 +301,9 @@ public:
             if (view.detectedKey.isNotEmpty())
                 parts.add(view.detectedKey);
 
+            if (view.detectedPitchNote.isNotEmpty())
+                parts.add(view.getDetectedPitchText());
+
             juce::SystemClipboard::copyTextToClipboard(parts.joinIntoString(", "));
             view.setNotice(TRANS("Copied: ") + parts.joinIntoString(", "));
             view.hideDetectCard();
@@ -280,7 +315,11 @@ public:
 
     void setScope(const juce::String& newScope) { scope = newScope; repaint(); }
 
-    int getCardHeight() const { return 12 + 9 + 8 + 38 + 8 + 50 + 8 + 30 + 12; }
+    int getCardHeight() const
+    {
+        const auto rows = static_cast<int>(getFigureRows().size());
+        return 12 + 9 + 8 + figureRowHeight * juce::jmax(1, rows) + figureRowGap * juce::jmax(0, rows - 1) + 8 + 50 + 8 + 30 + 12;
+    }
 
     bool hitTest(int x, int y) override { return getCard().contains(x, y); }
 
@@ -320,44 +359,104 @@ public:
         g.drawText((TRANS("Detect") + dot + scope).toUpperCase(), area.removeFromTop(9), juce::Justification::centredLeft, false);
         area.removeFromTop(8);
 
-        auto figures = area.removeFromTop(38);
-        const auto drawFigure = [&] (const juce::String& caption, const juce::String& value, const juce::String& unit)
+        const auto drawFigure = [&] (juce::Rectangle<int>& row, const Figure& figure)
         {
-            const auto big = Style::condensed(22.0f);
-            const auto valueWidth = juce::roundToInt(juce::GlyphArrangement::getStringWidth(big, value));
-            const auto unitWidth = unit.isEmpty() ? 0 : 4 + juce::roundToInt(juce::GlyphArrangement::getStringWidth(Style::sans(12.0f), unit));
-            auto column = figures.removeFromLeft(juce::jmax(Style::captionWidth(caption), valueWidth + unitWidth + 2));
-            figures.removeFromLeft(14);
-            Style::drawCaption(g, caption, column.removeFromTop(9));
+            auto column = row.removeFromLeft(getFigureWidth(figure));
+            row.removeFromLeft(figureGap);
+            Style::drawCaption(g, figure.caption, column.removeFromTop(9));
             column.removeFromTop(2);
             g.setColour(Style::text());
-            g.setFont(big);
-            g.drawText(value, column.removeFromLeft(valueWidth + 1), juce::Justification::centredLeft, false);
+            g.setFont(Style::condensed(22.0f));
+            g.drawText(figure.value, column.removeFromLeft(getValueWidth(figure) + 1), juce::Justification::centredLeft, false);
 
-            if (unit.isNotEmpty())
+            if (figure.unit.isNotEmpty())
             {
                 g.setColour(Style::label());
                 g.setFont(Style::sans(12.0f));
-                g.drawText(unit, column.withTrimmedLeft(4), juce::Justification::centredLeft, false);
+                g.drawText(figure.unit, column.withTrimmedLeft(4), juce::Justification::centredLeft, false);
             }
         };
 
-        // Only what was found: a dash where a number should be reads as one.
-        if (view.detectedBpm > 0.0)
-            drawFigure(TRANS("Tempo"), approx + juce::String(view.detectedBpm, 1), "BPM");
+        // As many to a row as fit, and the rest on the next.
+        const auto rows = getFigureRows();
 
-        if (view.detectedKey.isNotEmpty())
-            drawFigure(TRANS("Key"), approx + view.detectedKey, {});
+        for (size_t r = 0; r < rows.size(); ++r)
+        {
+            auto row = area.removeFromTop(figureRowHeight);
+
+            if (r + 1 < rows.size())
+                area.removeFromTop(figureRowGap);
+
+            for (const auto& figure : rows[r])
+                drawFigure(row, figure);
+        }
 
         area.removeFromTop(8);
         g.setColour(Style::soft());
         g.setFont(Style::sans(12.0f));
-        g.drawFittedText(TRANS("Both are guesses from what is on screen. Check by ear before you rely on them."),
+        g.drawFittedText(TRANS("These are guesses from what is on screen. Check by ear before you rely on them."),
                          area.removeFromTop(50), juce::Justification::topLeft, 3, 1.0f);
     }
 
 private:
     juce::Rectangle<int> getCard() const { return getLocalBounds().reduced(margin); }
+
+    static constexpr int figureRowHeight = 38;
+    static constexpr int figureRowGap = 8;
+    static constexpr int figureGap = 14;
+
+    struct Figure
+    {
+        juce::String caption, value, unit;
+    };
+
+    static int getValueWidth(const Figure& figure)
+    {
+        return juce::roundToInt(juce::GlyphArrangement::getStringWidth(Style::condensed(22.0f), figure.value));
+    }
+
+    static int getFigureWidth(const Figure& figure)
+    {
+        const auto unitWidth = figure.unit.isEmpty() ? 0
+                             : 4 + juce::roundToInt(juce::GlyphArrangement::getStringWidth(Style::sans(12.0f), figure.unit));
+        return juce::jmax(Style::captionWidth(figure.caption), getValueWidth(figure) + unitWidth + 2);
+    }
+
+    /** What was found, in rows that fit the card: a dash where a number
+        should be reads as a number, so nothing is shown for what was not. */
+    std::vector<std::vector<Figure>> getFigureRows() const
+    {
+        std::vector<Figure> found;
+
+        if (view.detectedBpm > 0.0)
+            found.push_back({ TRANS("Tempo"), approx + juce::String(view.detectedBpm, 1), "BPM" });
+
+        if (view.detectedKey.isNotEmpty())
+            found.push_back({ TRANS("Key"), approx + view.detectedKey, {} });
+
+        if (view.detectedPitchNote.isNotEmpty())
+            found.push_back({ TRANS("Pitch"), approx + view.detectedPitchNote, view.detectedPitchDetail });
+
+        std::vector<std::vector<Figure>> rows;
+        const auto room = cardWidth - 28;
+        auto used = 0;
+
+        for (const auto& figure : found)
+        {
+            const auto width = getFigureWidth(figure);
+
+            if (rows.empty() || (used > 0 && used + width > room))
+            {
+                rows.emplace_back();
+                used = 0;
+            }
+
+            rows.back().push_back(figure);
+            used += width + figureGap;
+        }
+
+        return rows;
+    }
 
     SampleEditorView& view;
     juce::String scope;
@@ -609,7 +708,7 @@ juce::Array<juce::Button*> SampleEditorView::allButtons()
 {
     return { &recordButton, &modeButton, &appendButton, &clearButton, &loadButton, &exportButton, &sendButton,
              &playButton, &stopButton, &loopButton, &undoButton, &redoButton, &cutButton, &copyButton, &pasteButton,
-             &deleteButton, &trimButton, &silenceButton, &insertSilenceButton, &dcButton, &noiseButton, &detectButton,
+             &deleteButton, &trimButton, &silenceButton, &insertSilenceButton, &dcButton, &noiseButton, &detectButton, &beatsButton,
              &normaliseButton, &amplifyButton, &reverseButton, &fadeInButton, &fadeOutButton, &pitchButton,
              &stretchButton, &swapButton, &monoButton, &declickButton, &snapButton, &zoomSelectionButton,
              &zoomOutButton, &zoomInButton, &fitButton };
@@ -644,7 +743,9 @@ SampleEditorView::SampleEditorView()
     tip(insertSilenceButton, TRANS("Insert silence"), "I");
     tip(dcButton, TRANS("Center: remove a DC offset"));
     tip(noiseButton, TRANS("Noise: white or pink"));
-    tip(detectButton, TRANS("Detect tempo and key"));
+    tip(detectButton, TRANS("Detect tempo, key and pitch"));
+    tip(beatsButton, TRANS("Mark the beats: reads the tempo of the selection, or of everything, and flags each beat. "
+                           "Click again with nothing selected to clear them"));
     tip(normaliseButton, TRANS("Normalize"), "N");
     tip(amplifyButton, TRANS("Gain"), "G");
     tip(reverseButton, TRANS("Reverse"), "R");
@@ -1166,7 +1267,8 @@ void SampleEditorView::resized()
                 &insertSilenceButton, nullptr, &dcButton, &noiseButton, nullptr, &detectButton },
               gridX, toolbarPad, 3, 26);
     layoutRow({ &normaliseButton, &amplifyButton, &reverseButton, nullptr, &fadeInButton, &fadeOutButton, nullptr,
-                &pitchButton, &stretchButton, nullptr, &swapButton, &monoButton, &declickButton },
+                &pitchButton, &stretchButton, nullptr, &swapButton, &monoButton, &declickButton, nullptr,
+                &beatsButton },
               gridX, toolbarPad + rowHeight + rowGap, 3, 26);
 
     // The meter, on the right, where there is one.
@@ -1324,6 +1426,9 @@ juce::Array<SampleEditorView::InfoCell> SampleEditorView::getInfoCells() const
     if (detectedKey.isNotEmpty())
         cells.add({ TRANS("Key"), approx + detectedKey });
 
+    if (detectedPitchNote.isNotEmpty())
+        cells.add({ TRANS("Pitch"), approx + getDetectedPitchText() });
+
     return cells;
 }
 
@@ -1394,6 +1499,7 @@ void SampleEditorView::paint(juce::Graphics& g)
         g.fillRect(juce::Rectangle<double>(juce::jmax(regionRight, static_cast<double>(area.getX())), area.getY(),
                                            area.getRight() - juce::jmax(regionRight, static_cast<double>(area.getX())), area.getHeight()).toFloat());
 
+    drawBeatMarkers(g, area);
     drawSelection(g, area);
     drawFadePreview(g, area);
     drawNotice(g);
@@ -2211,6 +2317,8 @@ void SampleEditorView::buttonClicked(juce::Button* button)
         perform(Command::noise);
     else if (button == &detectButton)
         detectTempoAndPitch();
+    else if (button == &beatsButton)
+        detectBeatMarkers();
     else if (button == &normaliseButton)
         perform(Command::normalise);
     else if (button == &reverseButton)
@@ -2989,7 +3097,7 @@ void SampleEditorView::refreshButtons()
 
     pasteButton.setEnabled(editable && clipboardAudio.getNumSamples() > 0);
 
-    for (auto* button : { &silenceButton, &insertSilenceButton, &normaliseButton, &reverseButton, &detectButton,
+    for (auto* button : { &silenceButton, &insertSilenceButton, &normaliseButton, &reverseButton, &detectButton, &beatsButton,
                           &exportButton, &amplifyButton, &fadeInButton, &fadeOutButton, &declickButton, &dcButton,
                           &noiseButton, &playButton, &loopButton, &stopButton })
         button->setEnabled(editable);
@@ -3126,17 +3234,21 @@ void SampleEditorView::detectTempoAndPitch()
     const auto rate = clip->getClipSampleRate();
     const auto tempo = AudioAnalysis::detectTempo(region, length, rate);
     const auto key = AudioAnalysis::detectKey(region, length, rate);
+    const auto pitch = AudioAnalysis::detectPitch(region, length, rate);
 
     // Kept as approximations because that is what they are. A number with no
     // hedge in front of it reads as a measurement.
-    detectedBpm = tempo.bpm > 0.0 && tempo.confidence > 0.15 ? tempo.bpm : 0.0;
-    detectedTempo = detectedBpm > 0.0 ? juce::String(juce::roundToInt(detectedBpm)) + " BPM" : juce::String();
+    detectedBpm = tempo.bpm > 0.0 && tempo.confidence > minimumBeatConfidence ? tempo.bpm : 0.0;
+    detectedTempo = detectedBpm > 0.0 ? juce::String(detectedBpm, 1) + " BPM" : juce::String();
     detectedKey = key.tonic >= 0 ? key.getName() : juce::String();
+    const auto pitchFound = pitchTexts(pitch);
+    detectedPitchNote = pitchFound.note;
+    detectedPitchDetail = pitchFound.detail;
 
-    if (detectedTempo.isEmpty() && detectedKey.isEmpty())
+    if (detectedTempo.isEmpty() && detectedKey.isEmpty() && detectedPitchNote.isEmpty())
     {
         hideDetectCard();
-        setNotice(TRANS("No tempo or key stood out."));
+        setNotice(TRANS("No tempo, key or pitch stood out."));
         return;
     }
 
@@ -3151,6 +3263,146 @@ void SampleEditorView::detectTempoAndPitch()
     layoutDetectCard();
     detectCard->toFront(false);
     repaint();
+}
+
+bool SampleEditorView::beatMarkersCurrent() const
+{
+    if (beatMarkers.empty() || clip == nullptr)
+        return false;
+
+    const std::weak_ptr<const juce::AudioBuffer<float>> now = clip->getSharedSamples();
+    return ! beatMarkersFor.owner_before(now) && ! now.owner_before(beatMarkersFor);
+}
+
+std::vector<double> SampleEditorView::getBeatMarkers() const
+{
+    return beatMarkersCurrent() ? beatMarkers : std::vector<double>();
+}
+
+void SampleEditorView::clearBeatMarkers()
+{
+    beatMarkers.clear();
+    beatMarkersFor.reset();
+}
+
+void SampleEditorView::detectBeatMarkers()
+{
+    refreshClipPointer();
+
+    if (clip == nullptr)
+    {
+        setNotice(TRANS("There is nothing to listen to yet."));
+        return;
+    }
+
+    // Markers up and nothing chosen to read again: the click takes them away.
+    if (beatMarkersCurrent() && ! hasSelection())
+    {
+        clearBeatMarkers();
+        setNotice(TRANS("Beat markers cleared."));
+        repaint();
+        return;
+    }
+
+    int first = 0;
+    int length = 0;
+    getEditRange(first, length);
+
+    juce::AudioBuffer<float> region;
+
+    if (length <= 0 || ! clip->copySamples(first, length, region))
+    {
+        setNotice(TRANS("That audio could not be read."));
+        return;
+    }
+
+    const auto grid = AudioAnalysis::detectBeats(region, length, clip->getClipSampleRate());
+
+    if (! grid.isValid() || grid.confidence <= minimumBeatConfidence)
+    {
+        clearBeatMarkers();
+        setNotice(TRANS("No steady beat stood out. Four seconds or more are needed."));
+        repaint();
+        return;
+    }
+
+    clearBeatMarkers();
+    // Live music drifts: past the stretch the grid keeps time with, its lines
+    // would sit beside the beats rather than on them, so they stop there.
+    const auto reliableEnd = grid.reliableSamples > 0.0
+                                 ? juce::jmin(static_cast<double>(length), grid.reliableStartSamples + grid.reliableSamples)
+                                 : static_cast<double>(length);
+    const auto partOnly = reliableEnd - grid.reliableStartSamples < 0.98 * length;
+    const auto count = grid.countBeats(reliableEnd);
+    beatMarkers.reserve(static_cast<size_t>(count));
+
+    for (int i = 0; i < count; ++i)
+        beatMarkers.push_back(first + grid.getBeatPosition(i));
+
+    beatMarkersFor = clip->getSharedSamples();
+    detectedBpm = grid.bpm;
+    detectedTempo = juce::String(grid.bpm, 1) + " BPM";
+    setNotice(juce::String(count) + TRANS(" beats at ") + juce::String(grid.bpm, 1) + " BPM"
+              + (partOnly ? TRANS(", first part only") : juce::String()));
+    repaint();
+}
+
+void SampleEditorView::drawBeatMarkers(juce::Graphics& g, juce::Rectangle<int> area) const
+{
+    if (! beatMarkersCurrent() || ! g.clipRegionIntersects(area))
+        return;
+
+    // However far in or out the view is, the lines stay a few pixels apart
+    // and a flag keeps room for its name: every second, fourth, eighth beat
+    // gets one as the beats close up.
+    const auto beatLength = beatMarkers.size() > 1 ? beatMarkers[1] - beatMarkers[0] : 0.0;
+    const auto spacing = beatLength > 0.0 ? beatLength / samplesPerPixel : 1.0e9;
+    auto lineEvery = 1;
+    auto flagEvery = 1;
+
+    while (spacing * lineEvery < 10.0)
+        lineEvery *= 2;
+
+    while (spacing * flagEvery < 58.0)
+        flagEvery *= 2;
+
+    juce::Graphics::ScopedSaveState state(g);
+    g.reduceClipRegion(area);
+    const auto painted = g.getClipBounds();
+
+    const auto firstVisible = std::lower_bound(beatMarkers.begin(), beatMarkers.end(), sampleAtX(painted.getX() - 80));
+    const auto colour = Theme::amber();
+    const auto font = Style::mono(9.0f, 700);
+    g.setFont(font);
+
+    for (auto it = firstVisible; it != beatMarkers.end(); ++it)
+    {
+        const auto index = static_cast<int>(it - beatMarkers.begin());
+        const auto x = xAtSample(*it);
+
+        if (x > painted.getRight())
+            break;
+
+        if (index % lineEvery != 0)
+            continue;
+
+        const auto labelled = index % flagEvery == 0;
+        g.setColour(colour.withAlpha(labelled ? 0.85f : 0.5f));
+        g.fillRect(juce::Rectangle<float>(static_cast<float>(x), static_cast<float>(area.getY()), 1.0f,
+                                          static_cast<float>(area.getHeight())));
+
+        if (! labelled)
+            continue;
+
+        const auto text = TRANS("Beat") + " " + juce::String(index + 1);
+        const auto width = juce::roundToInt(juce::GlyphArrangement::getStringWidth(font, text)) + 10;
+        const auto flag = juce::Rectangle<float>(static_cast<float>(x), static_cast<float>(area.getY()),
+                                                 static_cast<float>(width), 13.0f);
+        g.setColour(colour);
+        g.fillRoundedRectangle(flag, 2.0f);
+        g.setColour(Style::wave());
+        g.drawText(text, flag.toNearestInt(), juce::Justification::centred, false);
+    }
 }
 
 void SampleEditorView::layoutDetectCard()

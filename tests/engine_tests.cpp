@@ -5729,6 +5729,27 @@ int main()
         check(std::abs(pitch.frequencyHz - 440.0) < 5.0,
               "a sine at 440 Hz is heard as 440 Hz");
         check(pitch.midiNote == 69, "which is the A above middle C");
+        check(std::abs(pitch.frequencyHz - 440.0) < 0.6 && std::abs(pitch.centsOff) < 2.0,
+              "a held A is dead on, not four cents out (got " + juce::String(pitch.frequencyHz, 2) + " Hz, " + juce::String(pitch.centsOff, 1) + " cents)");
+
+        for (const auto hz : { 82.41, 220.0, 261.63, 1318.5 })
+        {
+            juce::AudioBuffer<float> other(1, static_cast<int>(rate * 2.0));
+            double angle = 0.0;
+
+            for (int i = 0; i < other.getNumSamples(); ++i)
+            {
+                other.setSample(0, i, 0.5f * static_cast<float>(std::sin(angle)));
+                angle += juce::MathConstants<double>::twoPi * hz / rate;
+            }
+
+            const auto heard = djr::AudioAnalysis::detectPitch(other, other.getNumSamples(), rate);
+            check(std::abs(heard.centsOff) < 6.0 && std::abs(heard.frequencyHz / hz - 1.0) < 0.004,
+                  "a sine at " + juce::String(hz, 2) + " Hz is within a few cents (got " + juce::String(heard.frequencyHz, 2) + ")");
+        }
+
+        check(pitch.getName() == "A3" && djr::AudioAnalysis::Pitch().getName().isEmpty(),
+              "named as the piano roll names it, and nameless when there is no pitch");
 
         // Eight seconds of clicks at 120 BPM: one every half second.
         juce::AudioBuffer<float> clicks(1, static_cast<int>(rate * 8.0));
@@ -5756,6 +5777,356 @@ int main()
               "silence is not given a pitch");
         check(djr::AudioAnalysis::detectTempo(silence, silence.getNumSamples(), rate).bpm <= 0.0,
               "and not given a tempo either");
+    }
+
+    // The beat grid: tempo to a tenth of a BPM, and where the beats fall. Built
+    // on sounds whose beats are known to the sample - clicks, and a drum loop
+    // over a held chord - so a wrong tempo or a grid that drifts has nowhere
+    // to hide.
+    {
+        namespace A = djr::AudioAnalysis;
+        constexpr double rate = 44100.0;
+        auto noiseState = 12345u;
+        const auto noise = [&noiseState]
+        {
+            noiseState = noiseState * 1664525u + 1013904223u;
+            return static_cast<float>(noiseState >> 8) / 8388608.0f - 1.0f;
+        };
+
+        const auto clickTrack = [&] (double bpm, double seconds, double offsetSeconds)
+        {
+            juce::AudioBuffer<float> audio(1, static_cast<int>(rate * seconds));
+            audio.clear();
+
+            for (int k = 0;; ++k)
+            {
+                const auto at = static_cast<int>(std::lround((offsetSeconds + k * 60.0 / bpm) * rate));
+
+                if (at >= audio.getNumSamples())
+                    break;
+
+                for (int i = 0; i < 400 && at + i < audio.getNumSamples(); ++i)
+                    audio.setSample(0, at + i, (i % 2 == 0 ? 0.8f : -0.8f) * (1.0f - i / 400.0f));
+            }
+
+            return audio;
+        };
+
+        // Kick on every beat, snare on the second and fourth, hats between,
+        // a held two-note chord under all of it.
+        const auto drumLoop = [&] (double bpm, double seconds, double offsetSeconds)
+        {
+            juce::AudioBuffer<float> audio(1, static_cast<int>(rate * seconds));
+            audio.clear();
+            const auto total = audio.getNumSamples();
+
+            for (int i = 0; i < total; ++i)
+            {
+                const auto t = i / rate;
+                audio.setSample(0, i, 0.04f * static_cast<float>(std::sin(2.0 * juce::MathConstants<double>::pi * 220.0 * t)
+                                                               + std::sin(2.0 * juce::MathConstants<double>::pi * 330.0 * t)));
+            }
+
+            const auto beat = 60.0 / bpm;
+
+            for (int k = 0;; ++k)
+            {
+                const auto start = static_cast<int>(std::lround((offsetSeconds + k * beat) * rate));
+
+                if (start >= total)
+                    break;
+
+                for (int i = 0; i < 4000 && start + i < total; ++i)
+                {
+                    const auto t = i / rate;
+                    auto value = 0.8f * static_cast<float>(std::sin(2.0 * juce::MathConstants<double>::pi * 60.0 * t) * std::exp(-t / 0.04));
+
+                    if (k % 2 == 1 && i < 5000)
+                        value += 0.5f * noise() * static_cast<float>(std::exp(-t / 0.05));
+
+                    audio.addSample(0, start + i, value);
+                }
+
+                const auto hat = static_cast<int>(std::lround((offsetSeconds + (k + 0.5) * beat) * rate));
+                float previous = 0.0f;
+
+                for (int i = 0; i < 900 && hat + i < total; ++i)
+                {
+                    const auto current = noise();
+                    audio.addSample(0, hat + i, 0.25f * (current - previous) * static_cast<float>(std::exp(-(i / rate) / 0.012)));
+                    previous = current;
+                }
+            }
+
+            return audio;
+        };
+
+        const auto firstBeatErrorMs = [&] (const A::BeatGrid& grid, double offsetSeconds)
+        {
+            return std::abs(grid.firstBeatSamples / rate - offsetSeconds) * 1000.0;
+        };
+
+        // Clicks: the simplest case has to be exact.
+        {
+            const auto audio = clickTrack(120.0, 12.0, 0.13);
+            const auto grid = A::detectBeats(audio, audio.getNumSamples(), rate);
+            check(grid.isValid() && std::abs(grid.bpm - 120.0) < 0.1, "beats: clicks at 120 BPM read as 120.0 (got " + juce::String(grid.bpm, 3) + ")");
+            check(firstBeatErrorMs(grid, 0.13) < 8.0, "beats: and the first beat is found where it is (off by "
+                                                          + juce::String(firstBeatErrorMs(grid, 0.13), 1) + " ms)");
+            check(std::abs(grid.beatLengthSamples - 0.5 * rate) < 20.0, "beats: a beat is half a second long at 120 BPM");
+            check(grid.countBeats(10.0 * rate) == 20 && grid.countBeats(0.1 * rate) == 0,
+                  "beats: the beats inside ten seconds are counted, and none before the first");
+            check(grid.confidence > 0.5, "beats: clicks are a confident answer");
+        }
+
+        // A tempo that is not a whole number, over a drum loop with a chord.
+        {
+            const auto audio = drumLoop(111.9, 40.0, 0.21);
+            const auto grid = A::detectBeats(audio, audio.getNumSamples(), rate);
+            check(grid.isValid() && std::abs(grid.bpm - 111.9) < 0.1, "beats: a drum loop at 111.9 BPM reads as 111.9 (got " + juce::String(grid.bpm, 3) + ")");
+            check(firstBeatErrorMs(grid, 0.21) < 12.0, "beats: the loop's first kick is the first beat (off by "
+                                                           + juce::String(firstBeatErrorMs(grid, 0.21), 1) + " ms)");
+        }
+
+        // The tempo only shows itself in full over the whole song: two minutes
+        // on, a grid a twentieth of a BPM out would be half a beat late.
+        {
+            const auto audio = drumLoop(111.9, 120.0, 0.21);
+            const auto grid = A::detectBeats(audio, audio.getNumSamples(), rate);
+            const auto last = static_cast<int>((120.0 - 1.0) / (60.0 / 111.9));
+            const auto expected = 0.21 + last * 60.0 / 111.9;
+            const auto lateBy = std::abs(grid.getBeatPosition(last) / rate - expected) * 1000.0;
+            check(grid.isValid() && std::abs(grid.bpm - 111.9) < 0.03, "beats: two minutes of the loop still read as 111.9 (got " + juce::String(grid.bpm, 3) + ")");
+            check(lateBy < 15.0, "beats: and the beat after two minutes is where the grid says (off by " + juce::String(lateBy, 1) + " ms)");
+        }
+
+        // Slow and fast: neither is mistaken for half or double itself. (A bare,
+        // even click train past about 170 BPM cannot be told from one at half
+        // the speed - every other click explains it just as well - and goes to
+        // the slower, the more usual of the two. Music with accents can.)
+        for (const auto bpm : { 75.0, 90.0, 150.0, 160.0 })
+        {
+            const auto audio = clickTrack(bpm, 20.0, 0.1);
+            const auto grid = A::detectBeats(audio, audio.getNumSamples(), rate);
+            check(grid.isValid() && std::abs(grid.bpm - bpm) < 0.1,
+                  "beats: clicks at " + juce::String(bpm, 0) + " BPM are not taken for another octave (got " + juce::String(grid.bpm, 2) + ")");
+        }
+
+        // A short region: all that is asked of it is to be close.
+        {
+            const auto audio = drumLoop(128.0, 5.0, 0.05);
+            const auto grid = A::detectBeats(audio, audio.getNumSamples(), rate);
+            check(grid.isValid() && std::abs(grid.bpm - 128.0) < 1.5, "beats: five seconds are enough to be close (got " + juce::String(grid.bpm, 2) + ")");
+        }
+
+        // The old tempo question gives the same answer.
+        {
+            const auto audio = clickTrack(100.0, 10.0, 0.0);
+            const auto tempo = A::detectTempo(audio, audio.getNumSamples(), rate);
+            check(std::abs(tempo.bpm - 100.0) < 0.1, "beats: detectTempo is the grid's tempo");
+        }
+
+        // Nothing to keep time with: noise, silence, and too little.
+        {
+            juce::AudioBuffer<float> rain(1, static_cast<int>(rate * 10.0));
+
+            for (int i = 0; i < rain.getNumSamples(); ++i)
+                rain.setSample(0, i, 0.3f * noise());
+
+            const auto grid = A::detectBeats(rain, rain.getNumSamples(), rate);
+            check(grid.confidence < 0.15, "beats: steady noise is not confident of a tempo (confidence " + juce::String(grid.confidence, 2) + ")");
+
+            juce::AudioBuffer<float> silence(1, static_cast<int>(rate * 10.0));
+            silence.clear();
+            check(! A::detectBeats(silence, silence.getNumSamples(), rate).isValid(), "beats: silence has no beats");
+
+            const auto brief = clickTrack(120.0, 3.0, 0.0);
+            check(! A::detectBeats(brief, brief.getNumSamples(), rate).isValid(), "beats: under four seconds is too little to say");
+        }
+    }
+
+    // The flag button and the Detect card in the sample editor: what they
+    // read, where the markers go, and when they go away again.
+    {
+        constexpr double rate = 44100.0;
+        const auto clicksAt = [&] (double bpm, double seconds)
+        {
+            juce::AudioBuffer<float> audio(2, static_cast<int>(rate * seconds));
+            audio.clear();
+
+            for (int k = 0;; ++k)
+            {
+                const auto at = static_cast<int>(std::lround((0.1 + k * 60.0 / bpm) * rate));
+
+                if (at >= audio.getNumSamples())
+                    break;
+
+                for (int i = 0; i < 400 && at + i < audio.getNumSamples(); ++i)
+                    for (int channel = 0; channel < 2; ++channel)
+                        audio.setSample(channel, at + i, (i % 2 == 0 ? 0.8f : -0.8f) * (1.0f - i / 400.0f));
+            }
+
+            return audio;
+        };
+
+        const auto wave = clicksAt(120.0, 10.0);
+        auto clip = djr::AudioClip::createFromBuffer("clicks", wave, wave.getNumSamples(), rate);
+        djr::SampleEditorView view;
+        view.setSize(1000, 540);
+        view.setClipSource([&] { return clip.get(); }, "clicks");
+
+        check(view.getBeatMarkers().empty(), "beat markers: none before anything is detected");
+        view.detectBeatMarkers();
+        auto markers = view.getBeatMarkers();
+        check(markers.size() == 20 && std::abs(markers[0] / rate - 0.1) < 0.008 && std::abs(markers[19] / rate - 9.6) < 0.015,
+              "beat markers: twenty beats in ten seconds at 120 BPM, first at 0.1 s (got " + juce::String(static_cast<int>(markers.size())) + ")");
+        check(view.getDetectedTempoText() == "120.0 BPM", "beat markers: the tempo reads to a tenth in the info strip (got " + view.getDetectedTempoText() + ")");
+
+        // Painted: the flags and lines are drawn without trouble, zoomed in and out.
+        {
+            juce::Image image(juce::Image::ARGB, 1000, 540, true);
+            juce::Graphics g(image);
+            view.paintEntireComponent(g, false);
+            view.setSelection(static_cast<int>(1.0 * rate), static_cast<int>(3.0 * rate));
+            view.perform(djr::SampleEditorView::Command::zoomToSelection);
+            view.paintEntireComponent(g, false);
+            view.setSelection(0, 0);
+            check(view.getVisibleLength() < 3.0 * rate && ! view.getBeatMarkers().empty(),
+                  "beat markers: painted whole and zoomed in, and still there");
+        }
+
+        // With nothing selected a second click takes them away.
+        view.detectBeatMarkers();
+        check(view.getBeatMarkers().empty(), "beat markers: a second click with nothing selected clears them");
+
+        // A selection reads that part, and only marks that part.
+        view.setSelection(static_cast<int>(2.0 * rate), static_cast<int>(6.0 * rate));
+        view.detectBeatMarkers();
+        markers = view.getBeatMarkers();
+        check(! markers.empty() && markers.front() >= 2.0 * rate - 1.0 && markers.back() < 6.0 * rate
+                  && markers.size() >= 7 && markers.size() <= 9,
+              "beat markers: a selection marks only its own beats (got " + juce::String(static_cast<int>(markers.size())) + ")");
+
+        // With a selection a click reads it again rather than clearing.
+        view.detectBeatMarkers();
+        check(! view.getBeatMarkers().empty(), "beat markers: with a selection a click reads again");
+
+        // Editing the audio moves the beats: the markers go.
+        view.setSelection(static_cast<int>(1.0 * rate), static_cast<int>(1.5 * rate));
+        check(view.keyPressed(juce::KeyPress('s', {}, 's')) && view.getBeatMarkers().empty(),
+              "beat markers: an edit takes them away, since the beats are no longer there");
+
+        // A drum loop with a chord under it names a tempo but no pitch.
+        {
+            // A drum loop with a chord under it, 111.9 BPM, ten seconds.
+            juce::AudioBuffer<float> loop(2, static_cast<int>(rate * 10.0));
+            loop.clear();
+            auto seed = 7u;
+            const auto rnd = [&seed] { seed = seed * 1664525u + 1013904223u; return static_cast<float>(seed >> 8) / 8388608.0f - 1.0f; };
+            for (int i = 0; i < loop.getNumSamples(); ++i)
+                for (int channel = 0; channel < 2; ++channel)
+                    loop.setSample(channel, i, 0.05f * static_cast<float>(std::sin(2.0 * juce::MathConstants<double>::pi * 220.0 * i / rate)));
+            const auto beat = 60.0 / 111.9;
+            for (int k = 0; k < 40; ++k)
+            {
+                const auto start = static_cast<int>((0.21 + k * beat) * rate);
+                for (int i = 0; i < 6000 && start + i < loop.getNumSamples(); ++i)
+                {
+                    const auto time = i / rate;
+                    auto value = 0.8f * static_cast<float>(std::sin(2.0 * juce::MathConstants<double>::pi * 60.0 * time) * std::exp(-time / 0.05));
+                    if (k % 2 == 1) value += 0.5f * rnd() * static_cast<float>(std::exp(-time / 0.05));
+                    loop.addSample(0, start + i, value);
+                    loop.addSample(1, start + i, value);
+                }
+            }
+            auto loopClip = djr::AudioClip::createFromBuffer("loop", loop, loop.getNumSamples(), rate);
+            djr::SampleEditorView snapView;
+            snapView.setSize(1000, 540);
+            snapView.setClipSource([&] { return loopClip.get(); }, "Justin loop 111.9");
+            snapView.detectTempoAndPitch();
+            check(snapView.getDetectedPitchText().isEmpty(),
+                  "detect: a drum loop has no single pitch to name (got " + snapView.getDetectedPitchText() + ")");
+        }
+
+        // Too short, and nothing to find.
+        const auto brief = clicksAt(120.0, 2.0);
+        auto briefClip = djr::AudioClip::createFromBuffer("brief", brief, brief.getNumSamples(), rate);
+        djr::SampleEditorView briefView;
+        briefView.setSize(1000, 540);
+        briefView.setClipSource([&] { return briefClip.get(); }, "brief");
+        briefView.detectBeatMarkers();
+        check(briefView.getBeatMarkers().empty(), "beat markers: two seconds are too few to mark");
+
+        // A recording that opens with a crowd and no beat: the grid is built
+        // from where the music keeps time, and says where that begins.
+        {
+            const auto beat = clicksAt(120.0, 60.0);
+            juce::AudioBuffer<float> opening(2, static_cast<int>(40.0 * rate) + beat.getNumSamples());
+            opening.clear();
+            auto seed = 99u;
+
+            for (int i = 0; i < static_cast<int>(40.0 * rate); ++i)
+            {
+                seed = seed * 1664525u + 1013904223u;
+                const auto hiss = 0.05f * (static_cast<float>(seed >> 8) / 8388608.0f - 1.0f);
+                opening.setSample(0, i, hiss);
+                opening.setSample(1, i, hiss);
+            }
+
+            for (int channel = 0; channel < 2; ++channel)
+                opening.copyFrom(channel, static_cast<int>(40.0 * rate), beat, juce::jmin(channel, beat.getNumChannels() - 1), 0,
+                                 beat.getNumSamples());
+
+            const auto grid = djr::AudioAnalysis::detectBeats(opening, opening.getNumSamples(), rate);
+            check(grid.isValid() && std::abs(grid.bpm - 120.0) < 0.2 && grid.confidence > 0.15,
+                  "beats: music that follows a beatless opening still reads 120 (got " + juce::String(grid.bpm, 3) + ")");
+            check(grid.reliableStartSamples >= 30.0 * rate && grid.reliableStartSamples <= 41.0 * rate,
+                  "beats: and the grid says it starts where the beat does (got "
+                      + juce::String(grid.reliableStartSamples / rate, 1) + " s)");
+        }
+
+        // The key is read from the whole recording, not only its first
+        // forty-five seconds: hiss for fifty seconds, then a chord.
+        {
+            const auto total = static_cast<int>(70.0 * rate);
+            juce::AudioBuffer<float> song(1, total);
+            auto seed = 5u;
+
+            for (int i = 0; i < total; ++i)
+            {
+                seed = seed * 1664525u + 1013904223u;
+                auto value = 0.02f * (static_cast<float>(seed >> 8) / 8388608.0f - 1.0f);
+
+                if (i >= static_cast<int>(50.0 * rate))
+                    for (const auto frequency : { 220.0, 261.63, 329.63 })
+                        value += 0.2f * static_cast<float>(std::sin(2.0 * juce::MathConstants<double>::pi * frequency * i / rate));
+
+                song.setSample(0, i, value);
+            }
+
+            const auto key = djr::AudioAnalysis::detectKey(song, total, rate);
+            check(key.tonic >= 0, "key: a chord late in the recording is still found");
+        }
+
+        // The Detect card reads a pitch off a single note.
+        juce::AudioBuffer<float> note(1, static_cast<int>(rate * 1.0));
+
+        for (int i = 0; i < note.getNumSamples(); ++i)
+            note.setSample(0, i, 0.5f * static_cast<float>(std::sin(2.0 * juce::MathConstants<double>::pi * 440.0 * i / rate)));
+
+        auto noteClip = djr::AudioClip::createFromBuffer("a", note, note.getNumSamples(), rate);
+        djr::SampleEditorView noteView;
+        noteView.setSize(1000, 540);
+        noteView.setClipSource([&] { return noteClip.get(); }, "a");
+        noteView.detectTempoAndPitch();
+        check(noteView.getDetectedPitchText().startsWith("A3") && noteView.getDetectedPitchText().contains("Hz"),
+              "detect: a held A is read as A3 with its frequency (got " + noteView.getDetectedPitchText() + ")");
+        check(noteView.getDetectedTempoText().isEmpty(), "detect: and a second of one note has no tempo");
+
+        // A mix of many beats has no single pitch to name.
+        view.detectTempoAndPitch();
+        check(view.getDetectedPitchText().isEmpty() || view.getDetectedPitchText().contains("Hz"),
+              "detect: clicks either name a pitch with its frequency or none at all");
     }
 
     // The preview synth's own controls. What a channel sounds like before an

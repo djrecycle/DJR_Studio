@@ -56,7 +56,7 @@ namespace EditorStyle
     {
         none, play, pause, stop, loop, load, exportFile, send, undo, redo, cut, copy, paste, remove, trim, silence,
         insertSilence, detect, normalise, gain, reverse, fadeIn, fadeOut, pitchShift, timeStretch,
-        swapChannels, mono, declick, dcCenter, noise, snap, zoomSelection, zoomOut, zoomIn, close, pencil
+        swapChannels, mono, declick, dcCenter, noise, snap, zoomSelection, zoomOut, zoomIn, close, pencil, flag
     };
 
     /** The icon, in a 24 by 24 box, as an outline ready to fill. */
