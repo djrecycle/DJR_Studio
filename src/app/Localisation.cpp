@@ -524,6 +524,7 @@ juce::String Localisation::getIndonesianTranslations()
         + "\"This MIDI file has no notes in it.\" = \"File MIDI ini tidak berisi not.\"\n"
         + "\"The file could not be opened: \" = \"File tidak bisa dibuka: \"\n"
         + "\"The MIDI file could not be written.\" = \"File MIDI tidak bisa ditulis.\"\n"
+        + "\"Tap tempo - click in time with the beat; the tempo follows after two taps\" = \"Tap tempo - klik mengikuti ketukan lagu; tempo ikut setelah dua ketukan\"\n"
         + "\"Save failed: \" = \"Gagal menyimpan: \"\n";
 }
 

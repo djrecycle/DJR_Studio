@@ -4,6 +4,7 @@
 #include "UiControls.h"
 
 #include "app/SnapSetting.h"
+#include "audio/TapTempo.h"
 #include "audio/AudioEngine.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -97,6 +98,16 @@ private:
         bool roundRight = false;
     };
 
+    /** The tempo's "TAP": click it in time with the music. It acts on the press
+        rather than the release, since the moment of the click is the whole input.
+    */
+    class TapButton final : public juce::Button
+    {
+    public:
+        TapButton();
+        void paintButton(juce::Graphics& g, bool highlighted, bool down) override;
+    };
+
     class SegmentButton final : public juce::Button
     {
     public:
@@ -116,6 +127,8 @@ private:
     void timerCallback() override;
     void refreshButtons();
     void nudgeTempo(double delta);
+    /** One click on TAP: the tempo follows once there are two. */
+    void tapTempoNow();
     void showSnapMenu();
     void showTimeSignatureMenu();
     juce::String getPositionText() const;
@@ -133,6 +146,8 @@ private:
     IconChipButton metronomeMenuButton { "Metronome volume and sound", Icon::caretDown };
     IconChipButton tempoUpButton { "Tempo +1 BPM (shift = +0.1)", Icon::caretUp };
     IconChipButton tempoDownButton { "Tempo -1 BPM (shift = -0.1)", Icon::caretDown };
+    TapButton tapButton;
+    TapTempo tapTempo;
     SegmentButton patternButton { "Pattern", Icon::grid };
     SegmentButton songButton { "Song", Icon::lines };
     HitAreaButton snapButton { "Snap grid" };

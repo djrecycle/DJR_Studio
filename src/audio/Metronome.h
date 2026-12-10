@@ -29,10 +29,11 @@ public:
     void setSound(Sound newSound) noexcept;
     Sound getSound() const noexcept;
 
-    /** How loud, as a gain on the click: 1 is as loud as it always was, 0
-        silent, up to maxVolume.
+    /** How loud, as a gain on the click: 1 is the normal level, 0 silent, up to
+        maxVolume. The click softly limits itself well short of full scale, so
+        the top of the range is fuller rather than distorted.
     */
-    static constexpr float maxVolume = 2.0f;
+    static constexpr float maxVolume = 3.0f;
     void setVolume(float newVolume) noexcept;
     float getVolume() const noexcept;
 

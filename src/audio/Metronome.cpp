@@ -11,7 +11,17 @@ namespace
     constexpr double clickSeconds = 0.045;
     constexpr double accentHz = 1600.0;
     constexpr double beatHz = 1000.0;
-    constexpr float clickGain = 0.35f;
+    constexpr float clickGain = 0.7f;
+    /** Where the click's own soft limiting starts to bite. The click goes on
+        top of the finished mix, past the master limiter, so it has to take care
+        of itself: a high volume setting is louder, never harsher.
+    */
+    constexpr float clickCeiling = 0.95f;
+    /** How far the envelope has fallen by the end of a click. It used to be
+        -66 dB, which left a few milliseconds of tick that a loud mix covered
+        entirely; at -34 dB the click is still there for most of its length.
+    */
+    constexpr double envelopeEnd = 0.02;
 }
 
 void Metronome::prepare(double sampleRate) noexcept
@@ -107,7 +117,7 @@ void Metronome::trigger(bool accented) noexcept
             partialLevel = 0.0f;
             noiseLevel = 1.0f;
             seconds = accented ? 0.022 : 0.014;
-            voiceGain = accented ? 1.3f : 0.95f;
+            voiceGain = accented ? 2.25f : 1.7f;
             break;
 
         case Sound::cowbell:
@@ -129,7 +139,7 @@ void Metronome::trigger(bool accented) noexcept
 
     // Exponential decay that reaches near silence by the end of the click.
     const auto lengthSamples = juce::jmax(1, juce::roundToInt(seconds * preparedSampleRate));
-    envelopeDecay = std::pow(0.0005, 1.0 / static_cast<double>(lengthSamples));
+    envelopeDecay = std::pow(envelopeEnd, 1.0 / static_cast<double>(lengthSamples));
     remainingSamples = lengthSamples;
 }
 
@@ -164,8 +174,9 @@ void Metronome::renderInto(juce::AudioBuffer<float>& output, int startSample, in
         }
 
         const auto toneLevel = noiseLevel >= 1.0f ? 0.25f : 1.0f;
-        const auto value = (tone * toneLevel + second * partialLevel + noise * noiseLevel)
-                         * static_cast<float>(envelope) * gain;
+        const auto raw = (tone * toneLevel + second * partialLevel + noise * noiseLevel)
+                       * static_cast<float>(envelope) * gain;
+        const auto value = clickCeiling * std::tanh(raw / clickCeiling);
         phase2 += phase2Delta;
 
         for (int channel = 0; channel < output.getNumChannels(); ++channel)
