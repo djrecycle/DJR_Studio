@@ -109,6 +109,7 @@ namespace
     constexpr int podRadius = 5;
     constexpr int podGap = 7;
     constexpr int masterMeterWidth = 92;
+    constexpr int tapButtonWidth = 30;
 
     void drawPod(juce::Graphics& g, juce::Rectangle<int> bounds, juce::Colour fill)
     {
@@ -246,6 +247,25 @@ int TransportBar::SegmentButton::getPreferredWidth() const
     return 16 + 11 + 5 + Theme::textWidth(Theme::ui(12.0f, true), getButtonText());
 }
 
+TransportBar::TapButton::TapButton() : juce::Button("Tap tempo")
+{
+    setTriggeredOnMouseDown(true);
+    setWantsKeyboardFocus(false);
+    setTooltip(TRANS("Tap tempo - click in time with the beat; the tempo follows after two taps"));
+}
+
+void TransportBar::TapButton::paintButton(juce::Graphics& g, bool highlighted, bool down)
+{
+    const auto bounds = getLocalBounds().toFloat().reduced(0.5f);
+
+    g.setColour(down ? Theme::accent() : highlighted ? Theme::controlHover() : Theme::control());
+    g.fillRoundedRectangle(bounds, 3.0f);
+
+    g.setColour(down ? Theme::windowBackground() : Theme::textSoft());
+    g.setFont(Theme::ui(11.0f, true));
+    g.drawText("TAP", getLocalBounds(), juce::Justification::centred, false);
+}
+
 void TransportBar::SegmentButton::paintButton(juce::Graphics& g, bool highlighted, bool down)
 {
     const auto bounds = getLocalBounds();
@@ -320,6 +340,9 @@ TransportBar::TransportBar(AudioEngine& audioEngine)
         button->setIconInset(1.5f);
         addAndMakeVisible(button);
     }
+
+    tapButton.addListener(this);
+    addAndMakeVisible(tapButton);
 
     for (auto* button : { &patternButton, &songButton })
     {
@@ -472,7 +495,7 @@ void TransportBar::resized()
     metronomeMenuButton.setBounds(transportRow.reduced(1, 5));
     area.removeFromLeft(podGap);
 
-    tempoPod = podRow(area.removeFromLeft(160));
+    tempoPod = podRow(area.removeFromLeft(160 + tapButtonWidth + 5));
     auto tempoRow = tempoPod.reduced(6, 0);
     tempoRow.removeFromLeft(24);
     tempoValueArea = tempoRow.removeFromLeft(40);
@@ -482,6 +505,8 @@ void TransportBar::resized()
     tempoUpButton.setBounds(nudge.removeFromTop(9));
     nudge.removeFromTop(2);
     tempoDownButton.setBounds(nudge.removeFromTop(9));
+    tempoRow.removeFromLeft(5);
+    tapButton.setBounds(tempoRow.removeFromLeft(tapButtonWidth).withSizeKeepingCentre(tapButtonWidth, 19));
     tempoRow.removeFromLeft(12);
     signatureArea = tempoRow;
     area.removeFromLeft(podGap);
@@ -656,6 +681,8 @@ void TransportBar::buttonClicked(juce::Button* button)
         nudgeTempo(juce::ModifierKeys::currentModifiers.isShiftDown() ? 0.1 : 1.0);
     else if (button == &tempoDownButton)
         nudgeTempo(juce::ModifierKeys::currentModifiers.isShiftDown() ? -0.1 : -1.0);
+    else if (button == &tapButton)
+        tapTempoNow();
     else if (button == &patternButton)
         setPatternMode(true);
     else if (button == &songButton)
@@ -744,6 +771,18 @@ void TransportBar::nudgeTempo(double delta)
 {
     transport.setTempoBpm(transport.getTempoBpm() + delta);
     repaint(tempoPod);
+}
+
+void TransportBar::tapTempoNow()
+{
+    const auto bpm = tapTempo.tap(juce::Time::getMillisecondCounterHiRes());
+
+    if (bpm > 0.0)
+    {
+        // To a tenth, which is what the display shows.
+        transport.setTempoBpm(std::round(bpm * 10.0) / 10.0);
+        repaint(tempoPod);
+    }
 }
 
 void TransportBar::showSnapMenu()

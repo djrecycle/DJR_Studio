@@ -34,6 +34,7 @@
 #include "app/EditHistory.h"
 #include "ui/Theme.h"
 #include "audio/Metronome.h"
+#include "audio/TapTempo.h"
 #include "recording/Recorder.h"
 #include "recording/SampleCapture.h"
 #include "plugins/DrumsProcessor.h"
@@ -3762,6 +3763,49 @@ int main()
         check(isSilent(renderPeak(mixer, false, 2)), how + "the preview synth lets go too");
     }
 
+    // --- Tap tempo ------------------------------------------------------------
+    {
+        djr::TapTempo tapper;
+        const auto near = [] (double a, double b, double tolerance) { return std::abs(a - b) < tolerance; };
+
+        check(tapper.tap(1000.0) == 0.0 && tapper.getNumTaps() == 1, "tap tempo: the first tap has nothing to measure yet");
+        check(near(tapper.tap(1500.0), 120.0, 1.0e-9), "tap tempo: two taps half a second apart are 120 BPM");
+        check(near(tapper.tap(2000.0), 120.0, 1.0e-9) && near(tapper.tap(2500.0), 120.0, 1.0e-9),
+              "tap tempo: steady taps hold the tempo");
+
+        // The last of eight taps 40 ms late: the gap it made is 8% of a beat,
+        // and the tempo moves by a seventh of that, not by all of it.
+        tapper.reset();
+        double last = 0.0;
+        for (int i = 0; i < 8; ++i)
+            last = tapper.tap(i * 500.0 + (i == 7 ? 40.0 : 0.0));
+        check(last < 120.0 && near(last, 120.0, 2.0), "tap tempo: one uneven tap barely moves the tempo");
+
+        // Only the last eight taps count, so the tempo follows a change of speed.
+        tapper.reset();
+        for (int i = 0; i < 6; ++i)
+            tapper.tap(i * 500.0);
+        double fast = 0.0;
+        for (int i = 1; i <= 8; ++i)
+            fast = tapper.tap(2500.0 + i * 400.0);
+        check(tapper.getNumTaps() == djr::TapTempo::maxTaps && near(fast, 150.0, 1.0e-6),
+              "tap tempo: only the last eight taps count, so it follows a change of speed");
+
+        // A pause starts a new count rather than averaging in the silence.
+        const auto afterPause = tapper.tap(2500.0 + 8 * 400.0 + djr::TapTempo::maxGapMs + 1.0);
+        check(afterPause == 0.0 && tapper.getNumTaps() == 1, "tap tempo: a long pause starts a new count");
+
+        // A clock that stepped back is no reason to report a negative tempo.
+        tapper.reset();
+        tapper.tap(5000.0);
+        check(tapper.tap(4000.0) == 0.0 && tapper.getNumTaps() == 1, "tap tempo: a tap that is not later than the last starts again");
+
+        // The slowest and fastest the transport takes both come out of taps.
+        tapper.reset();
+        tapper.tap(0.0);
+        check(near(tapper.tap(2400.0), 25.0, 1.0e-9), "tap tempo: 2.4 seconds between taps is 25 BPM");
+    }
+
     // --- Metronome and count-in ---------------------------------------------
     {
         djr::Metronome metronome;
@@ -3804,12 +3848,15 @@ int main()
                 return clickBuffer;
             };
 
+            // Where the click is not near its own soft ceiling the volume is a
+            // plain gain; above that it only gets fuller.
+            const auto lowA = clickAt(djr::Metronome::Sound::beep, 0.1f).getMagnitude(0, blockSize);
+            const auto lowB = clickAt(djr::Metronome::Sound::beep, 0.2f).getMagnitude(0, blockSize);
             const auto normal = clickAt(djr::Metronome::Sound::beep, 1.0f).getMagnitude(0, blockSize);
             const auto louder = clickAt(djr::Metronome::Sound::beep, 2.0f).getMagnitude(0, blockSize);
-            const auto quiet = clickAt(djr::Metronome::Sound::beep, 0.25f).getMagnitude(0, blockSize);
-            check(std::abs(louder - 2.0f * normal) < 0.01f && std::abs(quiet - 0.25f * normal) < 0.01f
+            check(std::abs(lowB / lowA - 2.0f) < 0.05f && lowB < normal && normal < louder
                       && isSilent(clickAt(djr::Metronome::Sound::beep, 0.0f).getMagnitude(0, blockSize)),
-                  "metronome: the volume scales the click, up to twice as loud, and 0 is silent");
+                  "metronome: the volume scales the click, and 0 is silent");
 
             metronome.setVolume(9.0f);
             check(metronome.getVolume() == djr::Metronome::maxVolume, "metronome: the volume stops at its maximum");
@@ -3840,6 +3887,52 @@ int main()
                 }
 
             check(allAudible && allDifferent, "metronome: four sounds, each audible, none clipping, all different");
+
+            // Loud enough to be heard over a finished mix. The click goes in
+            // after the master limiter, and used to be about 8 dB quieter than
+            // this and to ring for a few milliseconds only - under any loud
+            // track. Measured over its first 50 ms, each sound sits between
+            // -13 and -17 dBFS RMS at the normal volume; at the top of the range
+            // it still never reaches full scale, whatever the sound.
+            // The test block is only a few milliseconds long and the click rings
+            // for more than that, so the level is read off a block of its own.
+            const auto windowSamples = static_cast<int>(0.05 * sampleRate);
+            juce::AudioBuffer<float> window(2, windowSamples);
+            const auto windowBeats = (static_cast<double>(windowSamples) / sampleRate) * (120.0 / 60.0);
+            auto loudEnough = true;
+            auto neverClips = true;
+            auto weakest = 100.0f, strongest = -100.0f;
+
+            for (int i = 0; i < djr::Metronome::numSounds; ++i)
+            {
+                metronome.setSound(static_cast<djr::Metronome::Sound>(i));
+                metronome.setVolume(1.0f);
+                metronome.reset();
+                window.clear();
+                metronome.process(window, 0.0, windowBeats, 4.0);
+
+                auto sum = 0.0;
+
+                for (int n = 0; n < windowSamples; ++n)
+                    sum += static_cast<double>(window.getSample(0, n)) * static_cast<double>(window.getSample(0, n));
+
+                const auto rmsDb = juce::Decibels::gainToDecibels(static_cast<float>(std::sqrt(sum / windowSamples)));
+                loudEnough = loudEnough && rmsDb > -19.0f;
+                weakest = juce::jmin(weakest, rmsDb);
+                strongest = juce::jmax(strongest, rmsDb);
+
+                metronome.setVolume(djr::Metronome::maxVolume);
+                metronome.reset();
+                window.clear();
+                metronome.process(window, 0.0, windowBeats, 4.0);
+                neverClips = neverClips && window.getMagnitude(0, 0, windowSamples) < 1.0f && window.getMagnitude(1, 0, windowSamples) < 1.0f;
+            }
+
+            check(loudEnough, "metronome: every sound is loud enough at the normal volume to cut through a mix");
+            check(strongest - weakest < 5.0f, "metronome: the four sounds sit within 5 dB of each other");
+            check(neverClips, "metronome: at the maximum volume no sound reaches full scale");
+            metronome.setVolume(1.0f);
+            metronome.setSound(djr::Metronome::Sound::beep);
 
             // A preview clicks while the metronome is off and the transport parked.
             metronome.setEnabled(false);

@@ -105,6 +105,7 @@ set(DJR_ENGINE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/Mixer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/MasterBus.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/Metronome.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/TapTempo.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/BlockSizeGuard.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/JackDevices.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/SimpleSynth.cpp
