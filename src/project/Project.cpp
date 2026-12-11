@@ -115,9 +115,53 @@ juce::var Project::toVar() const
     return root;
 }
 
+namespace
+{
+    /** A plugin state this long is not written out in full to be hashed:
+        its length and its own hash say the same thing. The hash is taken on
+        every open, save and close, and a plugin whose state holds audio
+        (Tesla's is tens of megabytes) made that the slowest thing the app
+        did, in a debug build by minutes. */
+    constexpr int largeStateLength = 256 * 1024;
+
+    void summariseLargeStates(juce::var& value)
+    {
+        if (auto* array = value.getArray())
+        {
+            for (auto& item : *array)
+                summariseLargeStates(item);
+
+            return;
+        }
+
+        auto* object = value.getDynamicObject();
+
+        if (object == nullptr)
+            return;
+
+        const auto state = object->getProperty("state");
+
+        if (state.isString() && state.toString().length() >= largeStateLength)
+        {
+            const auto text = state.toString();
+            object->setProperty("state", "state:" + juce::String(text.length()) + ":" + juce::String(text.hashCode64()));
+            return;
+        }
+
+        for (const auto& property : object->getProperties())
+        {
+            auto child = property.value;
+            summariseLargeStates(child);
+        }
+    }
+}
+
 juce::int64 Project::getContentHash() const
 {
-    const auto content = toVar();
+    // A copy all the way down: the plugin entries are shared with the project
+    // itself and are not to be changed for the sake of a hash.
+    auto content = toVar().clone();
+    summariseLargeStates(content);
 
     if (auto* root = content.getDynamicObject())
     {
