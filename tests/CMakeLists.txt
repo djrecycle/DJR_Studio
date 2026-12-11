@@ -42,6 +42,7 @@ target_sources(djr_studio_engine_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/src/plugins/DrumsProcessor.cpp
     # Moving an old project's sampler drums over to DJR Drums, in its data.
     ${CMAKE_SOURCE_DIR}/src/project/DrumsMigration.cpp
+    ${CMAKE_SOURCE_DIR}/src/project/ProjectSerializer.cpp
     ${CMAKE_SOURCE_DIR}/src/ui/SynthEditor.cpp
     ${CMAKE_SOURCE_DIR}/src/ui/DrumsEditor.cpp
     # The step sequencer's rows for a kit, and the typing keyboard's drum

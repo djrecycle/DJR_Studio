@@ -29,6 +29,7 @@
 #include "export/ExportManager.h"
 #include "export/TrackRenderer.h"
 #include "project/Project.h"
+#include "project/ProjectSerializer.h"
 #include "project/DrumsMigration.h"
 #include "project/ProjectTrackLayout.h"
 #include "app/EditHistory.h"
@@ -2395,6 +2396,135 @@ int main()
         old.fromVar(juce::JSON::parse(R"({"name":"old","tempo":100})"));
         check(old.songLoopEnd <= old.songLoopStart && ! old.songLoopOn,
               "project: a file from before loop regions opens without one");
+    }
+
+    // --- Large plugin states are kept beside the project, not in it ---------
+    {
+        const auto directory = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("djr-state-files-test");
+        directory.deleteRecursively();
+        directory.createDirectory();
+
+        const auto stateOf = [] (int size, juce::uint8 seed)
+        {
+            juce::MemoryBlock block(static_cast<size_t>(size));
+            for (int i = 0; i < size; ++i)
+                static_cast<juce::uint8*>(block.getData())[i] = static_cast<juce::uint8>(seed + i * 7);
+            return block.toBase64Encoding();
+        };
+
+        const auto entry = [] (const juce::String& name, const juce::String& state)
+        {
+            auto* object = new juce::DynamicObject();
+            object->setProperty("name", name);
+            object->setProperty("state", state);
+            return juce::var(object);
+        };
+
+        const auto big = stateOf(600 * 1024, 3);
+        const auto small = stateOf(500, 9);
+
+        djr::Project project;
+        project.name = "one";
+        djr::ProjectTrackState track;
+        track.name = "Audio";
+        track.pluginStates.add(entry("Big", big));
+        track.pluginStates.add(entry("Small", small));
+        project.tracks.add(track);
+
+        const djr::ProjectSerializer serializer;
+        const auto file = directory.getChildFile("one.djrs");
+        juce::String error;
+        check(serializer.save(project, file, error), "state files: the project saves");
+        check(file.getSize() < 64 * 1024, "state files: and the project file stays small (" + juce::String(file.getSize()) + " bytes)");
+        check(project.tracks.getReference(0).pluginStates[0].getProperty("state", {}).toString() == big,
+              "state files: saving leaves the project in memory as it was");
+
+        const auto folder = directory.getChildFile("PluginStates").getChildFile("one");
+        check(folder.getNumberOfChildFiles(juce::File::findFiles, "*.bin") == 1,
+              "state files: only the large state became a file");
+
+        djr::Project read;
+        check(serializer.load(read, file, error) && read.tracks.size() == 1, "state files: it opens again");
+        const auto& readStates = read.tracks.getReference(0).pluginStates;
+        check(readStates[0].getProperty("state", {}).toString() == big && readStates[1].getProperty("state", {}).toString() == small,
+              "state files: both states come back exactly as they were");
+        check(! readStates[0].hasProperty("stateFile"), "state files: with no trace of the file name left in memory");
+
+        // Another project in the same folder keeps its files when this one is saved.
+        djr::Project other;
+        other.name = "two";
+        djr::ProjectTrackState otherTrack;
+        otherTrack.pluginStates.add(entry("Big", stateOf(400 * 1024, 40)));
+        other.tracks.add(otherTrack);
+        check(serializer.save(other, directory.getChildFile("two.djrs"), error), "state files: a second project saves beside it");
+
+        // A state that changed leaves its old file behind no longer.
+        project.tracks.getReference(0).pluginStates.set(0, entry("Big", stateOf(700 * 1024, 77)));
+        check(serializer.save(project, file, error), "state files: saved again after a change");
+        check(folder.getNumberOfChildFiles(juce::File::findFiles, "*.bin") == 1,
+              "state files: the old state's file is gone, not left to pile up");
+        check(directory.getChildFile("PluginStates").getChildFile("two").getNumberOfChildFiles(juce::File::findFiles, "*.bin") == 1,
+              "state files: and the other project's file was not touched");
+
+        // Without any large state the folder goes too.
+        project.tracks.getReference(0).pluginStates.set(0, entry("Big", small));
+        check(serializer.save(project, file, error) && ! folder.exists(), "state files: nothing large, no folder");
+
+        // Opening a file from before this: the state is inline.
+        const auto legacy = directory.getChildFile("legacy.djrs");
+        djr::Project legacyProject;
+        legacyProject.tracks.add(track);
+        legacy.replaceWithText(juce::JSON::toString(legacyProject.toVar(), true));
+        djr::Project legacyRead;
+        check(serializer.load(legacyRead, legacy, error)
+                  && legacyRead.tracks.getReference(0).pluginStates[0].getProperty("state", {}).toString() == big,
+              "state files: a project written before this still opens with its state");
+
+        // A state file that went missing: the project still opens.
+        project.tracks.getReference(0).pluginStates.set(0, entry("Big", big));
+        serializer.save(project, file, error);
+        folder.deleteRecursively();
+        djr::Project lost;
+        check(serializer.load(lost, file, error) && lost.tracks.size() == 1,
+              "state files: a missing file does not stop the project opening");
+
+        directory.deleteRecursively();
+    }
+
+    // --- The change-detection hash does not write out a plugin's whole state --
+    {
+        const auto entry = [] (const juce::String& state)
+        {
+            auto* object = new juce::DynamicObject();
+            object->setProperty("name", "Big");
+            object->setProperty("state", state);
+            return juce::var(object);
+        };
+
+        const auto stateOf = [] (juce::uint8 seed)
+        {
+            juce::MemoryBlock block(600 * 1024);
+            for (size_t i = 0; i < block.getSize(); ++i)
+                static_cast<juce::uint8*>(block.getData())[i] = static_cast<juce::uint8>(seed + i * 5);
+            return block.toBase64Encoding();
+        };
+
+        const auto first = stateOf(1);
+        djr::Project project;
+        djr::ProjectTrackState track;
+        track.pluginStates.add(entry(first));
+        project.tracks.add(track);
+
+        const auto before = project.getContentHash();
+        check(project.getContentHash() == before, "content hash: the same project hashes the same");
+        check(project.tracks.getReference(0).pluginStates[0].getProperty("state", {}).toString() == first,
+              "content hash: and taking it leaves the plugin state in the project alone");
+
+        project.tracks.getReference(0).pluginStates.set(0, entry(stateOf(2)));
+        check(project.getContentHash() != before, "content hash: a changed plugin state still changes it");
+
+        project.tracks.getReference(0).pluginStates.set(0, entry(first));
+        check(project.getContentHash() == before, "content hash: and putting it back puts the hash back");
     }
 
     // --- Selection is announced once, to everyone ---------------------------
