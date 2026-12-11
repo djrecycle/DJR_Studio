@@ -10,6 +10,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <functional>
 #include <memory>
+#include <vector>
 
 namespace djr
 {
@@ -142,6 +143,27 @@ public:
         until Detect has found something. */
     juce::String getDetectedTempoText() const { return detectedTempo; }
     juce::String getDetectedKeyText() const { return detectedKey; }
+    /** "A3 +14 cents - 220.0 Hz", or empty. */
+    juce::String getDetectedPitchText() const
+    {
+        return detectedPitchNote.isEmpty() ? juce::String() : detectedPitchNote + " " + detectedPitchDetail;
+    }
+
+    /** The Detect button: reads the tempo, the key and the pitch out of the
+        selection - all of the sample with none - and says so in the header and
+        in a card. All three are guesses, and the wording keeps them guesses.
+    */
+    void detectTempoAndPitch();
+
+    /** The flag button: reads the tempo of the selection - all of the sample
+        with none - and marks every beat on the waveform. With markers up and
+        nothing selected it takes them away again.
+    */
+    void detectBeatMarkers();
+    /** Where the beats were marked, in source samples; empty once the audio
+        has been edited, since the beats no longer sit where they were. */
+    std::vector<double> getBeatMarkers() const;
+    double getDetectedBpm() const noexcept { return detectedBpm; }
 
     // FileDragAndDropTarget
     bool isInterestedInFileDrag(const juce::StringArray& files) override;
@@ -269,14 +291,13 @@ private:
     void moveViewToOverview(int x);
     void hideDetectCard();
     void layoutDetectCard();
+    bool beatMarkersCurrent() const;
+    void clearBeatMarkers();
+    void drawBeatMarkers(juce::Graphics& g, juce::Rectangle<int> area) const;
     /** Opens the export card: range, format, depth, rate, then the file. */
     void exportSample();
     /** Writes the export card's choices out. Empty on success. */
     juce::String writeExport();
-    /** Reads a tempo and a pitch out of what is on screen and says so in the
-        header. Both are guesses, and the wording keeps them guesses.
-    */
-    void detectTempoAndPitch();
     /** Writes `file`, picking the format from its extension. Empty on success,
         otherwise why it failed.
     */
@@ -376,6 +397,7 @@ private:
     EditorButton dcButton { "Center", Kind::chip, Glyph::dcCenter };
     EditorButton noiseButton { "Noise", Kind::chip, Glyph::noise };
     EditorButton detectButton { "Detect", Kind::pill, Glyph::detect, "Detect" };
+    EditorButton beatsButton { "Beat markers", Kind::chip, Glyph::flag };
     EditorButton normaliseButton { "Normalize", Kind::chip, Glyph::normalise };
     EditorButton amplifyButton { "Gain", Kind::chip, Glyph::gain };
     EditorButton reverseButton { "Reverse", Kind::chip, Glyph::reverse };
@@ -411,8 +433,14 @@ private:
     float meterLeft = 0.0f, meterRight = 0.0f;
     juce::TimedCallback meterTimer { [this] { pollLevels(); } };
     void pollLevels();
-    juce::String detectedTempo, detectedKey;
+    juce::String detectedTempo, detectedKey, detectedPitchNote, detectedPitchDetail;
     double detectedBpm = 0.0;
+    /** The beats the flag marked, in source samples, and the audio they were
+        read from: edit the audio and its buffer is replaced, which is how the
+        markers know to go. Weak, so a marked buffer is not kept alive by it.
+    */
+    std::vector<double> beatMarkers;
+    std::weak_ptr<const juce::AudioBuffer<float>> beatMarkersFor;
     /** The bit depth of the file behind the clip, read once per file. */
     mutable juce::String formatFileRead;
     mutable int formatBits = 0;

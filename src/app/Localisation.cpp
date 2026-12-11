@@ -525,6 +525,16 @@ juce::String Localisation::getIndonesianTranslations()
         + "\"The file could not be opened: \" = \"File tidak bisa dibuka: \"\n"
         + "\"The MIDI file could not be written.\" = \"File MIDI tidak bisa ditulis.\"\n"
         + "\"Tap tempo - click in time with the beat; the tempo follows after two taps\" = \"Tap tempo - klik mengikuti ketukan lagu; tempo ikut setelah dua ketukan\"\n"
+        + "\"Beat markers cleared.\" = \"Penanda ketukan dihapus.\"\n"
+        + "\"No steady beat stood out. Four seconds or more are needed.\" = \"Tidak ada ketukan stabil yang terdeteksi. Dibutuhkan minimal empat detik.\"\n"
+        + "\" beats at \" = \" ketukan pada \"\n"
+        + "\", first part only\" = \", hanya bagian awal\"\n"
+        + "\"Beat\" = \"Ketukan\"\n"
+        + "\"Pitch\" = \"Nada\"\n"
+        + "\"No tempo, key or pitch stood out.\" = \"Tempo, kunci, atau nada tidak terdeteksi.\"\n"
+        + "\"These are guesses from what is on screen. Check by ear before you rely on them.\" = \"Ini hanya perkiraan dari yang tampak di layar. Periksa dengan telinga sebelum dipakai.\"\n"
+        + "\"Mark the beats: reads the tempo of the selection, or of everything, and flags each beat. Click again with nothing selected to clear them\" = \"Tandai ketukan: membaca tempo dari seleksi, atau seluruhnya, lalu memberi bendera di tiap ketukan. Klik lagi tanpa seleksi untuk menghapusnya\"\n"
+        + "\"Detect tempo, key and pitch\" = \"Deteksi tempo, kunci, dan nada\"\n"
         + "\"Save failed: \" = \"Gagal menyimpan: \"\n";
 }
 

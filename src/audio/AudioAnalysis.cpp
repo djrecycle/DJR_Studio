@@ -1,5 +1,6 @@
 #include "AudioAnalysis.h"
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -12,12 +13,6 @@ namespace
         periods of a low note, short enough that the note has not changed.
     */
     constexpr int pitchWindowSamples = 8192;
-    /** Hop of the energy envelope the tempo search is built on. Ten
-        milliseconds is finer than any tempo needs and coarse enough to keep the
-        autocorrelation small.
-    */
-    constexpr double envelopeHopSeconds = 0.01;
-
     /** Sums one channel into another buffer, or mixes both down to mono. */
     std::vector<float> toMono(const juce::AudioBuffer<float>& audio, int numSamples)
     {
@@ -104,10 +99,7 @@ AudioAnalysis::Pitch AudioAnalysis::detectPitch(const juce::AudioBuffer<float>& 
     if (maxLag <= minLag)
         return result;
 
-    auto bestLag = 0;
-    auto bestScore = 0.0;
-
-    for (int lag = minLag; lag <= maxLag; ++lag)
+    const auto scoreAt = [&] (int lag)
     {
         auto correlation = 0.0;
         auto lagEnergy = 0.0;
@@ -120,19 +112,79 @@ AudioAnalysis::Pitch AudioAnalysis::detectPitch(const juce::AudioBuffer<float>& 
 
         // Normalised, so a lag that happens to sit in a louder stretch does not
         // win on volume alone.
-        const auto score = lagEnergy > 1.0e-12 ? correlation / std::sqrt(energy * lagEnergy) : 0.0;
+        return lagEnergy > 1.0e-12 ? correlation / std::sqrt(energy * lagEnergy) : 0.0;
+    };
 
-        if (score > bestScore)
+    std::vector<double> scores(static_cast<size_t>(maxLag + 2), 0.0);
+    auto highest = 0.0;
+
+    // Every wave correlates well with itself a sample later; that slope says
+    // nothing about pitch and would set the bar for real peaks too high. The
+    // search starts where the score first drops below zero, i.e. after the
+    // first quarter period or so.
+    auto searchFrom = 0;
+
+    for (int lag = minLag; lag <= maxLag; ++lag)
+    {
+        scores[static_cast<size_t>(lag)] = scoreAt(lag);
+
+        if (searchFrom == 0 && scores[static_cast<size_t>(lag)] < 0.0)
+            searchFrom = lag;
+
+        if (searchFrom > 0)
+            highest = juce::jmax(highest, scores[static_cast<size_t>(lag)]);
+    }
+
+    if (searchFrom == 0)
+        return result;
+
+    if (highest < 0.3)
+        return result;
+
+    // The first peak that is nearly as strong as the strongest, not the
+    // strongest itself. A wave repeats after one period and again after two,
+    // and when the period is not a whole number of samples two periods can
+    // land closer to one and score higher: a high note then reads an octave
+    // low.
+    auto bestLag = 0;
+    auto bestScore = 0.0;
+
+    // A peak has to rise out of something: the slope down from a very short
+    // lag, which every wave starts with, is not one, and the edge of the range
+    // is not a peak whatever it scores.
+    for (int lag = juce::jmax(minLag + 1, searchFrom); lag < maxLag; ++lag)
+    {
+        const auto score = scores[static_cast<size_t>(lag)];
+        const auto before = scores[static_cast<size_t>(lag - 1)];
+        const auto after = scores[static_cast<size_t>(lag + 1)];
+
+        if (score >= 0.9 * highest && score > before && score >= after)
         {
-            bestScore = score;
             bestLag = lag;
+            bestScore = score;
+            break;
         }
     }
 
-    if (bestLag <= 0 || bestScore < 0.3)
+    if (bestLag <= 0)
         return result;
 
-    result.frequencyHz = sampleRate / bestLag;
+    // A whole number of samples is a coarse ruler for a high note - at 440 Hz
+    // it reads 441, four cents sharp for a note that is dead on - so the peak
+    // is placed between samples from its two neighbours.
+    auto exactLag = static_cast<double>(bestLag);
+
+    if (bestLag > minLag && bestLag < maxLag)
+    {
+        const auto before = scoreAt(bestLag - 1);
+        const auto after = scoreAt(bestLag + 1);
+        const auto curve = before - 2.0 * bestScore + after;
+
+        if (curve < -1.0e-12)
+            exactLag += juce::jlimit(-0.5, 0.5, 0.5 * (before - after) / curve);
+    }
+
+    result.frequencyHz = sampleRate / exactLag;
     result.confidence = juce::jlimit(0.0, 1.0, bestScore);
 
     const auto exact = 69.0 + 12.0 * std::log2(result.frequencyHz / 440.0);
@@ -142,95 +194,356 @@ AudioAnalysis::Pitch AudioAnalysis::detectPitch(const juce::AudioBuffer<float>& 
     return result;
 }
 
-AudioAnalysis::Tempo AudioAnalysis::detectTempo(const juce::AudioBuffer<float>& audio,
-                                                int numSamples,
-                                                double sampleRate)
+int AudioAnalysis::BeatGrid::countBeats(double numSamples) const noexcept
 {
-    Tempo result;
+    if (! isValid() || numSamples <= firstBeatSamples)
+        return 0;
+
+    return 1 + static_cast<int>(std::floor((numSamples - firstBeatSamples) / beatLengthSamples - 1.0e-9));
+}
+
+namespace
+{
+    /** How finely the onset envelope is cut. Five milliseconds puts a beat
+        within a couple of milliseconds of where it was heard, and a minute of
+        audio into twelve thousand numbers.
+    */
+    constexpr double beatHopSeconds = 0.005;
+    constexpr double beatMinimumSeconds = 4.0;
+    constexpr double beatMaximumSeconds = 600.0;
+    /** The stretch the first, coarse search listens to. */
+    constexpr double beatFirstWindowSeconds = 30.0;
+
+    /** How much louder and how much brighter each hop is than the one before,
+        added, smoothed a little. Brighter because a kick is mostly low and a
+        snare mostly not, and a beat is whichever of them lands.
+    */
+    std::vector<double> onsetEnvelope(const std::vector<float>& mono, int hop)
+    {
+        const auto hops = static_cast<int>(mono.size()) / hop;
+        std::vector<double> loud(static_cast<size_t>(hops), 0.0), bright(static_cast<size_t>(hops), 0.0);
+
+        for (int h = 0; h < hops; ++h)
+        {
+            auto energy = 0.0, change = 0.0;
+
+            for (int i = h * hop; i < (h + 1) * hop; ++i)
+            {
+                const auto sample = static_cast<double>(mono[static_cast<size_t>(i)]);
+                const auto step = i > 0 ? sample - static_cast<double>(mono[static_cast<size_t>(i - 1)]) : 0.0;
+                energy += sample * sample;
+                change += step * step;
+            }
+
+            loud[static_cast<size_t>(h)] = energy / hop;
+            bright[static_cast<size_t>(h)] = change / hop;
+        }
+
+        // Compressed like hearing is, against what is loud for this audio:
+        // a kick and a hi-hat then count in the same range, and a noise floor
+        // counts for nothing.
+        const auto compress = [] (std::vector<double>& values)
+        {
+            auto sorted = values;
+            const auto at = sorted.size() * 95 / 100;
+            std::nth_element(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(at), sorted.end());
+            const auto peak = *std::max_element(values.begin(), values.end());
+            const auto reference = juce::jmax(sorted[at], 0.01 * peak, 1.0e-12);
+
+            for (auto& value : values)
+                value = std::log1p(100.0 * value / reference);
+        };
+
+        compress(loud);
+        compress(bright);
+
+        std::vector<double> raw(static_cast<size_t>(hops), 0.0);
+
+        for (int h = 1; h < hops; ++h)
+            raw[static_cast<size_t>(h)] = juce::jmax(0.0, loud[static_cast<size_t>(h)] - loud[static_cast<size_t>(h - 1)])
+                                        + juce::jmax(0.0, bright[static_cast<size_t>(h)] - bright[static_cast<size_t>(h - 1)]);
+
+        auto smooth = raw;
+
+        for (int h = 1; h + 1 < hops; ++h)
+            smooth[static_cast<size_t>(h)] = 0.25 * raw[static_cast<size_t>(h - 1)] + 0.5 * raw[static_cast<size_t>(h)]
+                                           + 0.25 * raw[static_cast<size_t>(h + 1)];
+
+        return smooth;
+    }
+
+    /** The average onset strength at evenly spaced beats `period` hops apart
+        from `phase`, within the first `window` hops. */
+    double combMean(const std::vector<double>& envelope, int window, double period, double phase)
+    {
+        auto sum = 0.0;
+        auto count = 0;
+        const auto limit = static_cast<double>(window - 1);
+
+        for (auto k = 0;; ++k)
+        {
+            const auto x = phase + k * period;
+
+            if (x >= limit)
+                break;
+
+            const auto i = static_cast<size_t>(x);
+            const auto fraction = x - static_cast<double>(i);
+            sum += envelope[i] * (1.0 - fraction) + envelope[i + 1] * fraction;
+            ++count;
+        }
+
+        return count > 0 ? sum / count : 0.0;
+    }
+
+    struct BeatFit
+    {
+        double bpm = 0.0;
+        double phase = 0.0;
+        double score = 0.0;
+    };
+
+    /** Mild pull towards the tempi music mostly has, for when two answers an
+        octave apart explain the onsets equally well. */
+    double tempoPrior(double bpm)
+    {
+        const auto octaves = std::log2(bpm / 120.0);
+        return std::exp(-0.5 * octaves * octaves);
+    }
+
+    double wrapPhase(double phase, double period)
+    {
+        phase = std::fmod(phase, period);
+        return phase < 0.0 ? phase + period : phase;
+    }
+
+    /** The best phase for a tempo, trying `phaseStep` hops at a time across
+        `from` to `to`. */
+    BeatFit bestPhase(const std::vector<double>& envelope, int window, double bpm, double hopSeconds,
+                      double from, double to, double phaseStep)
+    {
+        const auto period = 60.0 / (bpm * hopSeconds);
+        BeatFit best;
+        best.bpm = bpm;
+        best.score = -1.0;
+
+        for (auto phase = from; phase <= to + 1.0e-9; phase += phaseStep)
+        {
+            const auto wrapped = wrapPhase(phase, period);
+            const auto score = combMean(envelope, window, period, wrapped);
+
+            if (score > best.score)
+            {
+                best.score = score;
+                best.phase = wrapped;
+            }
+        }
+
+        return best;
+    }
+}
+
+AudioAnalysis::BeatGrid AudioAnalysis::detectBeats(const juce::AudioBuffer<float>& audio,
+                                                   int numSamples,
+                                                   double sampleRate)
+{
+    BeatGrid result;
 
     if (sampleRate <= 0.0)
         return result;
 
-    const auto mono = toMono(audio, numSamples);
-    const auto hop = juce::jmax(1, static_cast<int>(sampleRate * envelopeHopSeconds));
-    const auto hops = static_cast<int>(mono.size()) / hop;
+    const auto length = juce::jmin(juce::jlimit(0, audio.getNumSamples(), numSamples),
+                                   static_cast<int>(beatMaximumSeconds * sampleRate));
+    const auto hop = juce::jmax(1, juce::roundToInt(sampleRate * beatHopSeconds));
+    const auto hopSeconds = hop / sampleRate;
 
-    // Fewer than four seconds of audio cannot show a tempo more than a few
-    // times over, and a tempo seen twice is a coincidence.
-    if (hops < static_cast<int>(4.0 / envelopeHopSeconds))
+    if (length < static_cast<int>(beatMinimumSeconds * sampleRate))
         return result;
 
-    std::vector<double> onsets(static_cast<size_t>(hops), 0.0);
-    auto previous = 0.0;
+    const auto fullEnvelope = onsetEnvelope(toMono(audio, length), hop);
+    const auto fullHops = static_cast<int>(fullEnvelope.size());
 
-    for (int h = 0; h < hops; ++h)
+    const auto meanOf = [] (const std::vector<double>& values, int window)
     {
-        auto energy = 0.0;
+        auto sum = 0.0;
 
-        for (int i = h * hop; i < (h + 1) * hop; ++i)
-            energy += std::abs(static_cast<double>(mono[static_cast<size_t>(i)]));
+        for (int h = 0; h < window; ++h)
+            sum += values[static_cast<size_t>(h)];
 
-        energy /= hop;
+        return sum / juce::jmax(1, window);
+    };
 
-        // Only the rise. Energy falling away is a note ending, and note endings
-        // say nothing about where the next beat is.
-        onsets[static_cast<size_t>(h)] = juce::jmax(0.0, energy - previous);
-        previous = energy;
-    }
-
-    auto mean = 0.0;
-
-    for (const auto value : onsets)
-        mean += value;
-
-    mean /= juce::jmax(1, hops);
-
-    if (mean <= 1.0e-9)
+    // Nothing rose above the floor anywhere: nothing to keep time with.
+    if (meanOf(fullEnvelope, fullHops) <= 1.0e-6)
         return result;
 
-    for (auto& value : onsets)
-        value -= mean;
+    // The coarse search: every tempo, a twentieth of a BPM apart, over half a
+    // minute. Fine enough to land inside the narrow peak that thirty seconds
+    // of beats makes, and cheap enough to try every one.
+    const auto firstWindow = juce::jmin(fullHops, static_cast<int>(beatFirstWindowSeconds / hopSeconds));
 
-    const auto minLag = juce::jmax(1, static_cast<int>(60.0 / maximumBpm / envelopeHopSeconds));
-    const auto maxLag = juce::jmin(hops / 2, static_cast<int>(60.0 / minimumBpm / envelopeHopSeconds));
-
-    if (maxLag <= minLag)
-        return result;
-
-    auto bestLag = 0;
-    auto bestScore = 0.0;
-    auto totalScore = 0.0;
-
-    for (int lag = minLag; lag <= maxLag; ++lag)
+    const auto coarseSearch = [&] (int start)
     {
-        auto correlation = 0.0;
+        const std::vector<double> slice(fullEnvelope.begin() + start, fullEnvelope.begin() + start + firstWindow);
+        const auto sliceBaseline = meanOf(slice, firstWindow);
+        BeatFit found;
+        auto gainFound = 0.0;
 
-        for (int h = 0; h + lag < hops; ++h)
-            correlation += onsets[static_cast<size_t>(h)] * onsets[static_cast<size_t>(h + lag)];
-
-        correlation /= (hops - lag);
-        totalScore += juce::jmax(0.0, correlation);
-
-        if (correlation > bestScore)
+        for (auto bpm = minimumBpm; bpm <= maximumBpm + 1.0e-9; bpm += 0.05)
         {
-            bestScore = correlation;
-            bestLag = lag;
+            const auto period = 60.0 / (bpm * hopSeconds);
+            const auto candidate = bestPhase(slice, firstWindow, bpm, hopSeconds, 0.0, period, 1.0);
+            const auto gain = tempoPrior(bpm) * juce::jmax(0.0, candidate.score - sliceBaseline);
+
+            if (gain > gainFound)
+            {
+                gainFound = gain;
+                found = candidate;
+            }
+        }
+
+        return std::pair<BeatFit, double>(found, gainFound);
+    };
+
+    // The start is not always where the music is: a live recording opens with
+    // a crowd, a song with an intro nobody counts. Half-minute stretches
+    // across the audio are tried, and the grid is built from the one that
+    // keeps the clearest time - the start unless something is clearly better.
+    auto [fit, bestGain] = coarseSearch(0);
+    auto startHop = 0;
+    const auto stretches = juce::jmin(8, fullHops / juce::jmax(1, firstWindow));
+
+    for (int k = 1; k < stretches; ++k)
+    {
+        const auto start = static_cast<int>(static_cast<double>(fullHops - firstWindow) * k / (stretches - 1));
+        const auto [candidate, gain] = coarseSearch(start);
+
+        if (gain > 1.25 * bestGain)
+        {
+            fit = candidate;
+            bestGain = gain;
+            startHop = start;
         }
     }
 
-    if (bestLag <= 0 || bestScore <= 0.0)
+    // From the chosen stretch on, the same as ever: the rest is searched as
+    // though the audio began there.
+    const std::vector<double> envelope(fullEnvelope.begin() + startHop, fullEnvelope.end());
+    const auto hops = static_cast<int>(envelope.size());
+
+    auto mean = [&] (int window) { return meanOf(envelope, window); };
+
+    if (bestGain <= 0.0)
         return result;
 
-    result.bpm = 60.0 / (bestLag * envelopeHopSeconds);
+    // Then narrowing, over a window that doubles each time until it is all of
+    // the audio: the tempo is only ever searched near where the shorter
+    // stretch put it, and by the end it is pinned by every beat there is.
+    auto window = firstWindow;
+    auto step = 0.05;
 
-    // How much the winner stands out from everything else that was tried. A
-    // beat that is really there wins by a distance; noise scores evenly.
-    const auto average = totalScore / juce::jmax(1, maxLag - minLag + 1);
-    result.confidence = average > 1.0e-12
-        ? juce::jlimit(0.0, 1.0, (bestScore / average - 1.0) / 4.0)
-        : 0.0;
+    struct Stage
+    {
+        BeatFit fit;
+        int window;
+        double ratio;
+    };
 
+    std::vector<Stage> stages;
+
+    for (;;)
+    {
+        const auto period = 60.0 / (fit.bpm * hopSeconds);
+        const auto beatsInWindow = window / period;
+        // How far a beat at the window's far end can move when the tempo
+        // moves by the most this stage tries.
+        const auto drift = 0.5 * beatsInWindow * period * (2.0 * step / fit.bpm);
+        const auto phaseSpan = juce::jmin(0.5 * period, 2.0 + drift);
+
+        BeatFit best;
+        best.score = -1.0;
+
+        for (auto bpm = fit.bpm - 2.0 * step; bpm <= fit.bpm + 2.0 * step + 1.0e-9; bpm += step / 4.0)
+        {
+            if (bpm < minimumBpm * 0.9 || bpm > maximumBpm * 1.1)
+                continue;
+
+            const auto found = bestPhase(envelope, window, bpm, hopSeconds,
+                                         fit.phase - phaseSpan, fit.phase + phaseSpan, 0.25);
+
+            if (found.score > best.score)
+                best = found;
+        }
+
+        if (best.score < 0.0)
+            return result;
+
+        fit = best;
+
+        // How well one steady grid explains this much of the audio. Music
+        // played by people drifts: a grid that fits the first minute can
+        // fall apart over four, and fitting the whole of it would then
+        // report a tempo that is right nowhere.
+        const auto windowMean = mean(window);
+        stages.push_back({ fit, window,
+                           windowMean > 1.0e-9 ? combMean(envelope, window, 60.0 / (fit.bpm * hopSeconds), fit.phase) / windowMean
+                                               : 0.0 });
+
+        step = juce::jmax(0.002, step / 4.0);
+
+        if (window >= hops)
+            break;
+
+        window = juce::jmin(hops, window * 2);
+    }
+
+    // The longest stretch that is still nearly as well explained as the best
+    // one was; for steady music that is all of it.
+    auto bestRatio = 0.0;
+
+    for (const auto& stage : stages)
+        bestRatio = juce::jmax(bestRatio, stage.ratio);
+
+    auto chosen = stages.back();
+
+    for (auto it = stages.rbegin(); it != stages.rend(); ++it)
+    {
+        if (it->ratio >= 0.7 * bestRatio)
+        {
+            chosen = *it;
+            break;
+        }
+    }
+
+    fit = chosen.fit;
+    const auto ratio = chosen.ratio;
+
+    result.bpm = fit.bpm;
+    result.reliableStartSamples = static_cast<double>(startHop) * hop;
+    result.reliableSamples = chosen.window >= hops ? static_cast<double>(length) - result.reliableStartSamples
+                                                    : static_cast<double>(chosen.window) * hop;
+    result.confidence = juce::jlimit(0.0, 1.0, (ratio - 1.0) / 5.0);
+    result.beatLengthSamples = 60.0 / fit.bpm * sampleRate;
+    // The frame a hit lands in is a hop wide; its middle is the fairest place
+    // to say it fell.
+    result.firstBeatSamples = (startHop + fit.phase + 0.5) * hop;
     return result;
+}
+
+AudioAnalysis::Tempo AudioAnalysis::detectTempo(const juce::AudioBuffer<float>& audio,
+                                                int numSamples,
+                                                double sampleRate)
+{
+    const auto grid = detectBeats(audio, numSamples, sampleRate);
+    Tempo result;
+    result.bpm = grid.bpm;
+    result.confidence = grid.confidence;
+    return result;
+}
+
+juce::String AudioAnalysis::Pitch::getName() const
+{
+    return midiNote >= 0 ? juce::MidiMessage::getMidiNoteName(midiNote, true, true, 3) : juce::String();
 }
 
 juce::String AudioAnalysis::Key::getName() const
@@ -249,8 +562,9 @@ AudioAnalysis::Key AudioAnalysis::detectKey(const juce::AudioBuffer<float>& audi
     if (sampleRate <= 0.0)
         return key;
 
-    auto mono = toMono(audio, juce::jmin(numSamples, static_cast<int>(45.0 * sampleRate)));
+    const auto mono = toMono(audio, numSamples);
     constexpr int frameSize = 4096;
+    constexpr int maxKeyFrames = 480;
 
     if (static_cast<int>(mono.size()) < frameSize)
         return key;
@@ -266,7 +580,14 @@ AudioAnalysis::Key AudioAnalysis::detectKey(const juce::AudioBuffer<float>& audi
 
     std::vector<double> frame(static_cast<size_t>(frameSize));
 
-    for (size_t start = 0; start + frameSize <= mono.size(); start += frameSize)
+    // Frames from the whole of it, not only the opening: a song's first
+    // half minute is often an intro or a crowd, and the key is in what is
+    // played across it. The number of frames stays what a 45 second read was,
+    // so a long recording is spaced out rather than slower.
+    const auto totalFrames = static_cast<int>(mono.size() / frameSize);
+    const auto frameStride = static_cast<size_t>(juce::jmax(1, totalFrames / maxKeyFrames));
+
+    for (size_t start = 0; start + frameSize <= mono.size(); start += frameSize * frameStride)
     {
         auto energy = 0.0;
 
