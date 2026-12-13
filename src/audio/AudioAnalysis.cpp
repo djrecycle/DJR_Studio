@@ -1,6 +1,7 @@
 #include "AudioAnalysis.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <vector>
 
@@ -687,6 +688,235 @@ AudioAnalysis::Key AudioAnalysis::detectKey(const juce::AudioBuffer<float>& audi
         key.tonic = -1;
 
     return key;
+}
+
+juce::String AudioAnalysis::ChordSegment::getName() const
+{
+    static const char* const names[] = { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B" };
+    return juce::String(names[((root % 12) + 12) % 12]) + (minor ? "m" : "");
+}
+
+std::vector<AudioAnalysis::ChordSegment> AudioAnalysis::detectChords(const juce::AudioBuffer<float>& audio, int numSamples,
+                                                                      double sampleRate, double changePenaltyCost)
+{
+    std::vector<ChordSegment> segments;
+
+    if (sampleRate <= 0.0)
+        return segments;
+
+    const auto mono = toMono(audio, juce::jmin(numSamples, static_cast<int>(sampleRate * 600.0)));
+    constexpr int frameSize = 8192;
+
+    if (static_cast<int>(mono.size()) < frameSize)
+        return segments;
+
+    // E2 to F6: below that the notes of a chord blur together in one frame,
+    // above it there is little but overtones.
+    constexpr int lowestNote = 40, highestNote = 89;
+    const auto numFrames = static_cast<int>(mono.size() / frameSize);
+
+    std::vector<double> window(static_cast<size_t>(frameSize));
+
+    for (int i = 0; i < frameSize; ++i)
+        window[static_cast<size_t>(i)] = 0.5 - 0.5 * std::cos(2.0 * juce::MathConstants<double>::pi * i / (frameSize - 1));
+
+    std::vector<std::array<double, 12>> chromas(static_cast<size_t>(numFrames));
+    std::vector<bool> heard(static_cast<size_t>(numFrames), false);
+    std::vector<double> frame(static_cast<size_t>(frameSize));
+
+    for (int f = 0; f < numFrames; ++f)
+    {
+        const auto start = static_cast<size_t>(f) * frameSize;
+        auto energy = 0.0;
+
+        for (int i = 0; i < frameSize; ++i)
+        {
+            frame[static_cast<size_t>(i)] = mono[start + static_cast<size_t>(i)] * window[static_cast<size_t>(i)];
+            energy += frame[static_cast<size_t>(i)] * frame[static_cast<size_t>(i)];
+        }
+
+        if (energy < 1.0e-6)
+            continue;
+
+        auto& chroma = chromas[static_cast<size_t>(f)];
+        chroma.fill(0.0);
+        auto total = 0.0;
+
+        for (int note = lowestNote; note <= highestNote; ++note)
+        {
+            const auto frequency = 440.0 * std::pow(2.0, (note - 69) / 12.0);
+
+            if (frequency >= sampleRate * 0.45)
+                break;
+
+            const auto coefficient = 2.0 * std::cos(2.0 * juce::MathConstants<double>::pi * frequency / sampleRate);
+            auto s1 = 0.0, s2 = 0.0;
+
+            for (int i = 0; i < frameSize; ++i)
+            {
+                const auto s0 = frame[static_cast<size_t>(i)] + coefficient * s1 - s2;
+                s2 = s1;
+                s1 = s0;
+            }
+
+            // Square-rooted twice over: a loud bass note should not drown the
+            // notes above it, which are what make the chord a chord.
+            const auto power = std::sqrt(std::sqrt(juce::jmax(0.0, s1 * s1 + s2 * s2 - coefficient * s1 * s2)));
+            chroma[static_cast<size_t>(note % 12)] += power;
+            total += power;
+        }
+
+        if (total <= 0.0)
+            continue;
+
+        for (auto& value : chroma)
+            value /= total;
+
+        heard[static_cast<size_t>(f)] = true;
+    }
+
+    // Each of the 24 triads as a chroma shape, root, third and fifth.
+    const auto emission = [&chromas] (int frameIndex, int chord)
+    {
+        const auto root = chord % 12;
+        const auto third = (root + (chord >= 12 ? 3 : 4)) % 12;
+        const auto fifth = (root + 7) % 12;
+        const auto& chroma = chromas[static_cast<size_t>(frameIndex)];
+        auto norm = 0.0;
+
+        for (const auto value : chroma)
+            norm += value * value;
+
+        if (norm <= 0.0)
+            return 0.0;
+
+        return (chroma[static_cast<size_t>(root)] + chroma[static_cast<size_t>(third)] + chroma[static_cast<size_t>(fifth)])
+               / (std::sqrt(3.0) * std::sqrt(norm));
+    };
+
+    // A frame in which no triad is near the notes - noise, a drum fill - says
+    // nothing about the chord, and neither does a silent one.
+    constexpr double minimumFit = 0.62;
+    const auto changePenalty = juce::jmax(0.0, changePenaltyCost);
+
+    std::vector<int> label(static_cast<size_t>(numFrames), -1);
+    std::vector<double> fit(static_cast<size_t>(numFrames), 0.0);
+    int f = 0;
+
+    while (f < numFrames)
+    {
+        if (! heard[static_cast<size_t>(f)])
+        {
+            ++f;
+            continue;
+        }
+
+        auto end = f;
+
+        while (end < numFrames && heard[static_cast<size_t>(end)])
+            ++end;
+
+        // Viterbi over this run of sound: the best path through 24 chords with
+        // a price on every change.
+        const auto length = end - f;
+        std::vector<std::array<double, 24>> score(static_cast<size_t>(length));
+        std::vector<std::array<int, 24>> from(static_cast<size_t>(length));
+
+        for (int chord = 0; chord < 24; ++chord)
+        {
+            score[0][static_cast<size_t>(chord)] = emission(f, chord);
+            from[0][static_cast<size_t>(chord)] = chord;
+        }
+
+        for (int t = 1; t < length; ++t)
+        {
+            auto bestPrevious = 0;
+
+            for (int chord = 1; chord < 24; ++chord)
+                if (score[static_cast<size_t>(t - 1)][static_cast<size_t>(chord)]
+                    > score[static_cast<size_t>(t - 1)][static_cast<size_t>(bestPrevious)])
+                    bestPrevious = chord;
+
+            for (int chord = 0; chord < 24; ++chord)
+            {
+                const auto stay = score[static_cast<size_t>(t - 1)][static_cast<size_t>(chord)];
+                const auto change = score[static_cast<size_t>(t - 1)][static_cast<size_t>(bestPrevious)] - changePenalty;
+                const auto useStay = stay >= change;
+                score[static_cast<size_t>(t)][static_cast<size_t>(chord)] = (useStay ? stay : change) + emission(f + t, chord);
+                from[static_cast<size_t>(t)][static_cast<size_t>(chord)] = useStay ? chord : bestPrevious;
+            }
+        }
+
+        auto chord = 0;
+
+        for (int c = 1; c < 24; ++c)
+            if (score[static_cast<size_t>(length - 1)][static_cast<size_t>(c)]
+                > score[static_cast<size_t>(length - 1)][static_cast<size_t>(chord)])
+                chord = c;
+
+        for (int t = length - 1; t >= 0; --t)
+        {
+            label[static_cast<size_t>(f + t)] = chord;
+            fit[static_cast<size_t>(f + t)] = emission(f + t, chord);
+            chord = from[static_cast<size_t>(t)][static_cast<size_t>(chord)];
+        }
+
+        f = end;
+    }
+
+    for (int i = 0; i < numFrames; ++i)
+        if (fit[static_cast<size_t>(i)] < minimumFit)
+            label[static_cast<size_t>(i)] = -1;
+
+    // Runs of the same chord become segments; a chord that is not a chord for
+    // a moment (-1) closes the one before it without opening another.
+    for (int i = 0; i < numFrames;)
+    {
+        if (label[static_cast<size_t>(i)] < 0)
+        {
+            ++i;
+            continue;
+        }
+
+        auto end = i;
+        auto total = 0.0;
+
+        while (end < numFrames && label[static_cast<size_t>(end)] == label[static_cast<size_t>(i)])
+        {
+            total += fit[static_cast<size_t>(end)];
+            ++end;
+        }
+
+        ChordSegment segment;
+        segment.startSamples = static_cast<double>(i) * frameSize;
+        segment.lengthSamples = static_cast<double>(end - i) * frameSize;
+        segment.root = label[static_cast<size_t>(i)] % 12;
+        segment.minor = label[static_cast<size_t>(i)] >= 12;
+        segment.confidence = total / (end - i);
+
+        // The same chord either side of a gap too short to be a rest is one
+        // chord, not two.
+        if (! segments.empty() && segments.back().root == segment.root && segments.back().minor == segment.minor
+            && segment.startSamples - (segments.back().startSamples + segments.back().lengthSamples) <= 2.0 * frameSize)
+        {
+            auto& previous = segments.back();
+            const auto weight = previous.lengthSamples + segment.lengthSamples;
+            previous.confidence = (previous.confidence * previous.lengthSamples + segment.confidence * segment.lengthSamples) / weight;
+            previous.lengthSamples = segment.startSamples + segment.lengthSamples - previous.startSamples;
+        }
+        else
+        {
+            segments.push_back(segment);
+        }
+
+        i = end;
+    }
+
+    // A chord under a third of a second is a flicker, not a chord.
+    segments.erase(std::remove_if(segments.begin(), segments.end(),
+                                  [sampleRate] (const ChordSegment& s) { return s.lengthSamples < 0.3 * sampleRate; }),
+                   segments.end());
+    return segments;
 }
 
 } // namespace djr

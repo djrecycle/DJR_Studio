@@ -2,6 +2,8 @@
 
 #include <juce_audio_basics/juce_audio_basics.h>
 
+#include <vector>
+
 namespace djr
 {
 
@@ -125,6 +127,45 @@ namespace AudioAnalysis
         notes and are easy to swap.
     */
     Key detectKey(const juce::AudioBuffer<float>& audio, int numSamples, double sampleRate);
+
+
+    /** One stretch of the audio that holds a single chord. */
+    constexpr double defaultChordChangePenalty = 0.7;
+
+    struct ChordSegment
+    {
+        /** Samples from the start of the audio. */
+        double startSamples = 0.0;
+        double lengthSamples = 0.0;
+        /** 0 for C up to 11 for B. */
+        int root = 0;
+        bool minor = false;
+        /** 0 to 1: how closely the notes heard match a plain triad. */
+        double confidence = 0.0;
+
+        /** "C", "F#m", "Bbm": the root, with an "m" for minor. */
+        juce::String getName() const;
+    };
+
+    /** The chords of the audio, in order, one segment for each time the
+        chord changes.
+
+        The energy of each semitone is measured frame by frame, folded into
+        twelve pitch classes, and held against major and minor triads in all
+        twelve roots. The best match for every frame is then chosen with a
+        cost for changing, so a passing note does not read as a new chord and a
+        chord is only called changed when the notes really moved. Only major
+        and minor triads are named: a seventh or a suspended chord comes out as
+        the triad it most resembles. Empty when the audio is not tonal enough
+        to say. Looks at no more than the first ten minutes.
+
+        `changePenalty` is that cost of changing, in the units of the match
+        score (0 to 1 a frame): low and every shift in the notes becomes a new
+        chord, high and only long, clear changes do. The default suits most
+        music; the editor offers a few steps either side.
+    */
+    std::vector<ChordSegment> detectChords(const juce::AudioBuffer<float>& audio, int numSamples, double sampleRate,
+                                           double changePenalty = defaultChordChangePenalty);
 
     /** Slowest and fastest the tempo search will answer with. Outside this the
         result is folded in half or doubled, which is the honest way to handle a

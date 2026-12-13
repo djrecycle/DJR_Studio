@@ -1978,6 +1978,58 @@ int main()
         check(djr::AudioAnalysis::detectKey(silence, silence.getNumSamples(), 44100.0).tonic < 0,
               "key detection: silence has no key");
 
+        // Chord changes: each change of chord is one segment, named, and
+        // starts where the chord changed (two seconds a chord).
+        {
+            const auto expectChords = [&] (const juce::AudioBuffer<float>& audio, const juce::StringArray& expected,
+                                           const juce::String& label)
+            {
+                const auto found = djr::AudioAnalysis::detectChords(audio, audio.getNumSamples(), rate);
+                juce::StringArray names;
+                for (const auto& s : found)
+                    names.add(s.getName());
+                check(names == expected, "chord detection: " + label + " reads as " + expected.joinIntoString(" ")
+                                             + " (got " + names.joinIntoString(" ") + ")");
+
+                if (names == expected)
+                    for (size_t i = 0; i < found.size(); ++i)
+                        check(std::abs(found[i].startSamples - static_cast<double>(i) * 2.0 * rate) < 0.35 * rate,
+                              "chord detection: " + label + " chord " + juce::String(static_cast<int>(i) + 1)
+                                  + " starts where it changed");
+            };
+
+            expectChords(cMajor, { "C", "F", "G", "C" }, "C F G C");
+            expectChords(aMinor, { "Am", "Dm", "E", "Am" }, "Am Dm E Am");
+
+            const auto held = chords({ { 48, 60, 64, 67 }, { 48, 60, 64, 67 }, { 48, 60, 64, 67 } });
+            const auto heldChords = djr::AudioAnalysis::detectChords(held, held.getNumSamples(), rate);
+            check(heldChords.size() == 1 && heldChords[0].getName() == "C",
+                  "chord detection: one chord held is one segment, not one per frame");
+
+            // The price of a change is the reader's to set: free and the chords
+            // are never fewer; prohibitive and it holds to one chord.
+            {
+                const auto base = djr::AudioAnalysis::detectChords(cMajor, cMajor.getNumSamples(), rate).size();
+                const auto loose = djr::AudioAnalysis::detectChords(cMajor, cMajor.getNumSamples(), rate, 0.0).size();
+                const auto stiff = djr::AudioAnalysis::detectChords(cMajor, cMajor.getNumSamples(), rate, 100.0).size();
+                check(loose >= base, "chord detection: a free change never finds fewer chords");
+                // Locked to C, the F and G in the middle fit nothing and drop
+                // out, leaving only the C at either end.
+                check(stiff < base && stiff <= 2, "chord detection: a prohibitive change price finds fewer chords (got "
+                                                      + juce::String(static_cast<int>(stiff)) + " of " + juce::String(static_cast<int>(base)) + ")");
+            }
+
+            check(djr::AudioAnalysis::detectChords(silence, silence.getNumSamples(), 44100.0).empty(),
+                  "chord detection: silence has no chords");
+
+            juce::AudioBuffer<float> noise(1, static_cast<int>(6.0 * rate));
+            juce::Random random(7);
+            for (int i = 0; i < noise.getNumSamples(); ++i)
+                noise.setSample(0, i, 0.3f * (random.nextFloat() * 2.0f - 1.0f));
+            check(djr::AudioAnalysis::detectChords(noise, noise.getNumSamples(), rate).empty(),
+                  "chord detection: noise has no chords");
+        }
+
         // A second of 1 kHz at 44.1 kHz, at 48 kHz: as long, the same pitch.
         juce::AudioBuffer<float> tone(1, 44100);
         for (int i = 0; i < 44100; ++i)
