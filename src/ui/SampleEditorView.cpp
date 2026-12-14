@@ -19,13 +19,14 @@ namespace
     namespace Style = EditorStyle;
 
     // The editor's frame, in the design's pixels.
-    /** The toolbar: two rows of 30 px buttons, 10 px in from its edges, and
-        its border line. */
+    /** The toolbar: three rows of 30 px buttons, 10 px in from its edges, and
+        its border line. Two held every tool until the tools outgrew the width
+        of the window; three keep them all in view. */
     constexpr int toolbarPad = 10;
     constexpr int toolbarSidePad = 14;
     constexpr int rowHeight = 30;
     constexpr int rowGap = 6;
-    constexpr int toolbarHeight = toolbarPad + rowHeight + rowGap + rowHeight + toolbarPad + 1;
+    constexpr int toolbarHeight = toolbarPad + 3 * rowHeight + 2 * rowGap + toolbarPad + 1;
     /** The info strip under it, and its border line. */
     constexpr int infoHeight = 33;
     constexpr int headerHeight = toolbarHeight + infoHeight;
@@ -1324,33 +1325,39 @@ void SampleEditorView::resized()
         return any ? x - gap : -1;
     };
 
-    // The left block: getting audio in, hearing it; then out, and back.
+    // The left block: getting audio in and hearing it above; how a take
+    // starts in the middle; then out, and back, below.
+    const auto rowAt = [] (int row) { return toolbarPad + row * (rowHeight + rowGap); };
     const auto hasTopRow = recordButton.isVisible() || playButton.isVisible();
-    const auto topY = hasTopRow ? toolbarPad : (toolbarHeight - 1 - rowHeight) / 2;
     auto leftEnd = toolbarSidePad;
 
     if (hasTopRow)
-        leftEnd = juce::jmax(leftEnd, layoutRow({ &recordButton, &playButton, &stopButton, &loopButton, nullptr,
-                                                  &modeButton, &appendButton, &lengthButton },
-                                                toolbarSidePad, topY, 5, 20));
+    {
+        leftEnd = juce::jmax(leftEnd, layoutRow({ &recordButton, &playButton, &stopButton, &loopButton },
+                                                toolbarSidePad, rowAt(0), 5, 20));
+        leftEnd = juce::jmax(leftEnd, layoutRow({ &modeButton, &appendButton, &lengthButton },
+                                                toolbarSidePad, rowAt(1), 5, 20));
+    }
 
-    const auto secondY = hasTopRow ? toolbarPad + rowHeight + rowGap : topY;
     leftEnd = juce::jmax(leftEnd, layoutRow({ &loadButton, &exportButton, &clearButton, &sendButton, nullptr,
                                               &undoButton, &redoButton },
-                                            toolbarSidePad, secondY, 5, 20));
+                                            toolbarSidePad, hasTopRow ? rowAt(2) : rowAt(1), 5, 20));
 
-    // The divider, then the tools: editing the audio's length above,
-    // changing its sound below.
+    // The divider, then the tools in three rows: cutting and cleaning,
+    // changing the sound, finding and marking.
     const auto toolsX = leftEnd + 14;
     separators.add({ toolsX, toolbarPad, 1, toolbarHeight - 1 - 2 * toolbarPad });
     const auto gridX = toolsX + 1 + 14;
-    layoutRow({ &cutButton, &copyButton, &pasteButton, &deleteButton, nullptr, &trimButton, &silenceButton,
-                &insertSilenceButton, nullptr, &dcButton, &noiseButton, nullptr, &gateButton, &denoiseButton, &profileButton, nullptr, &detectButton, &spectrumButton },
-              gridX, toolbarPad, 3, 26);
-    layoutRow({ &normaliseButton, &amplifyButton, &reverseButton, nullptr, &fadeInButton, &fadeOutButton, nullptr,
-                &pitchButton, &stretchButton, nullptr, &swapButton, &monoButton, &declickButton, nullptr,
-                &beatsButton, &chordsButton, nullptr, &regionButton, &sliceButton, nullptr, &envelopeButton },
-              gridX, toolbarPad + rowHeight + rowGap, 3, 26);
+    auto toolsEnd = layoutRow({ &cutButton, &copyButton, &pasteButton, &deleteButton, nullptr, &trimButton, &silenceButton,
+                                &insertSilenceButton, nullptr, &dcButton, &noiseButton, nullptr, &detectButton, &spectrumButton },
+                              gridX, rowAt(0), 3, 26);
+    toolsEnd = juce::jmax(toolsEnd, layoutRow({ &normaliseButton, &amplifyButton, &reverseButton, nullptr, &fadeInButton, &fadeOutButton, nullptr,
+                                                &pitchButton, &stretchButton, nullptr, &swapButton, &monoButton, &declickButton, nullptr,
+                                                &envelopeButton },
+                                              gridX, rowAt(1), 3, 26));
+    toolsEnd = juce::jmax(toolsEnd, layoutRow({ &gateButton, &denoiseButton, &profileButton, nullptr, &beatsButton, &chordsButton, nullptr,
+                                                &regionButton, &sliceButton },
+                                              gridX, rowAt(2), 3, 26));
 
     // The meter, on the right, where there is one.
     // It takes what the buttons leave: 126 wide with room, narrower - and
@@ -1361,7 +1368,7 @@ void SampleEditorView::resized()
     if (levelCallback)
     {
         const auto right = getWidth() - toolbarSidePad;
-        const auto buttonsEnd = juce::jmax(detectButton.getRight(), beatsButton.getRight(), chordsButton.getRight()) + 10;
+        const auto buttonsEnd = toolsEnd + 10;
         const auto left = juce::jmax(right - 126, buttonsEnd);
 
         if (right - left >= 70)

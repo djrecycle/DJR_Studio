@@ -2428,6 +2428,43 @@ int main()
         folder.deleteRecursively();
     }
 
+    // --- Audio editor: the toolbar fits the plugin window ---------------------
+    {
+        juce::AudioBuffer<float> audio(2, 1000);
+        audio.clear();
+        auto clip = djr::AudioClip::createFromBuffer("fit", audio, 1000, 1000.0);
+        djr::SampleEditorView view;
+        view.setClipSource([&] { return clip.get(); }, "fit");
+        // Everything a plugin window gives it: recording, playback, sending, a meter.
+        view.setCaptureCallbacks([] {}, [] {});
+        view.setPlaybackCallbacks([] (int, int, bool) {}, [] {}, [] { return -1.0; });
+        view.setSendCallback([] {});
+        view.setLevelCallback([] { return std::pair<float, float> { 0.0f, 0.0f }; });
+        view.setSize(1000, 576);
+
+        juce::Array<juce::Rectangle<int>> boxes;
+        auto allInside = true;
+
+        for (auto* child : view.getChildren())
+        {
+            if (dynamic_cast<juce::Button*>(child) == nullptr || ! child->isVisible() || child->getY() > 120)
+                continue;
+
+            allInside = allInside && view.getLocalBounds().contains(child->getBounds());
+            boxes.add(child->getBounds());
+        }
+
+        auto separate = true;
+
+        for (int a = 0; a < boxes.size(); ++a)
+            for (int b = a + 1; b < boxes.size(); ++b)
+                separate = separate && ! boxes[a].intersects(boxes[b]);
+
+        check(boxes.size() > 30, "toolbar: every button of the editor is laid out");
+        check(allInside, "toolbar: no button runs off the edge of a 1000 px window");
+        check(separate, "toolbar: and none sits on another");
+    }
+
     // --- Audio editor: noise gate, denoise and the spectrum -------------------
     {
         namespace Tools = djr::SampleTools;
