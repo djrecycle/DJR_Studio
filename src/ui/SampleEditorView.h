@@ -165,6 +165,19 @@ public:
     std::vector<double> getBeatMarkers() const;
     double getDetectedBpm() const noexcept { return detectedBpm; }
 
+    /** The chords button: reads the chords of the selection - all of the
+        sample with none - and flags every place the chord changes, with its
+        name. With flags up and nothing selected it takes them away again.
+    */
+    void detectChordMarkers();
+    /** How readily the chords button calls a change: 0 for every shift in
+        the notes up to 3 for only the clearest. Right-click the button. */
+    int getChordSteadiness() const noexcept { return chordSteadiness; }
+    void setChordSteadiness(int level);
+    /** Where each chord begins, in source samples, with its name; empty once
+        the audio has been edited, as for the beat markers. */
+    std::vector<std::pair<double, juce::String>> getChordMarkers() const;
+
     // FileDragAndDropTarget
     bool isInterestedInFileDrag(const juce::StringArray& files) override;
     void filesDropped(const juce::StringArray& files, int x, int y) override;
@@ -294,6 +307,9 @@ private:
     bool beatMarkersCurrent() const;
     void clearBeatMarkers();
     void drawBeatMarkers(juce::Graphics& g, juce::Rectangle<int> area) const;
+    bool chordMarkersCurrent() const;
+    void clearChordMarkers();
+    void drawChordMarkers(juce::Graphics& g, juce::Rectangle<int> area) const;
     /** Opens the export card: range, format, depth, rate, then the file. */
     void exportSample();
     /** Writes the export card's choices out. Empty on success. */
@@ -398,6 +414,7 @@ private:
     EditorButton noiseButton { "Noise", Kind::chip, Glyph::noise };
     EditorButton detectButton { "Detect", Kind::pill, Glyph::detect, "Detect" };
     EditorButton beatsButton { "Beat markers", Kind::chip, Glyph::flag };
+    EditorButton chordsButton { "Chord markers", Kind::chip, Glyph::chords };
     EditorButton normaliseButton { "Normalize", Kind::chip, Glyph::normalise };
     EditorButton amplifyButton { "Gain", Kind::chip, Glyph::gain };
     EditorButton reverseButton { "Reverse", Kind::chip, Glyph::reverse };
@@ -441,6 +458,18 @@ private:
     */
     std::vector<double> beatMarkers;
     std::weak_ptr<const juce::AudioBuffer<float>> beatMarkersFor;
+    /** The same for the chords: where each begins, in source samples, and how
+        long it lasts, with its name. */
+    struct ChordMarker
+    {
+        double start = 0.0;
+        double length = 0.0;
+        juce::String name;
+    };
+    std::vector<ChordMarker> chordMarkers;
+    int chordSteadiness = 1;
+    bool readChordsAgain = false;
+    std::weak_ptr<const juce::AudioBuffer<float>> chordMarkersFor;
     /** The bit depth of the file behind the clip, read once per file. */
     mutable juce::String formatFileRead;
     mutable int formatBits = 0;

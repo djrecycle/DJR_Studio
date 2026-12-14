@@ -708,7 +708,7 @@ juce::Array<juce::Button*> SampleEditorView::allButtons()
 {
     return { &recordButton, &modeButton, &appendButton, &clearButton, &loadButton, &exportButton, &sendButton,
              &playButton, &stopButton, &loopButton, &undoButton, &redoButton, &cutButton, &copyButton, &pasteButton,
-             &deleteButton, &trimButton, &silenceButton, &insertSilenceButton, &dcButton, &noiseButton, &detectButton, &beatsButton,
+             &deleteButton, &trimButton, &silenceButton, &insertSilenceButton, &dcButton, &noiseButton, &detectButton, &beatsButton, &chordsButton,
              &normaliseButton, &amplifyButton, &reverseButton, &fadeInButton, &fadeOutButton, &pitchButton,
              &stretchButton, &swapButton, &monoButton, &declickButton, &snapButton, &zoomSelectionButton,
              &zoomOutButton, &zoomInButton, &fitButton };
@@ -746,6 +746,9 @@ SampleEditorView::SampleEditorView()
     tip(detectButton, TRANS("Detect tempo, key and pitch"));
     tip(beatsButton, TRANS("Mark the beats: reads the tempo of the selection, or of everything, and flags each beat. "
                            "Click again with nothing selected to clear them"));
+    chordsButton.addMouseListener(this, false);
+    tip(chordsButton, TRANS("Mark the chords: reads the chords of the selection, or of everything, and flags each place "
+                            "the chord changes. Click again with nothing selected to clear them. Right-click to choose how many changes it finds"));
     tip(normaliseButton, TRANS("Normalize"), "N");
     tip(amplifyButton, TRANS("Gain"), "G");
     tip(reverseButton, TRANS("Reverse"), "R");
@@ -1268,12 +1271,24 @@ void SampleEditorView::resized()
               gridX, toolbarPad, 3, 26);
     layoutRow({ &normaliseButton, &amplifyButton, &reverseButton, nullptr, &fadeInButton, &fadeOutButton, nullptr,
                 &pitchButton, &stretchButton, nullptr, &swapButton, &monoButton, &declickButton, nullptr,
-                &beatsButton },
+                &beatsButton, &chordsButton },
               gridX, toolbarPad + rowHeight + rowGap, 3, 26);
 
     // The meter, on the right, where there is one.
-    meterArea = levelCallback ? juce::Rectangle<int>(getWidth() - toolbarSidePad - 126, (toolbarHeight - 1 - 50) / 2, 126, 50)
-                              : juce::Rectangle<int>();
+    // It takes what the buttons leave: 126 wide with room, narrower - and
+    // without its caption - when the window is, and gone when there is no
+    // room for a reading at all, rather than drawn over the last button.
+    meterArea = {};
+
+    if (levelCallback)
+    {
+        const auto right = getWidth() - toolbarSidePad;
+        const auto buttonsEnd = juce::jmax(detectButton.getRight(), beatsButton.getRight(), chordsButton.getRight()) + 10;
+        const auto left = juce::jmax(right - 126, buttonsEnd);
+
+        if (right - left >= 70)
+            meterArea = { left, (toolbarHeight - 1 - 50) / 2, right - left, 50 };
+    }
 
     // The bottom bar: cursor, overview, then the view on the right.
     auto bar = getBottomBarArea().withTrimmedTop(1).reduced(12, 0);
@@ -1500,6 +1515,7 @@ void SampleEditorView::paint(juce::Graphics& g)
                                            area.getRight() - juce::jmax(regionRight, static_cast<double>(area.getX())), area.getHeight()).toFloat());
 
     drawBeatMarkers(g, area);
+    drawChordMarkers(g, area);
     drawSelection(g, area);
     drawFadePreview(g, area);
     drawNotice(g);
@@ -1532,7 +1548,8 @@ void SampleEditorView::drawMeter(juce::Graphics& g) const
 
     auto inner = meterArea.reduced(11, 7);
     auto top = inner.removeFromTop(11);
-    Style::drawCaption(g, captureActive ? TRANS("Input") : TRANS("Output"), top);
+    if (meterArea.getWidth() >= 110)
+        Style::drawCaption(g, captureActive ? TRANS("Input") : TRANS("Output"), top);
 
     const auto loudest = juce::jmax(meterLeft, meterRight);
     const auto db = Theme::meterPositionToDecibels(loudest);
@@ -2030,6 +2047,26 @@ void SampleEditorView::mouseDown(const juce::MouseEvent& event)
         return;
     }
 
+    // A right-click on the chords button chooses how readily a change is called.
+    if (event.eventComponent == &chordsButton && event.mods.isPopupMenu())
+    {
+        juce::PopupMenu menu;
+        const juce::String labels[] = { TRANS("Chords: every change"), TRANS("Chords: normal"),
+                                        TRANS("Chords: fewer changes"), TRANS("Chords: only clear changes") };
+
+        for (int level = 0; level < 4; ++level)
+            menu.addItem(level + 1, labels[level], true, level == chordSteadiness);
+
+        juce::Component::SafePointer<SampleEditorView> self(this);
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&chordsButton),
+                           [self] (int result)
+                           {
+                               if (self != nullptr && result > 0)
+                                   self->setChordSteadiness(result - 1);
+                           });
+        return;
+    }
+
     refreshClipPointer();
     dragMode = DragMode::none;
     hideDetectCard();
@@ -2319,6 +2356,8 @@ void SampleEditorView::buttonClicked(juce::Button* button)
         detectTempoAndPitch();
     else if (button == &beatsButton)
         detectBeatMarkers();
+    else if (button == &chordsButton)
+        detectChordMarkers();
     else if (button == &normaliseButton)
         perform(Command::normalise);
     else if (button == &reverseButton)
@@ -3097,7 +3136,7 @@ void SampleEditorView::refreshButtons()
 
     pasteButton.setEnabled(editable && clipboardAudio.getNumSamples() > 0);
 
-    for (auto* button : { &silenceButton, &insertSilenceButton, &normaliseButton, &reverseButton, &detectButton, &beatsButton,
+    for (auto* button : { &silenceButton, &insertSilenceButton, &normaliseButton, &reverseButton, &detectButton, &beatsButton, &chordsButton,
                           &exportButton, &amplifyButton, &fadeInButton, &fadeOutButton, &declickButton, &dcButton,
                           &noiseButton, &playButton, &loopButton, &stopButton })
         button->setEnabled(editable);
@@ -3402,6 +3441,157 @@ void SampleEditorView::drawBeatMarkers(juce::Graphics& g, juce::Rectangle<int> a
         g.fillRoundedRectangle(flag, 2.0f);
         g.setColour(Style::wave());
         g.drawText(text, flag.toNearestInt(), juce::Justification::centred, false);
+    }
+}
+
+bool SampleEditorView::chordMarkersCurrent() const
+{
+    if (chordMarkers.empty() || clip == nullptr)
+        return false;
+
+    const std::weak_ptr<const juce::AudioBuffer<float>> now = clip->getSharedSamples();
+    return ! chordMarkersFor.owner_before(now) && ! now.owner_before(chordMarkersFor);
+}
+
+std::vector<std::pair<double, juce::String>> SampleEditorView::getChordMarkers() const
+{
+    std::vector<std::pair<double, juce::String>> result;
+
+    if (chordMarkersCurrent())
+        for (const auto& marker : chordMarkers)
+            result.emplace_back(marker.start, marker.name);
+
+    return result;
+}
+
+void SampleEditorView::clearChordMarkers()
+{
+    chordMarkers.clear();
+    chordMarkersFor.reset();
+}
+
+namespace
+{
+    /** The price of a chord change at each steadiness level. */
+    double chordPenaltyFor(int level)
+    {
+        static const double penalties[] = { 0.3, AudioAnalysis::defaultChordChangePenalty, 1.5, 3.0 };
+        return penalties[juce::jlimit(0, 3, level)];
+    }
+}
+
+void SampleEditorView::setChordSteadiness(int level)
+{
+    chordSteadiness = juce::jlimit(0, 3, level);
+    readChordsAgain = true;
+    detectChordMarkers();
+}
+
+void SampleEditorView::detectChordMarkers()
+{
+    refreshClipPointer();
+
+    if (clip == nullptr)
+    {
+        setNotice(TRANS("There is nothing to listen to yet."));
+        return;
+    }
+
+    const auto again = readChordsAgain;
+    readChordsAgain = false;
+
+    if (chordMarkersCurrent() && ! hasSelection() && ! again)
+    {
+        clearChordMarkers();
+        setNotice(TRANS("Chord markers cleared."));
+        repaint();
+        return;
+    }
+
+    int first = 0;
+    int length = 0;
+    getEditRange(first, length);
+
+    juce::AudioBuffer<float> region;
+
+    if (length <= 0 || ! clip->copySamples(first, length, region))
+    {
+        setNotice(TRANS("That audio could not be read."));
+        return;
+    }
+
+    const auto found = AudioAnalysis::detectChords(region, length, clip->getClipSampleRate(),
+                                                       chordPenaltyFor(chordSteadiness));
+    clearChordMarkers();
+
+    if (found.empty())
+    {
+        setNotice(TRANS("No chords stood out. Music with held notes, and about a second or more of it, is needed."));
+        repaint();
+        return;
+    }
+
+    chordMarkers.reserve(found.size());
+
+    for (const auto& segment : found)
+        chordMarkers.push_back({ first + segment.startSamples, segment.lengthSamples, segment.getName() });
+
+    chordMarkersFor = clip->getSharedSamples();
+    setNotice(juce::String(static_cast<int>(found.size())) + (found.size() == 1 ? TRANS(" chord: ") : TRANS(" chords: "))
+              + chordMarkers.front().name + (found.size() > 1 ? " ..." : ""));
+    repaint();
+}
+
+void SampleEditorView::drawChordMarkers(juce::Graphics& g, juce::Rectangle<int> area) const
+{
+    if (! chordMarkersCurrent() || ! g.clipRegionIntersects(area))
+        return;
+
+    juce::Graphics::ScopedSaveState state(g);
+    g.reduceClipRegion(area);
+    const auto painted = g.getClipBounds();
+    const auto colour = Theme::cyan();
+    const auto font = Style::mono(10.0f, 700);
+    g.setFont(font);
+
+    // Along the bottom of the waveform, so the flags do not sit on the beat
+    // flags up on the ruler.
+    constexpr float flagHeight = 14.0f;
+    const auto flagY = static_cast<float>(area.getBottom()) - flagHeight - 2.0f;
+
+    // However far out the view is, lines stay a few pixels apart and a flag
+    // is only drawn where it clears the one before it: the rest are faint
+    // lines, so a long song reads as a handful of names, not a wall.
+    auto lastLineX = -1.0e9;
+    auto lastFlagRight = -1.0e9;
+
+    for (const auto& marker : chordMarkers)
+    {
+        const auto x = xAtSample(marker.start);
+
+        if (x > painted.getRight())
+            break;
+
+        const auto width = juce::roundToInt(juce::GlyphArrangement::getStringWidth(font, marker.name)) + 10;
+        const auto flagFits = x >= lastFlagRight + 3.0 && x + width >= painted.getX();
+
+        if (! flagFits && (x - lastLineX < 6.0 || x + width < painted.getX()))
+            continue;
+
+        g.setColour(colour.withAlpha(flagFits ? 0.8f : 0.3f));
+        g.fillRect(juce::Rectangle<float>(static_cast<float>(x), static_cast<float>(area.getY()), 1.0f,
+                                          static_cast<float>(area.getHeight())));
+        lastLineX = x;
+
+        if (! flagFits)
+            continue;
+
+        const auto flag = juce::Rectangle<float>(static_cast<float>(x), flagY, static_cast<float>(width), flagHeight);
+        g.setColour(colour);
+        g.fillRoundedRectangle(flag, 2.0f);
+        g.setColour(Style::wave());
+        g.drawText(marker.name, flag.toNearestInt(), juce::Justification::centred, false);
+        lastFlagRight = x + width;
     }
 }
 
