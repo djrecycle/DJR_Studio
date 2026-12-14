@@ -46,6 +46,12 @@ namespace
                                          view.refresh();
                                      });
 
+            view.setCaptureOptionsCallback([this] (int when, bool append, double seconds)
+                                           {
+                                               processor.setCaptureOptions(static_cast<SampleCapture::Trigger>(when), append);
+                                               processor.setCaptureSeconds(seconds);
+                                           });
+
             view.setPlaybackCallbacks([this] (int first, int end, bool loop) { processor.startPlayback(first, end, loop); },
                                       [this] { processor.stopPlayback(); },
                                       [this] { return processor.getPlaybackPosition(); });
@@ -54,6 +60,12 @@ namespace
                                   [this] { if (processor.redo()) afterUndo(TRANS("Redone: ") + processor.getUndoName()); },
                                   [this] { return processor.canUndo() && ! processor.isCapturing(); },
                                   [this] { return processor.canRedo() && ! processor.isCapturing(); });
+
+            // What the detectors found survives this window, and the project.
+            if (auto saved = processor.getCurrentMarks())
+                view.importMarks(*saved);
+
+            processor.setMarksProvider([this] { return view.exportMarks(); });
 
             view.setBeforeEditCallback([this] (const juce::String& name) { processor.pushUndo(name); });
 
@@ -167,7 +179,8 @@ namespace
             view.setCaptureState(processor.isCapturing(),
                                  processor.getCapturedSeconds(),
                                  processor.getDroppedSamples(),
-                                 processor.hasReachedCaptureLimit());
+                                 processor.hasReachedCaptureLimit(),
+                                 processor.isWaitingForTrigger());
 
             // Only when the clip behind the view has actually been replaced:
             // repainting a waveform that has not changed is work the message
@@ -190,6 +203,12 @@ namespace
             }
 
             wasCapturing = processor.isCapturing();
+        }
+
+        ~AudioEditorGui() override
+        {
+            processor.storeMarks(view.exportMarks());
+            processor.setMarksProvider({});
         }
 
         AudioEditorProcessor& processor;
@@ -281,6 +300,11 @@ void AudioEditorProcessor::toggleCapture()
         return;
     }
 
+    // Replacing: what is on screen goes, as Clear would have it. The view
+    // keeps the step before this one for undo.
+    if (! captureAppends)
+        clearCapture();
+
     // The audio on screen lives in the clip between takes; a take continues
     // it, so it goes back into the store first.
     if (capturedClip != nullptr && capture.getNumCapturedSamples() == 0)
@@ -294,12 +318,92 @@ void AudioEditorProcessor::toggleCapture()
             capture.adopt(onScreen, length, capturedClip->getClipSampleRate());
     }
 
-    capture.start();
+    capture.start(captureTrigger);
     editedName = TRANS("Capture");
     // A new take is a new file: overwriting the one the last save wrote would
     // rewrite audio a clip on the timeline may already be playing.
     savedAudioFileName = {};
     startTimer(50);
+}
+
+void AudioEditorProcessor::setCaptureOptions(SampleCapture::Trigger trigger, bool appendToExisting) noexcept
+{
+    captureTrigger = trigger;
+    captureAppends = appendToExisting;
+}
+
+bool AudioEditorProcessor::isWaitingForTrigger() const noexcept
+{
+    return capture.isWaiting();
+}
+
+void AudioEditorProcessor::setTransport(const Transport* newTransport) noexcept
+{
+    transport.store(newTransport, std::memory_order_release);
+}
+
+void AudioEditorProcessor::setMarksProvider(std::function<std::unique_ptr<juce::XmlElement>()> provider)
+{
+    marksProvider = std::move(provider);
+}
+
+void AudioEditorProcessor::storeMarks(std::unique_ptr<juce::XmlElement> newMarks)
+{
+    marks = std::move(newMarks);
+    marksFor = capturedClip != nullptr ? capturedClip->getSharedSamples() : nullptr;
+}
+
+AudioClip::Marks AudioEditorProcessor::getMarksForFile()
+{
+    AudioClip::Marks result;
+
+    if (marksProvider != nullptr)
+        storeMarks(marksProvider());
+
+    const auto saved = getCurrentMarks();
+
+    if (saved == nullptr || capturedClip == nullptr)
+        return result;
+
+    // The file starts where the played region does, not at the clip's first
+    // sample, and anything outside it was not written.
+    int first = 0;
+    int length = 0;
+    capturedClip->getPlayedRegion(first, length);
+    const auto rate = capturedClip->getClipSampleRate();
+
+    if (rate <= 0.0 || length <= 0)
+        return result;
+
+    const auto inFile = [&] (double samples) { return samples >= first && samples < first + length; };
+
+    for (const auto& token : juce::StringArray::fromTokens(saved->getStringAttribute("beats"), " ", {}))
+        if (const auto beat = token.getDoubleValue(); inFile(beat))
+            result.beatSeconds.push_back((beat - first) / rate);
+
+    for (const auto* child : saved->getChildWithTagNameIterator("Chord"))
+    {
+        const auto start = child->getDoubleAttribute("start");
+
+        if (inFile(start))
+            result.chords.push_back({ (start - first) / rate, child->getDoubleAttribute("length") / rate,
+                                      child->getStringAttribute("name") });
+    }
+
+    return result;
+}
+
+std::unique_ptr<juce::XmlElement> AudioEditorProcessor::getCurrentMarks() const
+{
+    if (marks == nullptr || capturedClip == nullptr)
+        return nullptr;
+
+    const std::weak_ptr<const juce::AudioBuffer<float>> now = capturedClip->getSharedSamples();
+
+    if (marksFor.owner_before(now) || now.owner_before(marksFor))
+        return nullptr;
+
+    return std::make_unique<juce::XmlElement>(*marks);
 }
 
 void AudioEditorProcessor::clearCapture()
@@ -424,7 +528,8 @@ void AudioEditorProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
     // Straight through. An insert that is only watching has no business
     // changing what it watches, and the channels past the ones we declared are
     // the host's, not ours - so nothing is cleared either.
-    capture.captureBlock(buffer);
+    const auto* host = transport.load(std::memory_order_acquire);
+    capture.captureBlock(buffer, host != nullptr && host->isPlaying());
     notePeaks(buffer, peakLeft[0], peakRight[0]);
 
     // Added after the capture has had its look, so a take never records the
@@ -1058,6 +1163,12 @@ void AudioEditorProcessor::getStateInformation(juce::MemoryBlock& destination)
         }
     }
 
+    if (marksProvider != nullptr)
+        storeMarks(marksProvider());
+
+    if (auto current = getCurrentMarks())
+        state.addChildElement(current.release());
+
     copyXmlToBinary(state, destination);
 }
 
@@ -1092,6 +1203,9 @@ void AudioEditorProcessor::setStateInformation(const void* data, int sizeInBytes
         editedName = state->getStringAttribute("name").isNotEmpty()
                          ? state->getStringAttribute("name")
                          : file.getFileNameWithoutExtension();
+
+        if (const auto* saved = state->getChildByName("Marks"))
+            storeMarks(std::make_unique<juce::XmlElement>(*saved));
     }
 }
 

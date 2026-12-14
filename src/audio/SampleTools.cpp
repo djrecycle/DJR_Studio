@@ -150,6 +150,76 @@ void fade(juce::AudioBuffer<float>& audio, int first, int length, bool fadeIn, F
     }
 }
 
+float envelopeAt(const Envelope& envelope, double position, float fallback)
+{
+    if (envelope.empty())
+        return fallback;
+
+    if (position <= envelope.front().first)
+        return envelope.front().second;
+
+    for (size_t i = 1; i < envelope.size(); ++i)
+    {
+        if (position <= envelope[i].first)
+        {
+            const auto span = envelope[i].first - envelope[i - 1].first;
+
+            if (span <= 0.0)
+                return envelope[i].second;
+
+            const auto t = static_cast<float>((position - envelope[i - 1].first) / span);
+            return envelope[i - 1].second + (envelope[i].second - envelope[i - 1].second) * t;
+        }
+    }
+
+    return envelope.back().second;
+}
+
+bool envelopeChanges(const Envelope& envelope, float neutral)
+{
+    for (const auto& point : envelope)
+        if (std::abs(point.second - neutral) > 1.0e-4f)
+            return true;
+
+    return false;
+}
+
+void applyEnvelope(juce::AudioBuffer<float>& audio, int first, int length, const Envelope& volume, const Envelope& pan)
+{
+    if (! isValid(audio, first, length))
+        return;
+
+    const auto last = static_cast<double>(juce::jmax(1, length - 1));
+    const auto stereo = audio.getNumChannels() >= 2;
+
+    for (int i = 0; i < length; ++i)
+    {
+        const auto position = static_cast<double>(i) / last;
+        const auto gain = juce::jmax(0.0f, envelopeAt(volume, position, 1.0f));
+        auto left = gain;
+        auto right = gain;
+
+        if (stereo)
+        {
+            const auto place = juce::jlimit(-1.0f, 1.0f, envelopeAt(pan, position, 0.0f));
+            const auto turnDown = std::cos(std::abs(place) * juce::MathConstants<float>::halfPi);
+
+            if (place > 0.0f)
+                left *= turnDown;
+            else if (place < 0.0f)
+                right *= turnDown;
+        }
+
+        audio.setSample(0, first + i, audio.getSample(0, first + i) * left);
+
+        if (stereo)
+            audio.setSample(1, first + i, audio.getSample(1, first + i) * right);
+
+        for (int channel = 2; channel < audio.getNumChannels(); ++channel)
+            audio.setSample(channel, first + i, audio.getSample(channel, first + i) * gain);
+    }
+}
+
 namespace
 {
     double average(const juce::AudioBuffer<float>& audio, int channel, int first, int length)

@@ -2320,6 +2320,229 @@ int main()
               "audio editor memory: a capture after a load still appends to what is on screen");
     }
 
+    // --- Audio editor: Record when / Append ---------------------------------
+    {
+        const auto makeBlock = [] (float level)
+        {
+            juce::AudioBuffer<float> block(2, 64);
+
+            for (int channel = 0; channel < 2; ++channel)
+                for (int i = 0; i < 64; ++i)
+                    block.setSample(channel, i, level);
+
+            return block;
+        };
+
+        // On input: silence is not kept, the first sound is, whole.
+        {
+            djr::AudioEditorProcessor editor;
+            editor.prepareToPlay(44100.0, 512);
+            editor.setCaptureOptions(djr::SampleCapture::Trigger::onInput, true);
+            editor.toggleCapture();
+            juce::MidiBuffer none;
+            auto quiet = makeBlock(0.0f);
+            auto loud = makeBlock(0.5f);
+            editor.processBlock(quiet, none);
+            check(editor.isWaitingForTrigger(), "record when: armed on input it waits through silence");
+            editor.processBlock(loud, none);
+            check(! editor.isWaitingForTrigger(), "record when: the first sound ends the wait");
+            editor.processBlock(quiet, none);
+            editor.toggleCapture();
+            check(editor.getEditedClip() != nullptr && editor.getEditedClip()->getNumSourceSamples() == 128,
+                  "record when: on input keeps from the first sound on, not the silence before it");
+        }
+
+        // On play: waits for the transport.
+        {
+            djr::Transport transport;
+            djr::AudioEditorProcessor editor;
+            editor.prepareToPlay(44100.0, 512);
+            editor.setTransport(&transport);
+            editor.setCaptureOptions(djr::SampleCapture::Trigger::onPlay, true);
+            editor.toggleCapture();
+            juce::MidiBuffer none;
+            auto loud = makeBlock(0.5f);
+            editor.processBlock(loud, none);
+            check(editor.isWaitingForTrigger(), "record when: on play ignores sound while the transport is stopped");
+            transport.play();
+            editor.processBlock(loud, none);
+            editor.toggleCapture();
+            check(editor.getEditedClip() != nullptr && editor.getEditedClip()->getNumSourceSamples() == 64,
+                  "record when: on play starts with the transport");
+        }
+
+        // Append off: a take replaces what was there.
+        {
+            djr::AudioEditorProcessor editor;
+            editor.prepareToPlay(44100.0, 512);
+            juce::MidiBuffer none;
+            auto loud = makeBlock(0.5f);
+            editor.toggleCapture();
+            editor.processBlock(loud, none);
+            editor.processBlock(loud, none);
+            editor.toggleCapture();
+            editor.setCaptureOptions(djr::SampleCapture::Trigger::now, false);
+            editor.toggleCapture();
+            editor.processBlock(loud, none);
+            editor.toggleCapture();
+            check(editor.getEditedClip() != nullptr && editor.getEditedClip()->getNumSourceSamples() == 64,
+                  "record when: with Append off a take replaces the audio on screen");
+        }
+    }
+
+    // --- Playlist clips carry the beats and chords the editor found ----------
+    {
+        juce::AudioBuffer<float> source(2, 48000);
+        source.clear();
+        auto clip = djr::AudioClip::createFromBuffer("marked", source, 48000, 48000.0);
+        djr::AudioClip::Marks marks;
+        marks.beatSeconds = { 0.0, 0.5, 1.0 };
+        marks.chords.push_back({ 0.0, 0.5, "Am" });
+        clip->setMarks(marks);
+
+        auto reopened = djr::AudioClip::createFromBuffer("marked", source, 48000, 48000.0);
+        reopened->applyStateFromVar(clip->toVar());
+        check(reopened->getMarks().beatSeconds.size() == 3 && reopened->getMarks().chords.size() == 1
+                  && reopened->getMarks().chords[0].name == "Am",
+              "clip marks: saved in the project and read back");
+        check(clip->duplicate()->getMarks().beatSeconds.size() == 3, "clip marks: a duplicated clip keeps them");
+
+        // And what the editor hands over is relative to the file it writes.
+        const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("djr-marks-send");
+        folder.deleteRecursively();
+        folder.createDirectory();
+        djr::AudioEditorProcessor editor;
+        editor.setWorkingFolder(folder);
+        editor.adoptAudio(source, 48000, 48000.0, "send");
+        auto xml = std::make_unique<juce::XmlElement>("Marks");
+        xml->setAttribute("beats", "0.0 24000.0 48000.0");
+        auto* chord = xml->createNewChildElement("Chord");
+        chord->setAttribute("start", 24000.0);
+        chord->setAttribute("length", 24000.0);
+        chord->setAttribute("name", "C");
+        editor.storeMarks(std::move(xml));
+        const auto sent = editor.getMarksForFile();
+        check(sent.beatSeconds.size() == 2 && std::abs(sent.beatSeconds[1] - 0.5) < 1.0e-6
+                  && sent.chords.size() == 1 && std::abs(sent.chords[0].startSeconds - 0.5) < 1.0e-6,
+              "clip marks: sent in seconds from the file's start, those past its end left out");
+        folder.deleteRecursively();
+    }
+
+    // --- Audio editor: volume and pan envelope --------------------------------
+    {
+        namespace Tools = djr::SampleTools;
+        juce::AudioBuffer<float> audio(2, 1001);
+
+        for (int channel = 0; channel < 2; ++channel)
+            for (int i = 0; i < 1001; ++i)
+                audio.setSample(channel, i, 0.5f);
+
+        const Tools::Envelope ramp { { 0.0, 0.0f }, { 1.0, 1.0f } };
+        Tools::applyEnvelope(audio, 0, 1001, ramp, {});
+        check(std::abs(audio.getSample(0, 0)) < 1.0e-6f && std::abs(audio.getSample(0, 500) - 0.25f) < 1.0e-3f
+                  && std::abs(audio.getSample(1, 1000) - 0.5f) < 1.0e-6f,
+              "envelope: a volume ramp climbs straight from silence to the original level");
+
+        for (int i = 0; i < 1001; ++i)
+        {
+            audio.setSample(0, i, 0.5f);
+            audio.setSample(1, i, 0.5f);
+        }
+
+        Tools::applyEnvelope(audio, 0, 1001, {}, { { 0.0, 1.0f } });
+        check(std::abs(audio.getSample(0, 10)) < 1.0e-3f && std::abs(audio.getSample(1, 10) - 0.5f) < 1.0e-6f,
+              "envelope: panned hard right, the left side goes quiet and the right keeps its level");
+        check(! Tools::envelopeChanges({ { 0.0, 1.0f }, { 1.0, 1.0f } }, 1.0f) && Tools::envelopeChanges(ramp, 1.0f),
+              "envelope: a flat curve at the neutral value changes nothing");
+
+        // As a clip edit: replayed from a project it gives the same audio.
+        juce::AudioBuffer<float> source(2, 2000);
+
+        for (int channel = 0; channel < 2; ++channel)
+            for (int i = 0; i < 2000; ++i)
+                source.setSample(channel, i, 0.5f);
+
+        auto clip = djr::AudioClip::createFromBuffer("env", source, 2000, 48000.0);
+        djr::AudioClip::EditParams params;
+        params.volume = ramp;
+        params.pan = { { 0.0, -0.5f }, { 1.0, 0.5f } };
+        check(clip->applySampleEdit(djr::AudioClip::SampleEdit::envelope, 0, 2000, params), "envelope: applies to a clip");
+        check(! clip->applySampleEdit(djr::AudioClip::SampleEdit::envelope, 0, 2000, {}), "envelope: no curves, no edit");
+
+        auto reopened = djr::AudioClip::createFromBuffer("env", source, 2000, 48000.0);
+        reopened->applyStateFromVar(clip->toVar());
+        auto same = reopened->getSampleEdits().size() == 1;
+
+        for (int i = 0; i < 2000 && same; i += 13)
+        {
+            float a0 = 0, a1 = 0, b0 = 0, b1 = 0;
+            clip->getSampleRange(0, i, 1, a0, a1);
+            reopened->getSampleRange(0, i, 1, b0, b1);
+            same = std::abs(a0 - b0) < 1.0e-5f && std::abs(a1 - b1) < 1.0e-5f;
+        }
+
+        check(same, "envelope: saved in the project as its curves and replayed to the same audio");
+    }
+
+    // --- Audio editor: a take stops by itself at its length ------------------
+    {
+        djr::SampleCapture cap;
+        cap.prepareRing(1000.0, 2);
+        juce::AudioBuffer<float> existing(2, 50);
+        existing.clear();
+        cap.adopt(existing, 50, 1000.0);
+        cap.setTakeSeconds(0.1);
+        cap.start();
+        juce::AudioBuffer<float> block(2, 64);
+        block.clear();
+
+        for (int i = 0; i < 3; ++i)
+            cap.captureBlock(block);
+
+        cap.drain();
+        check(! cap.isCapturing() && cap.hasReachedLimit(), "take length: the take stops by itself when its length is up");
+        check(cap.getNumCapturedSamples() == 150, "take length: counted from where the take began, so appending adds exactly that much");
+    }
+
+    // --- Audio editor: beats, chords and tempo survive a save and reopen -----
+    {
+        const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("djr-marks-test");
+        folder.deleteRecursively();
+        folder.createDirectory();
+
+        juce::AudioBuffer<float> audio(2, 4800);
+
+        for (int i = 0; i < 4800; ++i)
+            for (int channel = 0; channel < 2; ++channel)
+                audio.setSample(channel, i, std::sin(static_cast<float>(i) * 0.05f) * 0.5f);
+
+        juce::MemoryBlock saved;
+        {
+            djr::AudioEditorProcessor editor;
+            editor.setWorkingFolder(folder);
+            editor.adoptAudio(audio, 4800, 48000.0, "marks");
+            auto marks = std::make_unique<juce::XmlElement>("Marks");
+            marks->setAttribute("beats", "0.0 2400.0");
+            marks->setAttribute("tempo", "120.0 BPM");
+            editor.storeMarks(std::move(marks));
+            check(editor.getCurrentMarks() != nullptr, "marks: kept while the audio is the audio they were found in");
+            editor.getStateInformation(saved);
+
+            editor.getEditedClip()->applySampleEdit(djr::AudioClip::SampleEdit::reverse, 0, 4800);
+            editor.commitClipEdits();
+            check(editor.getCurrentMarks() == nullptr, "marks: dropped once the audio is edited");
+        }
+
+        djr::AudioEditorProcessor reopened;
+        reopened.setWorkingFolder(folder);
+        reopened.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        const auto back = reopened.getCurrentMarks();
+        check(back != nullptr && back->getStringAttribute("beats") == "0.0 2400.0"
+                  && back->getStringAttribute("tempo") == "120.0 BPM",
+              "marks: written into the project and read back after reopening");
+        folder.deleteRecursively();
+    }
+
     // --- DJR Drums' Demo tab: the grooves, their preview, the drop ----------
     {
         namespace dr = djr::drums;

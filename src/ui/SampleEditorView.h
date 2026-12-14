@@ -5,6 +5,7 @@
 
 #include "audio/AudioClip.h"
 #include "audio/PeakSummary.h"
+#include "audio/SampleTools.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -85,7 +86,11 @@ public:
     /** What the capture is doing, for the header. Pushed in rather than polled
         so the view keeps knowing nothing about what is behind it.
     */
-    void setCaptureState(bool capturing, double seconds, int droppedSamples, bool reachedLimit);
+    void setCaptureState(bool capturing, double seconds, int droppedSamples, bool reachedLimit, bool waiting = false);
+    /** Told whenever "Record when" or Append changes: the trigger as 0 now,
+        1 on input, 2 on play, and whether a take continues what is there, and its length in seconds
+        (0 = as long as allowed). */
+    void setCaptureOptionsCallback(std::function<void(int, bool, double)> callback);
 
     /** Turns on the button that opens an audio file, and says what it drives.
         The panel edits a clip that is already on the timeline and has its own
@@ -304,6 +309,34 @@ private:
     void moveViewToOverview(int x);
     void hideDetectCard();
     void layoutDetectCard();
+public:
+    /** What the detectors found about the audio on screen - beats, chords and
+        the tempo, key and pitch in the strip - as XML, or null when there is
+        nothing current to keep. Parts that belong to audio since edited are
+        left out: they would point at places that no longer mean anything.
+    */
+    std::unique_ptr<juce::XmlElement> exportMarks();
+    /** Puts back what exportMarks wrote, onto the audio now on screen. */
+    void importMarks(const juce::XmlElement& marks);
+
+private:
+    // Envelope: volume and pan curves drawn over the waveform, applied as one edit.
+    /** 0 off, 1 volume, 2 pan. */
+    int envelopeMode = 0;
+    SampleTools::Envelope envelopeVolume, envelopePan;
+    /** The stretch the curves span, fixed when the mode was entered. */
+    int envelopeFirst = 0, envelopeLength = 0;
+    int envelopeDragIndex = -1;
+    void setEnvelopeMode(int mode);
+    void applyEnvelopeCurves();
+    SampleTools::Envelope& envelopeCurve() noexcept { return envelopeMode == 2 ? envelopePan : envelopeVolume; }
+    const SampleTools::Envelope& envelopeCurve() const noexcept { return envelopeMode == 2 ? envelopePan : envelopeVolume; }
+    float envelopeNeutral() const noexcept { return envelopeMode == 2 ? 0.0f : 1.0f; }
+    juce::Point<float> envelopeToScreen(double position, float value) const;
+    void screenToEnvelope(juce::Point<int> where, double& position, float& value) const;
+    void pressEnvelope(const juce::MouseEvent& event);
+    void dragEnvelope(const juce::MouseEvent& event);
+    void drawEnvelope(juce::Graphics& g, juce::Rectangle<int> area) const;
     bool beatMarkersCurrent() const;
     void clearBeatMarkers();
     void drawBeatMarkers(juce::Graphics& g, juce::Rectangle<int> area) const;
@@ -393,6 +426,7 @@ private:
 
     EditorButton recordButton { "Record", Kind::record };
     EditorButton modeButton { "Record when", Kind::dropdown, Glyph::none, "Now" };
+    EditorButton lengthButton { "Length", Kind::dropdown, Glyph::none, "Max" };
     EditorButton appendButton { "Append", Kind::pill, Glyph::none, "Append" };
     EditorButton clearButton { "Clear", Kind::pill, Glyph::none, "Clear" };
     EditorButton loadButton { "Load", Kind::pill, Glyph::load, juce::String::fromUTF8("Load\xe2\x80\xa6") };
@@ -412,6 +446,9 @@ private:
     EditorButton insertSilenceButton { "Insert silence", Kind::chip, Glyph::insertSilence };
     EditorButton dcButton { "Center", Kind::chip, Glyph::dcCenter };
     EditorButton noiseButton { "Noise", Kind::chip, Glyph::noise };
+    EditorButton envelopeButton { "Envelope", Kind::chip, Glyph::envelope };
+    EditorButton envelopeApplyButton { "Apply", Kind::pill, Glyph::none, "Apply" };
+    EditorButton envelopeCancelButton { "Cancel", Kind::pill, Glyph::none, "Cancel" };
     EditorButton detectButton { "Detect", Kind::pill, Glyph::detect, "Detect" };
     EditorButton beatsButton { "Beat markers", Kind::chip, Glyph::flag };
     EditorButton chordsButton { "Chord markers", Kind::chip, Glyph::chords };
@@ -452,6 +489,8 @@ private:
     void pollLevels();
     juce::String detectedTempo, detectedKey, detectedPitchNote, detectedPitchDetail;
     double detectedBpm = 0.0;
+    /** The audio the tempo, key and pitch above were read from. */
+    std::weak_ptr<const juce::AudioBuffer<float>> detectedFor;
     /** The beats the flag marked, in source samples, and the audio they were
         read from: edit the audio and its buffer is replaced, which is how the
         markers know to go. Weak, so a marked buffer is not kept alive by it.
@@ -495,6 +534,14 @@ private:
     bool draggingToDrop = false;
     bool captureControlsVisible = false;
     bool captureActive = false;
+    bool captureWaiting = false;
+    int recordWhen = 0;
+    int takeLengthChoice = 0;
+    void showLengthMenu();
+    static double takeLengthSeconds(int choice);
+    std::function<void(int, bool, double)> captureOptionsCallback;
+    void showRecordWhenMenu();
+    void announceCaptureOptions();
     double captureSeconds = 0.0;
     int captureDropped = 0;
     bool captureLimitReached = false;

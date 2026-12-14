@@ -165,7 +165,8 @@ public:
         declick,       ///< clicks drawn over with the wave around them
         swapChannels,  ///< left and right change places
         mono,          ///< every channel their average
-        noise          ///< noise at EditParams::amount dB; option 0 white, 1 pink; seeded
+        noise,         ///< noise at EditParams::amount dB; option 0 white, 1 pink; seeded
+        envelope       ///< the volume and pan curves in EditParams, across the region
     };
 
     /** What an edit needs besides where: how much, which kind, which noise. */
@@ -174,6 +175,9 @@ public:
         float amount = 0.0f;   ///< dB: amplify's gain, noise's level
         int option = 0;        ///< fade shape, noise colour
         juce::int64 seed = 0;  ///< noise; 0 picks one when the edit is made
+        /** The envelope's curves - (position 0..1, value) pairs. Volume is a
+            gain, 1 leaving the level; pan is -1 (left) to 1 (right). */
+        std::vector<std::pair<double, float>> volume, pan;
     };
 
     /** One edit and the part of the source it was applied to, in source
@@ -282,6 +286,29 @@ public:
                                   juce::AudioFormatManager& formats,
                                   juce::String& errorOut) const;
 
+    /** What the sample editor found in the audio - where the beats fall and
+        where each chord sits - kept with the clip so the playlist can show it.
+        In seconds from the start of the clip's file, so it means the same at
+        any sample rate. Message thread only: it is drawn, never played.
+    */
+    struct Marks
+    {
+        struct Chord
+        {
+            double startSeconds = 0.0;
+            double lengthSeconds = 0.0;
+            juce::String name;
+        };
+
+        std::vector<double> beatSeconds;
+        std::vector<Chord> chords;
+
+        bool isEmpty() const noexcept { return beatSeconds.empty() && chords.empty(); }
+    };
+
+    void setMarks(Marks newMarks) { marks = std::move(newMarks); }
+    const Marks& getMarks() const noexcept { return marks; }
+
     /** A second clip over the same samples - no reload, no extra memory. */
     std::unique_ptr<AudioClip> duplicate() const;
     /** Splits at `beat`, returning the right hand piece. Null if the cut misses. */
@@ -369,6 +396,7 @@ private:
     std::shared_ptr<const std::vector<float>> peaks;
     double clipSampleRate = 44100.0;
     double sourceLengthSeconds = 0.0;
+    Marks marks;
 
     std::atomic<double> startBeat { 0.0 };
     std::atomic<double> sourceOffsetSeconds { 0.0 };

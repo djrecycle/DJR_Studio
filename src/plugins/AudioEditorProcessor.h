@@ -1,6 +1,7 @@
 #pragma once
 
 #include "audio/AudioClip.h"
+#include "audio/Transport.h"
 #include "recording/SampleCapture.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -143,6 +144,30 @@ public:
 
     /** Arms the capture, or stops it and shows what was caught. */
     void toggleCapture();
+    /** How the next take starts: when it begins keeping audio, and whether it
+        continues what is on screen or replaces it. Takes effect when armed. */
+    void setCaptureOptions(SampleCapture::Trigger trigger, bool appendToExisting) noexcept;
+    /** How long the next take may run; zero for as long as allowed. */
+    void setCaptureSeconds(double seconds) noexcept { capture.setTakeSeconds(seconds); }
+    /** Armed, and waiting for the first sound or the first Play. */
+    bool isWaitingForTrigger() const noexcept;
+    /** Lets "on play" see the app's transport. Read on the audio thread, so
+        it is a pointer swapped atomically; the transport must outlive this. */
+    void setTransport(const Transport* newTransport) noexcept;
+    /** The detectors' findings (beats, chords, tempo, key, pitch) belong to the
+        audio, so they are kept here with it and written into the project: the
+        window that drew them may be closed, or the app, by the time they are
+        wanted again. The provider asks the open window for the latest; it is
+        cleared when that window goes. */
+    void setMarksProvider(std::function<std::unique_ptr<juce::XmlElement>()> provider);
+    void storeMarks(std::unique_ptr<juce::XmlElement> marks);
+    /** The beats and chords as they are now, in seconds from the start of the
+        file this editor writes - what a clip sent to the playlist carries, so
+        the playlist can draw what the editor found. Empty when nothing was
+        marked or the audio was edited since. */
+    AudioClip::Marks getMarksForFile();
+    /** What was stored, if the audio is still the audio it was found in. */
+    std::unique_ptr<juce::XmlElement> getCurrentMarks() const;
     /** Throws the capture away, back to the empty editor. */
     void clearCapture();
     bool isCapturing() const noexcept;
@@ -267,6 +292,12 @@ private:
     void renderPlayback(juce::AudioBuffer<float>& buffer);
 
     SampleCapture capture;
+    std::function<std::unique_ptr<juce::XmlElement>()> marksProvider;
+    std::unique_ptr<juce::XmlElement> marks;
+    std::weak_ptr<const juce::AudioBuffer<float>> marksFor;
+    SampleCapture::Trigger captureTrigger = SampleCapture::Trigger::now;
+    bool captureAppends = true;
+    std::atomic<const Transport*> transport { nullptr };
     juce::AudioFormatManager audioFormats;
     std::unique_ptr<AudioClip> capturedClip;
     int captureVersion = 0;

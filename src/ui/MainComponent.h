@@ -147,7 +147,8 @@ private:
     void setCountInBars(int bars);
     void collectRecordedNotes();
     /** Decodes `file` and drops it on `trackIndex` at `startBeat`. */
-    bool addAudioClipToTrack(int trackIndex, const juce::File& file, double startBeat);
+    bool addAudioClipToTrack(int trackIndex, const juce::File& file, double startBeat,
+                             AudioClip::Marks marks = {});
     /** Gives the built-in editor the two things only the host knows: which
         folder the project keeps its audio in, and where a "send" should land.
         Called for every plugin; does nothing for the ones that are not it.

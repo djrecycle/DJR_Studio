@@ -1899,7 +1899,8 @@ void MainComponent::beginRecording()
     }
 }
 
-bool MainComponent::addAudioClipToTrack(int trackIndex, const juce::File& file, double startBeat)
+bool MainComponent::addAudioClipToTrack(int trackIndex, const juce::File& file, double startBeat,
+                                        AudioClip::Marks marks)
 {
     auto* audioTrack = dynamic_cast<AudioTrack*>(getTrack(trackIndex));
 
@@ -1922,6 +1923,7 @@ bool MainComponent::addAudioClipToTrack(int trackIndex, const juce::File& file, 
     const auto lengthSeconds = clip->getPlayLengthSeconds();
     clip->setOriginalTempo(audioEngine.getTransport().getTempoBpm());
     clip->setStartBeat(startBeat);
+    clip->setMarks(std::move(marks));
     audioTrack->addClip(std::move(clip));
 
     arrangementView.repaint();
@@ -3628,6 +3630,9 @@ void MainComponent::prepareBuiltInEditor(juce::AudioPluginInstance& plugin, int 
     if (editor == nullptr)
         return;
 
+    // "Record when: on play" waits for this transport.
+    editor->setTransport(&audioEngine.getTransport());
+
     // Where its captures are written, and where a send lands: the project's own
     // Samples folder, so a project carries its audio rather than pointing at
     // somewhere on this machine.
@@ -3635,7 +3640,7 @@ void MainComponent::prepareBuiltInEditor(juce::AudioPluginInstance& plugin, int 
 
     editor->setTempoCallback([this] (double bpm) { setProjectTempoFromDetection(bpm); });
 
-    editor->setSendToPlaylistCallback([this, trackIndex] (const juce::File& file, const juce::String& error)
+    editor->setSendToPlaylistCallback([this, trackIndex, editor] (const juce::File& file, const juce::String& error)
     {
         if (file == juce::File())
         {
@@ -3645,13 +3650,14 @@ void MainComponent::prepareBuiltInEditor(juce::AudioPluginInstance& plugin, int 
 
         // Onto the track the plugin itself sits on, at the playhead: the answer
         // to "where did it go" should be somewhere the user was already looking.
-        addAudioClipToTrack(trackIndex, file, audioEngine.getTransport().getPositionBeats());
+        addAudioClipToTrack(trackIndex, file, audioEngine.getTransport().getPositionBeats(),
+                            editor->getMarksForFile());
     });
 
     // Dragging aims it instead of accepting the default. The audio is written
     // only once the position turns out to be a track, so a drag let go over
     // nothing costs nothing.
-    editor->setDropAtCallback([this] (juce::Point<int> screenPosition, const std::function<juce::File()>& writeAudio)
+    editor->setDropAtCallback([this, editor] (juce::Point<int> screenPosition, const std::function<juce::File()>& writeAudio)
     {
         auto dropTrack = -1;
         auto dropBeat = 0.0;
@@ -3670,7 +3676,7 @@ void MainComponent::prepareBuiltInEditor(juce::AudioPluginInstance& plugin, int 
             return;
         }
 
-        addAudioClipToTrack(dropTrack, file, dropBeat);
+        addAudioClipToTrack(dropTrack, file, dropBeat, editor->getMarksForFile());
     });
 }
 

@@ -96,6 +96,8 @@ namespace
             case G::flag:          return { "M5 21V4M5 4h12l-3 4 3 4H5", false };
             // Not in the design: a pair of beamed notes, one sounding with another.
             case G::chords:        return { "M8 18V6l10-2v12M8 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM18 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z", false };
+            // Not in the design: a curve with three handles on it.
+            case G::envelope:      return { "M3 18c4 0 5-12 9-12s5 12 9 12M3 18h.01M12 6h.01M21 18h.01", false };
             case G::none:
             default:               return { "", false };
         }

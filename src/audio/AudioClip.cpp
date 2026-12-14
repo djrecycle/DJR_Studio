@@ -608,11 +608,53 @@ juce::var AudioClip::toVar() const
 
         if (record.params.seed != 0)
             editObject->setProperty("seed", juce::String(record.params.seed));
+
+        const auto curveText = [] (const std::vector<std::pair<double, float>>& curve)
+        {
+            juce::StringArray points;
+
+            for (const auto& point : curve)
+                points.add(juce::String(point.first, 6) + ":" + juce::String(point.second, 5));
+
+            return points.joinIntoString(" ");
+        };
+
+        if (! record.params.volume.empty())
+            editObject->setProperty("volume", curveText(record.params.volume));
+
+        if (! record.params.pan.empty())
+            editObject->setProperty("pan", curveText(record.params.pan));
         editArray.add(juce::var(editObject));
     }
 
     if (! editArray.isEmpty())
         object->setProperty("sampleEdits", editArray);
+
+    if (! marks.beatSeconds.empty())
+    {
+        juce::StringArray beats;
+
+        for (const auto beat : marks.beatSeconds)
+            beats.add(juce::String(beat, 4));
+
+        object->setProperty("beatMarks", beats.joinIntoString(" "));
+    }
+
+    if (! marks.chords.empty())
+    {
+        juce::Array<juce::var> chordArray;
+
+        for (const auto& chord : marks.chords)
+        {
+            auto* chordObject = new juce::DynamicObject();
+            chordObject->setProperty("start", chord.startSeconds);
+            chordObject->setProperty("length", chord.lengthSeconds);
+            chordObject->setProperty("name", chord.name);
+            chordArray.add(juce::var(chordObject));
+        }
+
+        object->setProperty("chordMarks", chordArray);
+    }
 
     return object;
 }
@@ -661,11 +703,40 @@ void AudioClip::applyStateFromVar(const juce::var& value)
             record.params.option = static_cast<int>(editObject->getProperty("option"));
             record.params.seed = editObject->getProperty("seed").toString().getLargeIntValue();
 
+            const auto readCurve = [] (const juce::String& text)
+            {
+                std::vector<std::pair<double, float>> curve;
+
+                for (const auto& token : juce::StringArray::fromTokens(text, " ", {}))
+                    curve.emplace_back(token.upToFirstOccurrenceOf(":", false, false).getDoubleValue(),
+                                       token.fromFirstOccurrenceOf(":", false, false).getFloatValue());
+
+                return curve;
+            };
+
+            record.params.volume = readCurve(editObject->getProperty("volume").toString());
+            record.params.pan = readCurve(editObject->getProperty("pan").toString());
+
             editSamples(record.edit, record.offsetSeconds, record.lengthSeconds, record.params);
 
             const juce::SpinLock::ScopedLockType scoped(sampleLock);
             sampleEdits.push_back(record);
         }
+    }
+
+    // Absent in older projects, and then there is simply nothing to draw.
+    marks = {};
+
+    for (const auto& token : juce::StringArray::fromTokens(object->getProperty("beatMarks").toString(), " ", {}))
+        marks.beatSeconds.push_back(token.getDoubleValue());
+
+    if (auto* chordArray = object->getProperty("chordMarks").getArray())
+    {
+        for (const auto& entry : *chordArray)
+            if (auto* chordObject = entry.getDynamicObject())
+                marks.chords.push_back({ static_cast<double>(chordObject->getProperty("start")),
+                                         static_cast<double>(chordObject->getProperty("length")),
+                                         chordObject->getProperty("name").toString() });
     }
 
     // Trim last, and clamped to what the decoded file actually holds.
@@ -718,6 +789,7 @@ std::unique_ptr<AudioClip> AudioClip::duplicate() const
     copy->samples = samples;   // shared, not copied
     copy->peaks = peaks;
     copy->sampleEdits = sampleEdits;
+    copy->marks = marks;
     copy->ownAudio = ownAudio;
     copy->clipSampleRate = clipSampleRate;
     copy->sourceLengthSeconds = sourceLengthSeconds;
@@ -1025,6 +1097,7 @@ juce::String AudioClip::getSampleEditName(SampleEdit edit)
         case SampleEdit::swapChannels: return "swapChannels";
         case SampleEdit::mono:         return "mono";
         case SampleEdit::noise:        return "noise";
+        case SampleEdit::envelope:     return "envelope";
     }
 
     return "normalise";
@@ -1034,7 +1107,7 @@ AudioClip::SampleEdit AudioClip::getSampleEditFromName(const juce::String& name)
 {
     for (const auto edit : { SampleEdit::reverse, SampleEdit::silence, SampleEdit::amplify, SampleEdit::fadeIn,
                              SampleEdit::fadeOut, SampleEdit::removeDc, SampleEdit::declick, SampleEdit::swapChannels,
-                             SampleEdit::mono, SampleEdit::noise })
+                             SampleEdit::mono, SampleEdit::noise, SampleEdit::envelope })
         if (getSampleEditName(edit) == name)
             return edit;
 
@@ -1066,6 +1139,9 @@ bool AudioClip::wouldChange(const juce::AudioBuffer<float>& audio, double sample
         case SampleEdit::swapChannels:
         case SampleEdit::mono:         return SampleTools::channelsDiffer(audio, first, length);
         case SampleEdit::noise:        return true;
+        case SampleEdit::envelope:
+            return peak > 0.0f && length > 1
+                   && (SampleTools::envelopeChanges(params.volume, 1.0f) || SampleTools::envelopeChanges(params.pan, 0.0f));
     }
 
     return false;
@@ -1157,6 +1233,10 @@ bool AudioClip::editSamples(SampleEdit edit, double offsetSeconds, double length
             SampleTools::fillNoise(edited, first, length, params.amount,
                                    params.option == 1 ? SampleTools::NoiseColour::pink : SampleTools::NoiseColour::white,
                                    params.seed);
+            break;
+
+        case SampleEdit::envelope:
+            SampleTools::applyEnvelope(edited, first, length, params.volume, params.pan);
             break;
     }
 
