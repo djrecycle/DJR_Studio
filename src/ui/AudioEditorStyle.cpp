@@ -96,6 +96,17 @@ namespace
             case G::flag:          return { "M5 21V4M5 4h12l-3 4 3 4H5", false };
             // Not in the design: a pair of beamed notes, one sounding with another.
             case G::chords:        return { "M8 18V6l10-2v12M8 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM18 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z", false };
+            // Not in the design: a curve with three handles on it.
+            case G::envelope:      return { "M3 18c4 0 5-12 9-12s5 12 9 12M3 18h.01M12 6h.01M21 18h.01", false };
+            // Not in the design: a span between two brackets, and a strip cut in pieces.
+            case G::region:        return { "M8 5H5v14h3M16 5h3v14h-3M9 12h6", false };
+            case G::slice:         return { "M3 6h18v12H3zM9 6v12M15 6v12", false };
+            // Not in the design: a gate between two levels, a sparkle for cleaned sound,
+            // a squiggle for a sample of noise, and the bars of a spectrum.
+            case G::gate:          return { "M3 8h18M3 16h18M7 8v8M17 8v8M12 5v3M12 16v3", false };
+            case G::denoise:       return { "M12 3v5M12 16v5M3 12h5M16 12h5M6 6l3 3M15 15l3 3M6 18l3-3M15 9l3-3", false };
+            case G::noiseProfile:  return { "M3 12h3l2-6 3 12 3-9 2 3h5", false };
+            case G::spectrum:      return { "M5 20V13M9 20V6M13 20V10M17 20V4M21 20V12", false };
             case G::none:
             default:               return { "", false };
         }

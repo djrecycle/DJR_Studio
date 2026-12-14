@@ -46,6 +46,12 @@ namespace
                                          view.refresh();
                                      });
 
+            view.setCaptureOptionsCallback([this] (int when, bool append, double seconds)
+                                           {
+                                               processor.setCaptureOptions(static_cast<SampleCapture::Trigger>(when), append);
+                                               processor.setCaptureSeconds(seconds);
+                                           });
+
             view.setPlaybackCallbacks([this] (int first, int end, bool loop) { processor.startPlayback(first, end, loop); },
                                       [this] { processor.stopPlayback(); },
                                       [this] { return processor.getPlaybackPosition(); });
@@ -54,6 +60,12 @@ namespace
                                   [this] { if (processor.redo()) afterUndo(TRANS("Redone: ") + processor.getUndoName()); },
                                   [this] { return processor.canUndo() && ! processor.isCapturing(); },
                                   [this] { return processor.canRedo() && ! processor.isCapturing(); });
+
+            // What the detectors found survives this window, and the project.
+            if (auto saved = processor.getCurrentMarks())
+                view.importMarks(*saved);
+
+            processor.setMarksProvider([this] { return view.exportMarks(); });
 
             view.setBeforeEditCallback([this] (const juce::String& name) { processor.pushUndo(name); });
 
@@ -88,6 +100,9 @@ namespace
 
             if (processor.canSendToPlaylist())
                 view.setSendCallback([this] { processor.sendToPlaylist(); });
+
+            if (processor.canSendRegions())
+                view.setSendRegionsCallback([this] (bool toSampler) { processor.sendRegions(toSampler); });
 
             view.setDropAtCallback([this] (juce::Point<int> screenPosition)
             {
@@ -167,7 +182,8 @@ namespace
             view.setCaptureState(processor.isCapturing(),
                                  processor.getCapturedSeconds(),
                                  processor.getDroppedSamples(),
-                                 processor.hasReachedCaptureLimit());
+                                 processor.hasReachedCaptureLimit(),
+                                 processor.isWaitingForTrigger());
 
             // Only when the clip behind the view has actually been replaced:
             // repainting a waveform that has not changed is work the message
@@ -190,6 +206,12 @@ namespace
             }
 
             wasCapturing = processor.isCapturing();
+        }
+
+        ~AudioEditorGui() override
+        {
+            processor.storeMarks(view.exportMarks());
+            processor.setMarksProvider({});
         }
 
         AudioEditorProcessor& processor;
@@ -281,6 +303,11 @@ void AudioEditorProcessor::toggleCapture()
         return;
     }
 
+    // Replacing: what is on screen goes, as Clear would have it. The view
+    // keeps the step before this one for undo.
+    if (! captureAppends)
+        clearCapture();
+
     // The audio on screen lives in the clip between takes; a take continues
     // it, so it goes back into the store first.
     if (capturedClip != nullptr && capture.getNumCapturedSamples() == 0)
@@ -294,12 +321,92 @@ void AudioEditorProcessor::toggleCapture()
             capture.adopt(onScreen, length, capturedClip->getClipSampleRate());
     }
 
-    capture.start();
+    capture.start(captureTrigger);
     editedName = TRANS("Capture");
     // A new take is a new file: overwriting the one the last save wrote would
     // rewrite audio a clip on the timeline may already be playing.
     savedAudioFileName = {};
     startTimer(50);
+}
+
+void AudioEditorProcessor::setCaptureOptions(SampleCapture::Trigger trigger, bool appendToExisting) noexcept
+{
+    captureTrigger = trigger;
+    captureAppends = appendToExisting;
+}
+
+bool AudioEditorProcessor::isWaitingForTrigger() const noexcept
+{
+    return capture.isWaiting();
+}
+
+void AudioEditorProcessor::setTransport(const Transport* newTransport) noexcept
+{
+    transport.store(newTransport, std::memory_order_release);
+}
+
+void AudioEditorProcessor::setMarksProvider(std::function<std::unique_ptr<juce::XmlElement>()> provider)
+{
+    marksProvider = std::move(provider);
+}
+
+void AudioEditorProcessor::storeMarks(std::unique_ptr<juce::XmlElement> newMarks)
+{
+    marks = std::move(newMarks);
+    marksFor = capturedClip != nullptr ? capturedClip->getSharedSamples() : nullptr;
+}
+
+AudioClip::Marks AudioEditorProcessor::getMarksForFile()
+{
+    AudioClip::Marks result;
+
+    if (marksProvider != nullptr)
+        storeMarks(marksProvider());
+
+    const auto saved = getCurrentMarks();
+
+    if (saved == nullptr || capturedClip == nullptr)
+        return result;
+
+    // The file starts where the played region does, not at the clip's first
+    // sample, and anything outside it was not written.
+    int first = 0;
+    int length = 0;
+    capturedClip->getPlayedRegion(first, length);
+    const auto rate = capturedClip->getClipSampleRate();
+
+    if (rate <= 0.0 || length <= 0)
+        return result;
+
+    const auto inFile = [&] (double samples) { return samples >= first && samples < first + length; };
+
+    for (const auto& token : juce::StringArray::fromTokens(saved->getStringAttribute("beats"), " ", {}))
+        if (const auto beat = token.getDoubleValue(); inFile(beat))
+            result.beatSeconds.push_back((beat - first) / rate);
+
+    for (const auto* child : saved->getChildWithTagNameIterator("Chord"))
+    {
+        const auto start = child->getDoubleAttribute("start");
+
+        if (inFile(start))
+            result.chords.push_back({ (start - first) / rate, child->getDoubleAttribute("length") / rate,
+                                      child->getStringAttribute("name") });
+    }
+
+    return result;
+}
+
+std::unique_ptr<juce::XmlElement> AudioEditorProcessor::getCurrentMarks() const
+{
+    if (marks == nullptr || capturedClip == nullptr)
+        return nullptr;
+
+    const std::weak_ptr<const juce::AudioBuffer<float>> now = capturedClip->getSharedSamples();
+
+    if (marksFor.owner_before(now) || now.owner_before(marksFor))
+        return nullptr;
+
+    return std::make_unique<juce::XmlElement>(*marks);
 }
 
 void AudioEditorProcessor::clearCapture()
@@ -424,7 +531,8 @@ void AudioEditorProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
     // Straight through. An insert that is only watching has no business
     // changing what it watches, and the channels past the ones we declared are
     // the host's, not ours - so nothing is cleared either.
-    capture.captureBlock(buffer);
+    const auto* host = transport.load(std::memory_order_acquire);
+    capture.captureBlock(buffer, host != nullptr && host->isPlaying());
     notePeaks(buffer, peakLeft[0], peakRight[0]);
 
     // Added after the capture has had its look, so a take never records the
@@ -981,6 +1089,68 @@ juce::String AudioEditorProcessor::writeEditedAudioTo(const juce::File& file)
     return {};
 }
 
+void AudioEditorProcessor::setSendRegionsCallback(std::function<void(const std::vector<RegionFile>&, bool, const juce::String&)> callback)
+{
+    sendRegionsCallback = std::move(callback);
+}
+
+void AudioEditorProcessor::sendRegions(bool toSampler)
+{
+    if (sendRegionsCallback == nullptr)
+        return;
+
+    if (capturedClip == nullptr || capture.isCapturing())
+    {
+        sendRegionsCallback({}, toSampler, TRANS("There is nothing to send yet."));
+        return;
+    }
+
+    // Asked of the window, which is where the regions live.
+    if (marksProvider != nullptr)
+        storeMarks(marksProvider());
+
+    const auto saved = getCurrentMarks();
+    const auto rate = capturedClip->getClipSampleRate();
+    std::vector<RegionFile> files;
+    juce::String error;
+
+    if (saved != nullptr && rate > 0.0)
+    {
+        const auto base = editedName.isNotEmpty() ? juce::File::createLegalFileName(editedName) : juce::String("capture");
+        auto firstStart = -1.0;
+        auto number = 0;
+
+        for (const auto* child : saved->getChildWithTagNameIterator("Region"))
+        {
+            const auto start = juce::roundToInt(child->getDoubleAttribute("start"));
+            const auto length = juce::roundToInt(child->getDoubleAttribute("end")) - start;
+            juce::AudioBuffer<float> piece;
+
+            if (length <= 0 || ! capturedClip->copySamples(start, length, piece))
+                continue;
+
+            if (firstStart < 0.0)
+                firstStart = start;
+
+            const auto name = child->getStringAttribute("name").isNotEmpty() ? child->getStringAttribute("name")
+                                                                             : "Region " + juce::String(++number);
+            const auto file = getWorkingFolder().getChildFile(base + " - " + juce::File::createLegalFileName(name) + ".wav")
+                                  .getNonexistentSibling();
+            error = SampleTools::writeAudioFile(piece, rate, file, audioFormats, 24);
+
+            if (error.isNotEmpty())
+                break;
+
+            files.push_back({ file, (start - firstStart) / rate, name });
+        }
+    }
+
+    if (error.isEmpty() && files.empty())
+        error = TRANS("Mark some regions first: select a stretch and press M, or use Slice.");
+
+    sendRegionsCallback(error.isEmpty() ? files : std::vector<RegionFile>(), toSampler, error);
+}
+
 void AudioEditorProcessor::sendToPlaylist()
 {
     if (sendToPlaylistCallback == nullptr)
@@ -1058,6 +1228,12 @@ void AudioEditorProcessor::getStateInformation(juce::MemoryBlock& destination)
         }
     }
 
+    if (marksProvider != nullptr)
+        storeMarks(marksProvider());
+
+    if (auto current = getCurrentMarks())
+        state.addChildElement(current.release());
+
     copyXmlToBinary(state, destination);
 }
 
@@ -1092,6 +1268,9 @@ void AudioEditorProcessor::setStateInformation(const void* data, int sizeInBytes
         editedName = state->getStringAttribute("name").isNotEmpty()
                          ? state->getStringAttribute("name")
                          : file.getFileNameWithoutExtension();
+
+        if (const auto* saved = state->getChildByName("Marks"))
+            storeMarks(std::make_unique<juce::XmlElement>(*saved));
     }
 }
 

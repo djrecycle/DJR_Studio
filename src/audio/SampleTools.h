@@ -3,6 +3,9 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 
+#include <utility>
+#include <vector>
+
 /** The sample editor's processing tools, on a stretch of a buffer in place:
     amplify, fades, DC offset, declick, channel swap and mono, noise.
 
@@ -24,6 +27,53 @@ enum class FadeShape
 
 /** Ramps [first, first + length) up from silence (fadeIn) or down to it. */
 void fade(juce::AudioBuffer<float>& audio, int first, int length, bool fadeIn, FadeShape shape);
+
+/** A curve over a stretch: (position, value) pairs, position 0 at the start
+    of the stretch and 1 at its end, in order. Between two points the value
+    runs straight; before the first and after the last it holds. Empty is
+    "leave alone". */
+using Envelope = std::vector<std::pair<double, float>>;
+
+/** The curve's value at `position`, or `fallback` for an empty curve. */
+float envelopeAt(const Envelope& envelope, double position, float fallback);
+/** Whether the curve moves anything: a value other than `neutral` anywhere. */
+bool envelopeChanges(const Envelope& envelope, float neutral);
+/** Volume (a gain, 1 leaves the level) and pan (-1 left, 0 centre, 1 right)
+    curves over [first, first + length). Pan turns the far side down and
+    leaves the near side - a stereo balance, so a centred pan is no change at
+    all; a mono buffer has nothing to pan and takes the volume alone. */
+void applyEnvelope(juce::AudioBuffer<float>& audio, int first, int length, const Envelope& volume, const Envelope& pan);
+
+/** The audio `factor` times as long, at the same pitch (2 doubles the length,
+    0.5 halves it). Too short to window - under about 90 ms - comes back as it
+    was. */
+juce::AudioBuffer<float> stretchTime(const juce::AudioBuffer<float>& audio, double factor);
+/** The audio `semitones` higher (lower when negative; fractions are cents),
+    at the same length: read faster or slower, which moves the pitch and the
+    length together, then stretched back to the length it had. */
+juce::AudioBuffer<float> shiftPitch(const juce::AudioBuffer<float>& audio, double semitones);
+
+/** How the spectrum tools window the audio: this many samples a frame. */
+constexpr int spectrumFrameSize = 2048;
+
+/** The average loudness of each frequency in the stretch: spectrumFrameSize / 2 + 1
+    magnitudes, bin k at k * sampleRate / spectrumFrameSize Hz, up to about
+    sixty Hann-windowed frames spread across it, channels averaged. Empty when
+    the stretch is shorter than one frame. */
+std::vector<float> averageSpectrum(const juce::AudioBuffer<float>& audio, int first, int length);
+
+/** Closes the gate - turns the sound down by `rangeDb` - wherever it stays
+    quieter than `thresholdDb` (dBFS peak). Opens in 2 ms, holds 30 ms, closes
+    over 120 ms, so a note's tail is not chopped and the gate does not chatter.
+    Both channels follow the louder, so the stereo image does not wander. */
+void noiseGate(juce::AudioBuffer<float>& audio, int first, int length, float thresholdDb, float rangeDb, double sampleRate);
+
+/** Takes the noise out: `profile` (averageSpectrum of a stretch of the noise
+    alone) is taken off every frame's spectrum, turning what is left down to
+    at most `reductionDb` below. Overlapping Hann frames, so the seams do not
+    show. A guess at what is noise and what is not, and it will take some of the
+    sound with it when they overlap in frequency. */
+void reduceNoise(juce::AudioBuffer<float>& audio, int first, int length, const std::vector<float>& profile, float reductionDb);
 
 /** Whether any channel's average over the stretch sits measurably off zero. */
 bool hasDcOffset(const juce::AudioBuffer<float>& audio, int first, int length);

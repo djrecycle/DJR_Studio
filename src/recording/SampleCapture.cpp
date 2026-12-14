@@ -21,7 +21,7 @@ void SampleCapture::prepareRing(double sampleRate, int channels)
     drained.setSize(numChannels, juce::jmax(1, static_cast<int>(rate * ringSeconds)), false, false, true);
 }
 
-void SampleCapture::start()
+void SampleCapture::start(Trigger trigger)
 {
     if (capturing.load(std::memory_order_acquire))
         return;
@@ -40,6 +40,7 @@ void SampleCapture::start()
 
     droppedSamples = 0;
     reachedLimit = false;
+    takeStartSamples = capturedSamples;
 
     {
         // Whatever is still in the ring belongs to the last capture; starting
@@ -49,12 +50,20 @@ void SampleCapture::start()
     }
 
     lockedOutSamples.store(0, std::memory_order_release);
+    triggerMode.store(static_cast<int>(trigger), std::memory_order_release);
+    waiting.store(trigger != Trigger::now, std::memory_order_release);
     capturing.store(true, std::memory_order_release);
 }
 
 void SampleCapture::stop()
 {
     capturing.store(false, std::memory_order_release);
+    waiting.store(false, std::memory_order_release);
+}
+
+bool SampleCapture::isWaiting() const noexcept
+{
+    return capturing.load(std::memory_order_acquire) && waiting.load(std::memory_order_acquire);
 }
 
 bool SampleCapture::isCapturing() const noexcept
@@ -129,7 +138,7 @@ juce::AudioBuffer<float> SampleCapture::releaseAudio()
     return audio;
 }
 
-void SampleCapture::captureBlock(const juce::AudioBuffer<float>& buffer) noexcept
+void SampleCapture::captureBlock(const juce::AudioBuffer<float>& buffer, bool transportPlaying) noexcept
 {
     if (! capturing.load(std::memory_order_acquire))
         return;
@@ -138,6 +147,28 @@ void SampleCapture::captureBlock(const juce::AudioBuffer<float>& buffer) noexcep
 
     if (numSamples <= 0 || buffer.getNumChannels() <= 0)
         return;
+
+    if (waiting.load(std::memory_order_acquire))
+    {
+        // The block that fires the trigger is kept whole: starting mid-block
+        // would clip the very attack the trigger was waiting for.
+        auto fired = false;
+
+        if (triggerMode.load(std::memory_order_acquire) == static_cast<int>(Trigger::onPlay))
+        {
+            fired = transportPlaying;
+        }
+        else
+        {
+            for (int channel = 0; channel < buffer.getNumChannels() && ! fired; ++channel)
+                fired = buffer.getMagnitude(channel, 0, numSamples) >= inputThreshold;
+        }
+
+        if (! fired)
+            return;
+
+        waiting.store(false, std::memory_order_release);
+    }
 
     // Tried, never taken: the audio thread is not allowed to wait for a resize
     // or a drain. A lost race costs this block, and the count says so.
@@ -154,7 +185,12 @@ void SampleCapture::captureBlock(const juce::AudioBuffer<float>& buffer) noexcep
 
 int SampleCapture::capacityLimitSamples() const noexcept
 {
-    return juce::jmax(1, static_cast<int>(storeSampleRate * maxCaptureSeconds));
+    const auto whole = static_cast<int>(storeSampleRate * maxCaptureSeconds);
+
+    if (takeSeconds <= 0.0)
+        return juce::jmax(1, whole);
+
+    return juce::jlimit(1, juce::jmax(1, whole), takeStartSamples + static_cast<int>(storeSampleRate * takeSeconds));
 }
 
 int SampleCapture::drain()

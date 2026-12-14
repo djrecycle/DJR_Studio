@@ -1,7 +1,9 @@
 #include "SampleTools.h"
+#include "TimeStretch.h"
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <vector>
 
 namespace djr::SampleTools
@@ -146,6 +148,76 @@ void fade(juce::AudioBuffer<float>& audio, int first, int length, bool fadeIn, F
         const auto gain = shape == FadeShape::linear ? t : 0.5f - 0.5f * std::cos(juce::MathConstants<float>::pi * t);
 
         for (int channel = 0; channel < audio.getNumChannels(); ++channel)
+            audio.setSample(channel, first + i, audio.getSample(channel, first + i) * gain);
+    }
+}
+
+float envelopeAt(const Envelope& envelope, double position, float fallback)
+{
+    if (envelope.empty())
+        return fallback;
+
+    if (position <= envelope.front().first)
+        return envelope.front().second;
+
+    for (size_t i = 1; i < envelope.size(); ++i)
+    {
+        if (position <= envelope[i].first)
+        {
+            const auto span = envelope[i].first - envelope[i - 1].first;
+
+            if (span <= 0.0)
+                return envelope[i].second;
+
+            const auto t = static_cast<float>((position - envelope[i - 1].first) / span);
+            return envelope[i - 1].second + (envelope[i].second - envelope[i - 1].second) * t;
+        }
+    }
+
+    return envelope.back().second;
+}
+
+bool envelopeChanges(const Envelope& envelope, float neutral)
+{
+    for (const auto& point : envelope)
+        if (std::abs(point.second - neutral) > 1.0e-4f)
+            return true;
+
+    return false;
+}
+
+void applyEnvelope(juce::AudioBuffer<float>& audio, int first, int length, const Envelope& volume, const Envelope& pan)
+{
+    if (! isValid(audio, first, length))
+        return;
+
+    const auto last = static_cast<double>(juce::jmax(1, length - 1));
+    const auto stereo = audio.getNumChannels() >= 2;
+
+    for (int i = 0; i < length; ++i)
+    {
+        const auto position = static_cast<double>(i) / last;
+        const auto gain = juce::jmax(0.0f, envelopeAt(volume, position, 1.0f));
+        auto left = gain;
+        auto right = gain;
+
+        if (stereo)
+        {
+            const auto place = juce::jlimit(-1.0f, 1.0f, envelopeAt(pan, position, 0.0f));
+            const auto turnDown = std::cos(std::abs(place) * juce::MathConstants<float>::halfPi);
+
+            if (place > 0.0f)
+                left *= turnDown;
+            else if (place < 0.0f)
+                right *= turnDown;
+        }
+
+        audio.setSample(0, first + i, audio.getSample(0, first + i) * left);
+
+        if (stereo)
+            audio.setSample(1, first + i, audio.getSample(1, first + i) * right);
+
+        for (int channel = 2; channel < audio.getNumChannels(); ++channel)
             audio.setSample(channel, first + i, audio.getSample(channel, first + i) * gain);
     }
 }
@@ -314,6 +386,224 @@ void fillNoise(juce::AudioBuffer<float>& audio, int first, int length, float lev
     // Its loudest sample at the level asked for, whichever colour it is.
     if (peak > 0.0f)
         audio.applyGain(first, length, juce::Decibels::decibelsToGain(levelDb, -1000.0f) / peak);
+}
+
+namespace
+{
+    using Complex = std::complex<float>;
+
+    /** In-place radix-2 FFT; the size is a power of two. */
+    void transform(std::vector<Complex>& data, bool inverse)
+    {
+        const auto n = data.size();
+
+        for (size_t i = 1, j = 0; i < n; ++i)
+        {
+            auto bit = n >> 1;
+
+            for (; j & bit; bit >>= 1)
+                j ^= bit;
+
+            j ^= bit;
+
+            if (i < j)
+                std::swap(data[i], data[j]);
+        }
+
+        for (size_t length = 2; length <= n; length <<= 1)
+        {
+            const auto angle = (inverse ? 2.0f : -2.0f) * juce::MathConstants<float>::pi / static_cast<float>(length);
+            const Complex step(std::cos(angle), std::sin(angle));
+
+            for (size_t start = 0; start < n; start += length)
+            {
+                Complex twiddle(1.0f, 0.0f);
+
+                for (size_t k = 0; k < length / 2; ++k)
+                {
+                    const auto even = data[start + k];
+                    const auto odd = data[start + k + length / 2] * twiddle;
+                    data[start + k] = even + odd;
+                    data[start + k + length / 2] = even - odd;
+                    twiddle *= step;
+                }
+            }
+        }
+
+        if (inverse)
+            for (auto& value : data)
+                value /= static_cast<float>(n);
+    }
+
+    std::vector<float> hannWindow(int size)
+    {
+        std::vector<float> window(static_cast<size_t>(size));
+
+        for (int i = 0; i < size; ++i)
+            window[static_cast<size_t>(i)] = 0.5f - 0.5f * std::cos(juce::MathConstants<float>::twoPi * static_cast<float>(i) / static_cast<float>(size));
+
+        return window;
+    }
+}
+
+std::vector<float> averageSpectrum(const juce::AudioBuffer<float>& audio, int first, int length)
+{
+    constexpr auto size = spectrumFrameSize;
+
+    if (length < size || first < 0 || first + length > audio.getNumSamples() || audio.getNumChannels() == 0)
+        return {};
+
+    const auto window = hannWindow(size);
+    const auto frames = juce::jlimit(1, 60, (length - size) / (size / 2) + 1);
+    const auto span = length - size;
+    std::vector<float> sum(size / 2 + 1, 0.0f);
+    std::vector<Complex> frame(size);
+
+    for (int f = 0; f < frames; ++f)
+    {
+        const auto at = first + (frames > 1 ? static_cast<int>(static_cast<juce::int64>(span) * f / (frames - 1)) : 0);
+
+        for (int channel = 0; channel < audio.getNumChannels(); ++channel)
+        {
+            const auto* data = audio.getReadPointer(channel);
+
+            for (int i = 0; i < size; ++i)
+                frame[static_cast<size_t>(i)] = Complex(data[at + i] * window[static_cast<size_t>(i)], 0.0f);
+
+            transform(frame, false);
+
+            for (size_t k = 0; k < sum.size(); ++k)
+                sum[k] += std::abs(frame[k]);
+        }
+    }
+
+    const auto scale = 1.0f / static_cast<float>(frames * audio.getNumChannels());
+
+    for (auto& value : sum)
+        value *= scale;
+
+    return sum;
+}
+
+void noiseGate(juce::AudioBuffer<float>& audio, int first, int length, float thresholdDb, float rangeDb, double sampleRate)
+{
+    if (! isValid(audio, first, length) || sampleRate <= 0.0)
+        return;
+
+    const auto threshold = juce::Decibels::decibelsToGain(thresholdDb);
+    const auto closedGain = juce::Decibels::decibelsToGain(-std::abs(rangeDb));
+    const auto attack = 1.0f - std::exp(-1.0f / static_cast<float>(0.002 * sampleRate));
+    const auto release = 1.0f - std::exp(-1.0f / static_cast<float>(0.120 * sampleRate));
+    const auto hold = static_cast<int>(0.030 * sampleRate);
+    // The level is looked at a little ahead, so the gate is open before a hit lands.
+    const auto lookAhead = static_cast<int>(0.002 * sampleRate);
+    auto gain = closedGain;
+    auto sinceLoud = hold + 1;
+
+    for (int i = 0; i < length; ++i)
+    {
+        auto level = 0.0f;
+        const auto probe = juce::jmin(length - 1, i + lookAhead);
+
+        for (int channel = 0; channel < audio.getNumChannels(); ++channel)
+            level = juce::jmax(level, std::abs(audio.getSample(channel, first + probe)));
+
+        sinceLoud = level >= threshold ? 0 : sinceLoud + 1;
+        const auto target = sinceLoud <= hold ? 1.0f : closedGain;
+        gain += (target - gain) * (target > gain ? attack : release);
+
+        for (int channel = 0; channel < audio.getNumChannels(); ++channel)
+            audio.setSample(channel, first + i, audio.getSample(channel, first + i) * gain);
+    }
+}
+
+void reduceNoise(juce::AudioBuffer<float>& audio, int first, int length, const std::vector<float>& profile, float reductionDb)
+{
+    constexpr auto size = spectrumFrameSize;
+    constexpr auto hop = size / 4;
+
+    if (! isValid(audio, first, length) || length < size || profile.size() != static_cast<size_t>(size / 2 + 1))
+        return;
+
+    const auto window = hannWindow(size);
+    const auto floorGain = juce::Decibels::decibelsToGain(-std::abs(reductionDb));
+    // Hann analysis and synthesis at a quarter hop add up to 1.5.
+    const auto norm = 1.0f / 1.5f;
+    juce::AudioBuffer<float> out(audio.getNumChannels(), length);
+    out.clear();
+    std::vector<Complex> frame(size);
+
+    for (int channel = 0; channel < audio.getNumChannels(); ++channel)
+    {
+        const auto* data = audio.getReadPointer(channel) + first;
+        auto* result = out.getWritePointer(channel);
+
+        // The last frame is padded: the tail is part of the sound too.
+        for (int at = -(size - hop); at < length; at += hop)
+        {
+            for (int i = 0; i < size; ++i)
+            {
+                const auto index = at + i;
+                const auto sample = index >= 0 && index < length ? data[index] : 0.0f;
+                frame[static_cast<size_t>(i)] = Complex(sample * window[static_cast<size_t>(i)], 0.0f);
+            }
+
+            transform(frame, false);
+
+            for (size_t k = 0; k <= static_cast<size_t>(size / 2); ++k)
+            {
+                const auto magnitude = std::abs(frame[k]);
+                // Subtract a little more than the average noise: it varies around it.
+                const auto kept = magnitude > 1.0e-9f ? juce::jmax(floorGain, 1.0f - 1.5f * profile[k] / magnitude) : floorGain;
+                frame[k] *= kept;
+
+                if (k > 0 && k < static_cast<size_t>(size / 2))
+                    frame[static_cast<size_t>(size) - k] = std::conj(frame[k]);
+            }
+
+            transform(frame, true);
+
+            for (int i = 0; i < size; ++i)
+            {
+                const auto index = at + i;
+
+                if (index >= 0 && index < length)
+                    result[index] += frame[static_cast<size_t>(i)].real() * window[static_cast<size_t>(i)] * norm;
+            }
+        }
+    }
+
+    for (int channel = 0; channel < audio.getNumChannels(); ++channel)
+        audio.copyFrom(channel, first, out, channel, 0, length);
+}
+
+juce::AudioBuffer<float> stretchTime(const juce::AudioBuffer<float>& audio, double factor)
+{
+    if (factor <= 0.0 || audio.getNumSamples() == 0 || juce::approximatelyEqual(factor, 1.0))
+        return audio;
+
+    return TimeStretch::process(audio, 1.0 / factor);
+}
+
+juce::AudioBuffer<float> shiftPitch(const juce::AudioBuffer<float>& audio, double semitones)
+{
+    const auto length = audio.getNumSamples();
+
+    if (length == 0 || std::abs(semitones) < 1.0e-4)
+        return audio;
+
+    const auto ratio = std::pow(2.0, semitones / 12.0);
+
+    // Read faster for higher: shorter and higher. The nominal rates only
+    // carry the ratio between them.
+    const auto moved = resample(audio, ratio * 1000.0, 1000.0);
+    auto back = TimeStretch::process(moved, static_cast<double>(moved.getNumSamples()) / length);
+
+    // To the sample, whatever the stretcher rounded to.
+    if (back.getNumSamples() != length)
+        back.setSize(back.getNumChannels(), length, true, true, false);
+
+    return back;
 }
 
 juce::AudioBuffer<float> resample(const juce::AudioBuffer<float>& audio, double fromRate, double toRate)

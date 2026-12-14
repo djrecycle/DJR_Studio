@@ -5,6 +5,7 @@
 #include "ZoomScrollBar.h"
 
 #include "app/SnapSetting.h"
+#include "audio/AudioClip.h"
 #include "audio/AutomationLane.h"
 #include "audio/Mixer.h"
 #include "audio/PlaylistClipboard.h"
@@ -260,6 +261,10 @@ private:
         int index = 0;
         /** Waveform envelope for audio clips; empty for MIDI. */
         const std::vector<float>* peaks = nullptr;
+        /** Beats and chords found in the audio, and how long the source is, to
+            put them on the waveform. Points into the clip; null for MIDI. */
+        const AudioClip::Marks* marks = nullptr;
+        double sourceSeconds = 0.0;
         double trimStartFraction = 0.0;
         double trimEndFraction = 1.0;
         bool warped = false;

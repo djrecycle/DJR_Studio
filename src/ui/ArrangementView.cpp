@@ -424,6 +424,54 @@ void ArrangementView::paint(juce::Graphics& g)
                                        centreY + juce::jmax(0.5f, amplitude));
                 }
 
+                // What the sample editor found: a line at each beat and the
+                // name of each chord, so the clip can be lined up by eye.
+                if (clip.marks != nullptr && ! clip.marks->isEmpty() && clip.sourceSeconds > 0.0
+                    && clip.trimEndFraction > clip.trimStartFraction)
+                {
+                    const auto trimSpan = clip.trimEndFraction - clip.trimStartFraction;
+                    const auto xFor = [&] (double seconds)
+                    {
+                        const auto fraction = (seconds / clip.sourceSeconds - clip.trimStartFraction) / trimSpan;
+                        return static_cast<float>(body.getX()) + static_cast<float>(fraction) * static_cast<float>(body.getWidth());
+                    };
+                    const auto inside = [&] (float x) { return x >= static_cast<float>(body.getX()) && x < static_cast<float>(body.getRight()); };
+
+                    g.setColour(Theme::accent().withAlpha(0.55f));
+                    auto lastX = -1000.0f;
+
+                    for (const auto beat : clip.marks->beatSeconds)
+                    {
+                        const auto x = xFor(beat);
+
+                        // Closer than this is a smear, not a grid.
+                        if (! inside(x) || x - lastX < 4.0f)
+                            continue;
+
+                        g.drawVerticalLine(juce::roundToInt(x), static_cast<float>(body.getY()), static_cast<float>(body.getBottom()));
+                        lastX = x;
+                    }
+
+                    g.setFont(Theme::ui(10.5f, true));
+                    auto nextFree = static_cast<float>(body.getX());
+
+                    for (const auto& chord : clip.marks->chords)
+                    {
+                        const auto x = xFor(chord.startSeconds);
+                        const auto width = juce::GlyphArrangement::getStringWidthInt(g.getCurrentFont(), chord.name) + 6;
+
+                        if (! inside(x) || x < nextFree)
+                            continue;
+
+                        g.setColour(Theme::windowBackground().withAlpha(0.7f));
+                        g.fillRect(juce::Rectangle<float>(x, static_cast<float>(body.getY()), static_cast<float>(width), 12.0f));
+                        g.setColour(Theme::text());
+                        g.drawText(chord.name, juce::Rectangle<float>(x + 3.0f, static_cast<float>(body.getY()), static_cast<float>(width), 12.0f),
+                                   juce::Justification::centredLeft, false);
+                        nextFree = x + static_cast<float>(width) + 2.0f;
+                    }
+                }
+
                 // The fades, drawn as the wedge they take out of the waveform.
                 // A fade you cannot see is one you forget you set.
                 const auto drawFade = [&g, &body] (double fraction, bool fromLeft)
@@ -2302,6 +2350,8 @@ std::vector<ArrangementView::Clip> ArrangementView::getClipsForTrack(int trackIn
             clip.midi = false;
             clip.index = index++;
             clip.peaks = &source->getPeaks();
+            clip.marks = &source->getMarks();
+            clip.sourceSeconds = source->getSourceLengthSeconds();
             clip.trimStartFraction = source->getTrimStartFraction();
             clip.trimEndFraction = source->getTrimEndFraction();
             clip.warped = source->isWarpEnabled();

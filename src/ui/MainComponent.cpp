@@ -1899,7 +1899,8 @@ void MainComponent::beginRecording()
     }
 }
 
-bool MainComponent::addAudioClipToTrack(int trackIndex, const juce::File& file, double startBeat)
+bool MainComponent::addAudioClipToTrack(int trackIndex, const juce::File& file, double startBeat,
+                                        AudioClip::Marks marks)
 {
     auto* audioTrack = dynamic_cast<AudioTrack*>(getTrack(trackIndex));
 
@@ -1922,6 +1923,7 @@ bool MainComponent::addAudioClipToTrack(int trackIndex, const juce::File& file, 
     const auto lengthSeconds = clip->getPlayLengthSeconds();
     clip->setOriginalTempo(audioEngine.getTransport().getTempoBpm());
     clip->setStartBeat(startBeat);
+    clip->setMarks(std::move(marks));
     audioTrack->addClip(std::move(clip));
 
     arrangementView.repaint();
@@ -3628,6 +3630,32 @@ void MainComponent::prepareBuiltInEditor(juce::AudioPluginInstance& plugin, int 
     if (editor == nullptr)
         return;
 
+    editor->setSendRegionsCallback([this, trackIndex] (const std::vector<AudioEditorProcessor::RegionFile>& files,
+                                                       bool toSampler, const juce::String& error)
+    {
+        if (files.empty())
+        {
+            setStatusMessage(error.isNotEmpty() ? error : TRANS("Nothing was sent."));
+            return;
+        }
+
+        if (toSampler)
+        {
+            sendRegionsToSampler(files);
+            return;
+        }
+
+        // Back where they were, from the playhead on: the chopped loop plays as it did.
+        const auto startBeat = audioEngine.getTransport().getPositionBeats();
+        const auto beatsPerSecond = audioEngine.getTransport().getTempoBpm() / 60.0;
+
+        for (const auto& region : files)
+            addAudioClipToTrack(trackIndex, region.file, startBeat + region.offsetSeconds * beatsPerSecond);
+    });
+
+    // "Record when: on play" waits for this transport.
+    editor->setTransport(&audioEngine.getTransport());
+
     // Where its captures are written, and where a send lands: the project's own
     // Samples folder, so a project carries its audio rather than pointing at
     // somewhere on this machine.
@@ -3635,7 +3663,7 @@ void MainComponent::prepareBuiltInEditor(juce::AudioPluginInstance& plugin, int 
 
     editor->setTempoCallback([this] (double bpm) { setProjectTempoFromDetection(bpm); });
 
-    editor->setSendToPlaylistCallback([this, trackIndex] (const juce::File& file, const juce::String& error)
+    editor->setSendToPlaylistCallback([this, trackIndex, editor] (const juce::File& file, const juce::String& error)
     {
         if (file == juce::File())
         {
@@ -3645,13 +3673,14 @@ void MainComponent::prepareBuiltInEditor(juce::AudioPluginInstance& plugin, int 
 
         // Onto the track the plugin itself sits on, at the playhead: the answer
         // to "where did it go" should be somewhere the user was already looking.
-        addAudioClipToTrack(trackIndex, file, audioEngine.getTransport().getPositionBeats());
+        addAudioClipToTrack(trackIndex, file, audioEngine.getTransport().getPositionBeats(),
+                            editor->getMarksForFile());
     });
 
     // Dragging aims it instead of accepting the default. The audio is written
     // only once the position turns out to be a track, so a drag let go over
     // nothing costs nothing.
-    editor->setDropAtCallback([this] (juce::Point<int> screenPosition, const std::function<juce::File()>& writeAudio)
+    editor->setDropAtCallback([this, editor] (juce::Point<int> screenPosition, const std::function<juce::File()>& writeAudio)
     {
         auto dropTrack = -1;
         auto dropBeat = 0.0;
@@ -3670,7 +3699,7 @@ void MainComponent::prepareBuiltInEditor(juce::AudioPluginInstance& plugin, int 
             return;
         }
 
-        addAudioClipToTrack(dropTrack, file, dropBeat);
+        addAudioClipToTrack(dropTrack, file, dropBeat, editor->getMarksForFile());
     });
 }
 
@@ -4548,6 +4577,49 @@ void MainComponent::autoAddMidiSamplerToTrack(int trackIndex, bool drums)
             markDirty();
             synchroniseProjectState();
         });
+}
+
+void MainComponent::sendRegionsToSampler(const std::vector<AudioEditorProcessor::RegionFile>& files)
+{
+    // The selected track's sampler if it has one, else the first one there is.
+    MidiSamplerProcessor* target = nullptr;
+    const auto selected = sessionState.getSelectedTrack();
+
+    for (int pass = 0; pass < 2 && target == nullptr; ++pass)
+    {
+        for (int i = 0; i < audioEngine.getMixer().getNumTracks() && target == nullptr; ++i)
+        {
+            if (pass == 0 && i != selected)
+                continue;
+
+            if (auto* track = getTrack(i))
+                target = dynamic_cast<MidiSamplerProcessor*>(track->getInstrument());
+        }
+    }
+
+    if (target == nullptr)
+    {
+        setStatusMessage(TRANS("There is no sampler to send to: add a MIDI track with a sampler first."));
+        return;
+    }
+
+    auto loaded = 0;
+
+    for (size_t i = 0; i < files.size() && loaded < MidiSamplerProcessor::numPads; ++i)
+    {
+        const auto problem = target->loadSampleIntoPad(loaded, files[i].file);
+
+        if (problem.isNotEmpty())
+        {
+            setStatusMessage(problem);
+            return;
+        }
+
+        ++loaded;
+    }
+
+    markDirty();
+    setStatusMessage(juce::String(loaded) + TRANS(" regions are on the sampler's pads, from the first one."));
 }
 
 void MainComponent::populateStarterKit(MidiSamplerProcessor& sampler, const juce::String& trackName)

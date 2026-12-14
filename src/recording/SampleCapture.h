@@ -57,7 +57,20 @@ public:
         that is no longer the device's - it would draw at the wrong length and
         play at the wrong speed, and there is no honest way to keep it.
     */
-    void start();
+    /** When an armed capture actually begins to keep audio. Armed, it already
+        counts as capturing - a second press stops it - but until the trigger
+        fires the audio thread keeps nothing, so a take starts on the first
+        sound or the first Play rather than on the click that armed it.
+    */
+    enum class Trigger { now, onInput, onPlay };
+
+    void start(Trigger trigger = Trigger::now);
+    /** Message thread. How long the next take may run, in seconds, counted from
+        where it starts - so appending to a minute of audio and asking for ten
+        seconds adds ten. Zero, or more than the limit, is the limit. */
+    void setTakeSeconds(double seconds) noexcept { takeSeconds = juce::jmax(0.0, seconds); }
+    /** Armed and still waiting for its trigger. Safe from any thread. */
+    bool isWaiting() const noexcept;
     /** Safe from any thread: one atomic, and the audio side reads it per block. */
     void stop();
     bool isCapturing() const noexcept;
@@ -85,7 +98,13 @@ public:
     /** Audio thread. Copies the block into the ring when armed, and returns
         having done nothing when not.
     */
-    void captureBlock(const juce::AudioBuffer<float>& buffer) noexcept;
+    void captureBlock(const juce::AudioBuffer<float>& buffer, bool transportPlaying = false) noexcept;
+
+    /** The peak, as a fraction of full scale, a block must reach to start an
+        "on input" capture: -40 dB, above a quiet room's hiss and below any
+        instrument anyone means to record.
+    */
+    static constexpr float inputThreshold = 0.01f;
 
     /** Message thread. Moves what the audio thread has pushed into the growing
         store and returns how many samples arrived - zero when nothing did, so
@@ -139,6 +158,8 @@ private:
     /** Blocks the audio thread had to throw away because the ring was busy. */
     std::atomic<int> lockedOutSamples { 0 };
     std::atomic<bool> capturing { false };
+    std::atomic<bool> waiting { false };
+    std::atomic<int> triggerMode { 0 };
 
     // Message thread only, from here down.
     juce::AudioBuffer<float> store;
@@ -150,6 +171,8 @@ private:
     */
     double storeSampleRate = 44100.0;
     bool reachedLimit = false;
+    double takeSeconds = 0.0;
+    int takeStartSamples = 0;
 };
 
 } // namespace djr

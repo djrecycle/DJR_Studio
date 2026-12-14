@@ -706,9 +706,9 @@ private:
 //==============================================================================
 juce::Array<juce::Button*> SampleEditorView::allButtons()
 {
-    return { &recordButton, &modeButton, &appendButton, &clearButton, &loadButton, &exportButton, &sendButton,
+    return { &recordButton, &modeButton, &appendButton, &lengthButton, &clearButton, &loadButton, &exportButton, &sendButton,
              &playButton, &stopButton, &loopButton, &undoButton, &redoButton, &cutButton, &copyButton, &pasteButton,
-             &deleteButton, &trimButton, &silenceButton, &insertSilenceButton, &dcButton, &noiseButton, &detectButton, &beatsButton, &chordsButton,
+             &deleteButton, &trimButton, &silenceButton, &insertSilenceButton, &dcButton, &noiseButton, &gateButton, &denoiseButton, &profileButton, &spectrumButton, &regionButton, &sliceButton, &envelopeButton, &envelopeApplyButton, &envelopeCancelButton, &detectButton, &beatsButton, &chordsButton,
              &normaliseButton, &amplifyButton, &reverseButton, &fadeInButton, &fadeOutButton, &pitchButton,
              &stretchButton, &swapButton, &monoButton, &declickButton, &snapButton, &zoomSelectionButton,
              &zoomOutButton, &zoomInButton, &fitButton };
@@ -726,8 +726,9 @@ SampleEditorView::SampleEditorView()
     tip(playButton, TRANS("Play the selection, or from the cursor"), "Space");
     tip(stopButton, TRANS("Stop"));
     tip(loopButton, TRANS("Loop: play the selection round and round"));
-    tip(modeButton, TRANS("Record when: now. Starting on input or on play comes with the recording update"));
-    tip(appendButton, TRANS("Append to what is there: comes with the recording update"));
+    tip(modeButton, TRANS("Record when: now, on the first sound, or when the transport plays"));
+    tip(lengthButton, TRANS("Length: how long a take runs before it stops by itself"));
+    tip(appendButton, TRANS("Append: a take continues the audio already here. Off, it replaces it"));
     tip(clearButton, TRANS("Clear: throw the audio away"));
     tip(loadButton, TRANS("Load an audio file"), "Ctrl+O");
     tip(exportButton, TRANS("Export the sample to a file"));
@@ -743,6 +744,13 @@ SampleEditorView::SampleEditorView()
     tip(insertSilenceButton, TRANS("Insert silence"), "I");
     tip(dcButton, TRANS("Center: remove a DC offset"));
     tip(noiseButton, TRANS("Noise: white or pink"));
+    tip(regionButton, TRANS("Region: mark the selection as a region you can pick, rename and send"), "M");
+    tip(sliceButton, TRANS("Slice: cut at every hit into regions. Right-click for how readily"));
+    tip(gateButton, TRANS("Noise gate: silences what stays below a level"));
+    tip(denoiseButton, TRANS("Denoise: takes the captured noise profile out of the sound"));
+    tip(profileButton, TRANS("Noise profile: select a stretch of the noise alone, then press this"));
+    tip(spectrumButton, TRANS("Spectrum: the loudness of each frequency in the selection"));
+    tip(envelopeButton, TRANS("Envelope: draw a volume curve, click again for pan, again to leave"));
     tip(detectButton, TRANS("Detect tempo, key and pitch"));
     tip(beatsButton, TRANS("Mark the beats: reads the tempo of the selection, or of everything, and flags each beat. "
                            "Click again with nothing selected to clear them"));
@@ -754,8 +762,8 @@ SampleEditorView::SampleEditorView()
     tip(reverseButton, TRANS("Reverse"), "R");
     tip(fadeInButton, TRANS("Fade in"), "F");
     tip(fadeOutButton, TRANS("Fade out"), "Shift+F");
-    tip(pitchButton, TRANS("Pitch shift: comes in a later update"), "P");
-    tip(stretchButton, TRANS("Time stretch: comes in a later update"), "E");
+    tip(pitchButton, TRANS("Pitch shift: higher or lower in semitones, the length kept"), "P");
+    tip(stretchButton, TRANS("Time stretch: longer or shorter, the pitch kept"), "E");
     tip(swapButton, TRANS("Swap channels"));
     tip(monoButton, TRANS("Mix to mono"));
     tip(declickButton, TRANS("Declick"));
@@ -775,11 +783,12 @@ SampleEditorView::SampleEditorView()
     }
 
     // Not there yet: shown, as the design has them, but not offered.
-    for (auto* button : { &pitchButton, &stretchButton, &modeButton, &appendButton })
-        button->setEnabled(false);
+
+    envelopeApplyButton.setVisible(false);
+    envelopeCancelButton.setVisible(false);
 
     // Shown when the host says what they drive.
-    for (auto* button : std::initializer_list<juce::Button*> { &recordButton, &modeButton, &appendButton, &clearButton,
+    for (auto* button : std::initializer_list<juce::Button*> { &recordButton, &modeButton, &appendButton, &lengthButton, &clearButton,
                                                                 &loadButton, &sendButton, &playButton, &stopButton,
                                                                 &loopButton, &undoButton, &redoButton })
         button->setVisible(false);
@@ -948,15 +957,82 @@ void SampleEditorView::setCaptureCallbacks(std::function<void()> onToggleCapture
     clearCaptureCallback = std::move(onClearCapture);
     captureControlsVisible = captureCallback != nullptr;
 
-    for (auto* button : std::initializer_list<juce::Button*> { &recordButton, &modeButton, &appendButton, &clearButton })
+    for (auto* button : std::initializer_list<juce::Button*> { &recordButton, &modeButton, &appendButton, &lengthButton, &clearButton })
         button->setVisible(captureControlsVisible);
 
     resized();
 }
 
-void SampleEditorView::setCaptureState(bool capturing, double seconds, int droppedSamples, bool reachedLimit)
+void SampleEditorView::setSendRegionsCallback(std::function<void(bool toSampler)> callback)
+{
+    sendRegionsCallback = std::move(callback);
+}
+
+void SampleEditorView::setCaptureOptionsCallback(std::function<void(int, bool, double)> callback)
+{
+    captureOptionsCallback = std::move(callback);
+    appendButton.setOn(true);
+    announceCaptureOptions();
+}
+
+void SampleEditorView::announceCaptureOptions()
+{
+    if (captureOptionsCallback)
+        captureOptionsCallback(recordWhen, appendButton.isOn(), takeLengthSeconds(takeLengthChoice));
+}
+
+double SampleEditorView::takeLengthSeconds(int choice)
+{
+    static constexpr double seconds[] { 0.0, 5.0, 10.0, 30.0, 60.0 };
+    return seconds[juce::jlimit(0, 4, choice)];
+}
+
+void SampleEditorView::showLengthMenu()
+{
+    const juce::StringArray names { TRANS("Max"), "5 s", "10 s", "30 s", "60 s" };
+    juce::PopupMenu menu;
+
+    for (int i = 0; i < names.size(); ++i)
+        menu.addItem(i + 1, names[i], ! captureActive, takeLengthChoice == i);
+
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&lengthButton),
+                       [safe = juce::Component::SafePointer<SampleEditorView>(this), names] (int result)
+                       {
+                           if (safe == nullptr || result <= 0)
+                               return;
+
+                           safe->takeLengthChoice = result - 1;
+                           safe->lengthButton.setButtonText(names[result - 1]);
+                           safe->resized();
+                           safe->announceCaptureOptions();
+                       });
+}
+
+void SampleEditorView::showRecordWhenMenu()
+{
+    const juce::StringArray names { TRANS("Now"), TRANS("On input"), TRANS("On play") };
+    juce::PopupMenu menu;
+
+    for (int i = 0; i < names.size(); ++i)
+        menu.addItem(i + 1, names[i], ! captureActive, recordWhen == i);
+
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&modeButton),
+                       [safe = juce::Component::SafePointer<SampleEditorView>(this), names] (int result)
+                       {
+                           if (safe == nullptr || result <= 0)
+                               return;
+
+                           safe->recordWhen = result - 1;
+                           safe->modeButton.setButtonText(names[result - 1]);
+                           safe->resized();
+                           safe->announceCaptureOptions();
+                       });
+}
+
+void SampleEditorView::setCaptureState(bool capturing, double seconds, int droppedSamples, bool reachedLimit, bool waiting)
 {
     if (capturing == captureActive
+        && waiting == captureWaiting
         && juce::approximatelyEqual(seconds, captureSeconds)
         && droppedSamples == captureDropped
         && reachedLimit == captureLimitReached)
@@ -964,6 +1040,7 @@ void SampleEditorView::setCaptureState(bool capturing, double seconds, int dropp
 
     const auto changed = capturing != captureActive;
     captureActive = capturing;
+    captureWaiting = waiting;
     captureSeconds = seconds;
     captureDropped = droppedSamples;
     captureLimitReached = reachedLimit;
@@ -987,7 +1064,8 @@ juce::String SampleEditorView::getCaptureStatusText() const
     juce::String text;
 
     if (captureActive)
-        text = TRANS("REC") + dot + TRANS("what passes through this insert is being captured");
+        text = captureWaiting ? TRANS("ARMED") + dot + (recordWhen == 2 ? TRANS("waiting for Play") : TRANS("waiting for sound"))
+                              : TRANS("REC") + dot + TRANS("what passes through this insert is being captured");
     else if (captureLimitReached)
         text = TRANS("Capture limit reached");
 
@@ -1253,7 +1331,7 @@ void SampleEditorView::resized()
 
     if (hasTopRow)
         leftEnd = juce::jmax(leftEnd, layoutRow({ &recordButton, &playButton, &stopButton, &loopButton, nullptr,
-                                                  &modeButton, &appendButton },
+                                                  &modeButton, &appendButton, &lengthButton },
                                                 toolbarSidePad, topY, 5, 20));
 
     const auto secondY = hasTopRow ? toolbarPad + rowHeight + rowGap : topY;
@@ -1267,11 +1345,11 @@ void SampleEditorView::resized()
     separators.add({ toolsX, toolbarPad, 1, toolbarHeight - 1 - 2 * toolbarPad });
     const auto gridX = toolsX + 1 + 14;
     layoutRow({ &cutButton, &copyButton, &pasteButton, &deleteButton, nullptr, &trimButton, &silenceButton,
-                &insertSilenceButton, nullptr, &dcButton, &noiseButton, nullptr, &detectButton },
+                &insertSilenceButton, nullptr, &dcButton, &noiseButton, nullptr, &gateButton, &denoiseButton, &profileButton, nullptr, &detectButton, &spectrumButton },
               gridX, toolbarPad, 3, 26);
     layoutRow({ &normaliseButton, &amplifyButton, &reverseButton, nullptr, &fadeInButton, &fadeOutButton, nullptr,
                 &pitchButton, &stretchButton, nullptr, &swapButton, &monoButton, &declickButton, nullptr,
-                &beatsButton, &chordsButton },
+                &beatsButton, &chordsButton, nullptr, &regionButton, &sliceButton, nullptr, &envelopeButton },
               gridX, toolbarPad + rowHeight + rowGap, 3, 26);
 
     // The meter, on the right, where there is one.
@@ -1298,6 +1376,13 @@ void SampleEditorView::resized()
     {
         bar.removeFromRight(4);
         button->setBounds(bar.removeFromRight(rowHeight).withSizeKeepingCentre(rowHeight, rowHeight));
+    }
+
+    {
+        auto corner = getWaveformArea().reduced(8).removeFromTop(26);
+        envelopeCancelButton.setBounds(corner.removeFromRight(envelopeCancelButton.getPreferredWidth()));
+        corner.removeFromRight(4);
+        envelopeApplyButton.setBounds(corner.removeFromRight(envelopeApplyButton.getPreferredWidth()));
     }
 
     layoutDetectCard();
@@ -1517,6 +1602,9 @@ void SampleEditorView::paint(juce::Graphics& g)
     drawBeatMarkers(g, area);
     drawChordMarkers(g, area);
     drawSelection(g, area);
+    drawRegions(g, area);
+    drawEnvelope(g, area);
+    drawSpectrum(g, area);
     drawFadePreview(g, area);
     drawNotice(g);
 }
@@ -2047,6 +2135,26 @@ void SampleEditorView::mouseDown(const juce::MouseEvent& event)
         return;
     }
 
+    // A right-click on the slice button chooses how readily a soft hit is cut.
+    if (event.eventComponent == &sliceButton && event.mods.isPopupMenu())
+    {
+        juce::PopupMenu menu;
+        const juce::String labels[] = { TRANS("Slice: only clear hits"), TRANS("Slice: normal"),
+                                        TRANS("Slice: soft hits too"), TRANS("Slice: nearly everything") };
+
+        for (int level = 0; level < 4; ++level)
+            menu.addItem(level + 1, labels[level], true, level == sliceSensitivity);
+
+        juce::Component::SafePointer<SampleEditorView> self(this);
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&sliceButton),
+                           [self] (int result)
+                           {
+                               if (self != nullptr && result > 0)
+                                   self->sliceSensitivity = result - 1;
+                           });
+        return;
+    }
+
     // A right-click on the chords button chooses how readily a change is called.
     if (event.eventComponent == &chordsButton && event.mods.isPopupMenu())
     {
@@ -2098,6 +2206,16 @@ void SampleEditorView::mouseDown(const juce::MouseEvent& event)
 
         dragMode = DragMode::overview;
         moveViewToOverview(event.x);
+        return;
+    }
+
+    if (envelopeMode == 0 && pressRegion(event))
+        return;
+
+    if (envelopeMode != 0 && getWaveformArea().contains(event.getPosition())
+        && ! event.mods.isMiddleButtonDown() && ! event.mods.isAltDown())
+    {
+        pressEnvelope(event);
         return;
     }
 
@@ -2159,6 +2277,12 @@ void SampleEditorView::mouseDrag(const juce::MouseEvent& event)
     if (clip == nullptr)
         return;
 
+    if (envelopeDragIndex >= 0)
+    {
+        dragEnvelope(event);
+        return;
+    }
+
     if (dragMode == DragMode::overview)
     {
         moveViewToOverview(event.x);
@@ -2193,6 +2317,12 @@ void SampleEditorView::mouseUp(const juce::MouseEvent& event)
     if (event.eventComponent == &sendButton)
     {
         finishSendDrag(event.getScreenPosition());
+        return;
+    }
+
+    if (envelopeDragIndex >= 0)
+    {
+        envelopeDragIndex = -1;
         return;
     }
 
@@ -2272,6 +2402,25 @@ void SampleEditorView::buttonClicked(juce::Button* button)
         return;
     }
 
+    if (button == &modeButton)
+    {
+        showRecordWhenMenu();
+        return;
+    }
+
+    if (button == &lengthButton)
+    {
+        showLengthMenu();
+        return;
+    }
+
+    if (button == &appendButton)
+    {
+        appendButton.setOn(! appendButton.isOn());
+        announceCaptureOptions();
+        return;
+    }
+
     if (button == &clearButton)
     {
         if (clearCaptureCallback)
@@ -2290,6 +2439,30 @@ void SampleEditorView::buttonClicked(juce::Button* button)
 
     if (button == &sendButton)
     {
+        // With regions marked, there is a choice of what to send and where.
+        if (sendRegionsCallback && regionsCurrent())
+        {
+            const auto count = juce::String(static_cast<int>(regions.size()));
+            juce::PopupMenu menu;
+            menu.addItem(1, TRANS("Send the whole audio to the playlist"), sendCallback != nullptr);
+            menu.addItem(2, TRANS("Send ") + count + TRANS(" regions to the playlist, laid out as they were"));
+            menu.addItem(3, TRANS("Send the first ") + juce::String(juce::jmin(16, static_cast<int>(regions.size())))
+                                + TRANS(" regions to a sampler, one per pad"));
+            juce::Component::SafePointer<SampleEditorView> self(this);
+            menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&sendButton),
+                               [self] (int result)
+                               {
+                                   if (self == nullptr || result <= 0)
+                                       return;
+
+                                   if (result == 1 && self->sendCallback)
+                                       self->sendCallback();
+                                   else if (result > 1)
+                                       self->sendRegionsCallback(result == 3);
+                               });
+            return;
+        }
+
         if (sendCallback)
             sendCallback();
 
@@ -2352,6 +2525,32 @@ void SampleEditorView::buttonClicked(juce::Button* button)
         perform(Command::mono);
     else if (button == &noiseButton)
         perform(Command::noise);
+    else if (button == &gateButton)
+        askForGate();
+    else if (button == &denoiseButton)
+        askForDenoise();
+    else if (button == &profileButton)
+        captureNoiseProfile();
+    else if (button == &spectrumButton)
+    {
+        spectrumShown = ! spectrumShown;
+        spectrumButton.setOn(spectrumShown);
+        repaint();
+    }
+    else if (button == &pitchButton)
+        perform(Command::pitchShift);
+    else if (button == &stretchButton)
+        perform(Command::stretch);
+    else if (button == &regionButton)
+        addRegionFromSelection();
+    else if (button == &sliceButton)
+        sliceAudio();
+    else if (button == &envelopeButton)
+        setEnvelopeMode((envelopeMode + 1) % 3);
+    else if (button == &envelopeApplyButton)
+        applyEnvelopeCurves();
+    else if (button == &envelopeCancelButton)
+        setEnvelopeMode(0);
     else if (button == &detectButton)
         detectTempoAndPitch();
     else if (button == &beatsButton)
@@ -2379,6 +2578,423 @@ void SampleEditorView::buttonStateChanged(juce::Button* button)
         repaint(getWaveformArea());
 }
 
+//==============================================================================
+bool SampleEditorView::regionsCurrent() const
+{
+    if (regions.empty() || clip == nullptr)
+        return false;
+
+    const std::weak_ptr<const juce::AudioBuffer<float>> now = clip->getSharedSamples();
+    return ! regionsFor.owner_before(now) && ! now.owner_before(regionsFor);
+}
+
+std::vector<SampleEditorView::Region> SampleEditorView::getRegions() const
+{
+    return regionsCurrent() ? regions : std::vector<Region>();
+}
+
+void SampleEditorView::addRegionFromSelection()
+{
+    refreshClipPointer();
+
+    if (clip == nullptr || captureActive)
+        return;
+
+    if (! hasSelection())
+    {
+        setNotice(TRANS("Select a stretch first, then mark it as a region."));
+        return;
+    }
+
+    if (! regionsCurrent())
+        regions.clear();
+
+    regions.push_back({ static_cast<double>(selectionStart), static_cast<double>(selectionEnd),
+                        TRANS("Region ") + juce::String(static_cast<int>(regions.size()) + 1) });
+    std::sort(regions.begin(), regions.end(), [] (const Region& a, const Region& b) { return a.start < b.start; });
+    regionsFor = clip->getSharedSamples();
+    setNotice(TRANS("Region marked: ") + juce::String(regions.size()) + TRANS(" in all"));
+    repaint();
+}
+
+void SampleEditorView::sliceAudio()
+{
+    refreshClipPointer();
+
+    if (clip == nullptr || captureActive)
+        return;
+
+    int first = 0;
+    int length = 0;
+    getEditRange(first, length);
+    juce::AudioBuffer<float> heard;
+
+    if (length <= 0 || ! clip->copySamples(first, length, heard))
+    {
+        setNotice(TRANS("That audio could not be read."));
+        return;
+    }
+
+    static constexpr double eagerness[] { 0.2, 0.5, 0.75, 1.0 };
+    const auto onsets = AudioAnalysis::detectSlices(heard, length, clip->getClipSampleRate(),
+                                                    eagerness[juce::jlimit(0, 3, sliceSensitivity)]);
+
+    if (onsets.empty())
+    {
+        setNotice(TRANS("No hits stood out to cut at."));
+        return;
+    }
+
+    // Slicing again over the same stretch replaces its regions, not adds to them.
+    if (! regionsCurrent())
+        regions.clear();
+
+    std::erase_if(regions, [first, length] (const Region& region) { return region.start >= first && region.end <= first + length; });
+
+    std::vector<double> edges { 0.0 };
+    edges.insert(edges.end(), onsets.begin(), onsets.end());
+    edges.push_back(static_cast<double>(length));
+
+    for (size_t i = 0; i + 1 < edges.size(); ++i)
+        regions.push_back({ first + edges[i], first + edges[i + 1], TRANS("Slice ") + juce::String(static_cast<int>(i) + 1) });
+
+    std::sort(regions.begin(), regions.end(), [] (const Region& a, const Region& b) { return a.start < b.start; });
+    regionsFor = clip->getSharedSamples();
+    setNotice(juce::String(static_cast<int>(edges.size()) - 1) + TRANS(" slices"));
+    repaint();
+}
+
+void SampleEditorView::deleteRegion(size_t index)
+{
+    if (index < regions.size())
+        regions.erase(regions.begin() + static_cast<std::ptrdiff_t>(index));
+
+    repaint();
+}
+
+void SampleEditorView::renameRegion(size_t index)
+{
+    if (index >= regions.size())
+        return;
+
+    auto* window = new juce::AlertWindow(TRANS("Rename region"), {}, juce::MessageBoxIconType::NoIcon);
+    window->addTextEditor("name", regions[index].name);
+    window->addButton(TRANS("OK"), 1, juce::KeyPress(juce::KeyPress::returnKey));
+    window->addButton(TRANS("Cancel"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    window->enterModalState(true,
+                            juce::ModalCallbackFunction::create([safe = juce::Component::SafePointer<SampleEditorView>(this), window, index] (int result)
+                            {
+                                if (safe != nullptr && result == 1 && index < safe->regions.size())
+                                {
+                                    const auto name = window->getTextEditorContents("name").trim();
+
+                                    if (name.isNotEmpty())
+                                        safe->regions[index].name = name;
+
+                                    safe->repaint();
+                                }
+                            }),
+                            true);
+}
+
+int SampleEditorView::regionStripAt(juce::Point<int> where) const
+{
+    const auto area = getWaveformArea();
+
+    if (! regionsCurrent() || where.y < area.getY() || where.y >= area.getY() + 16 || ! area.contains(where))
+        return -1;
+
+    const auto sample = sampleAtX(where.x);
+
+    for (size_t i = 0; i < regions.size(); ++i)
+        if (sample >= regions[i].start && sample < regions[i].end)
+            return static_cast<int>(i);
+
+    return -1;
+}
+
+bool SampleEditorView::pressRegion(const juce::MouseEvent& event)
+{
+    refreshClipPointer();
+    const auto index = regionStripAt(event.getPosition());
+
+    if (index < 0 || clip == nullptr || captureActive)
+        return false;
+
+    const auto at = static_cast<size_t>(index);
+
+    if (event.mods.isPopupMenu())
+    {
+        juce::PopupMenu menu;
+        menu.addItem(1, TRANS("Rename"));
+        menu.addItem(2, TRANS("Delete"));
+        menu.addItem(3, TRANS("Delete all regions"));
+        juce::Component::SafePointer<SampleEditorView> self(this);
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea({ event.getScreenX(), event.getScreenY(), 1, 1 }),
+                           [self, at] (int result)
+                           {
+                               if (self == nullptr)
+                                   return;
+
+                               if (result == 1)
+                                   self->renameRegion(at);
+                               else if (result == 2)
+                                   self->deleteRegion(at);
+                               else if (result == 3)
+                               {
+                                   self->regions.clear();
+                                   self->repaint();
+                               }
+                           });
+        return true;
+    }
+
+    // A click on its strip takes the region as the selection.
+    setSelection(juce::roundToInt(regions[at].start), juce::roundToInt(regions[at].end));
+    return true;
+}
+
+void SampleEditorView::drawRegions(juce::Graphics& g, juce::Rectangle<int> area) const
+{
+    if (! regionsCurrent() || ! g.clipRegionIntersects(area))
+        return;
+
+    juce::Graphics::ScopedSaveState state(g);
+    g.reduceClipRegion(area);
+    g.setFont(Style::sans(10.0f, 600));
+    const auto tints = std::array { juce::Colour(0xff7cc576), juce::Colour(0xffe0a458) };
+
+    for (size_t i = 0; i < regions.size(); ++i)
+    {
+        const auto left = static_cast<float>(xAtSample(regions[i].start));
+        const auto right = static_cast<float>(xAtSample(regions[i].end));
+
+        if (right < static_cast<float>(area.getX()) || left > static_cast<float>(area.getRight()))
+            continue;
+
+        const auto tint = tints[i % tints.size()];
+        const auto width = juce::jmax(1.0f, right - left);
+        g.setColour(tint.withAlpha(0.06f));
+        g.fillRect(juce::Rectangle<float>(left, static_cast<float>(area.getY()), width, static_cast<float>(area.getHeight())));
+        g.setColour(tint.withAlpha(0.85f));
+        g.fillRect(juce::Rectangle<float>(left, static_cast<float>(area.getY()), 1.0f, static_cast<float>(area.getHeight())));
+        g.setColour(tint.withAlpha(0.28f));
+        g.fillRect(juce::Rectangle<float>(left, static_cast<float>(area.getY()), width, 16.0f));
+
+        if (width > 22.0f)
+        {
+            g.setColour(Style::text());
+            g.drawText(regions[i].name, juce::Rectangle<float>(left + 4.0f, static_cast<float>(area.getY()), width - 6.0f, 16.0f),
+                       juce::Justification::centredLeft, true);
+        }
+    }
+}
+
+namespace
+{
+    constexpr float envelopeVolumeMax = 2.0f;
+    constexpr int envelopeGrabPixels = 8;
+    const auto envelopeVolumeColour = juce::Colour(0xfff0a030);
+    const auto envelopePanColour = juce::Colour(0xff5cc8ff);
+}
+
+void SampleEditorView::setEnvelopeMode(int mode)
+{
+    refreshClipPointer();
+
+    if (mode != 0 && (clip == nullptr || captureActive))
+        mode = 0;
+
+    if (mode != 0 && envelopeMode == 0)
+    {
+        // The stretch is fixed now, so a curve means the same thing however
+        // the selection is touched while it is being drawn.
+        getEditRange(envelopeFirst, envelopeLength);
+
+        if (envelopeLength <= 1)
+            mode = 0;
+    }
+
+    envelopeMode = mode;
+    envelopeDragIndex = -1;
+
+    if (mode == 0)
+    {
+        envelopeVolume.clear();
+        envelopePan.clear();
+    }
+    else
+    {
+        setNotice((mode == 1 ? TRANS("Envelope: volume") : TRANS("Envelope: pan"))
+                  + dot + TRANS("click to add a point, drag to move, right-click to remove, Enter applies"));
+    }
+
+    envelopeApplyButton.setVisible(mode != 0);
+    envelopeCancelButton.setVisible(mode != 0);
+    envelopeButton.setOn(mode != 0);
+    repaint();
+}
+
+void SampleEditorView::applyEnvelopeCurves()
+{
+    if (envelopeMode == 0)
+        return;
+
+    AudioClip::EditParams params;
+    params.volume = envelopeVolume;
+    params.pan = envelopePan;
+
+    // The same stretch the curves were drawn over, whatever the selection did.
+    const auto savedStart = selectionStart;
+    const auto savedEnd = selectionEnd;
+    setSelection(envelopeFirst, envelopeFirst + envelopeLength);
+
+    if (! applyEdit(AudioClip::SampleEdit::envelope, params))
+        setNotice(TRANS("The curves leave the sound as it is."));
+
+    if (savedEnd > savedStart)
+        setSelection(savedStart, savedEnd);
+    else
+        setSelection(cursor, cursor);
+
+    setEnvelopeMode(0);
+}
+
+juce::Point<float> SampleEditorView::envelopeToScreen(double position, float value) const
+{
+    const auto area = getWaveformArea();
+    const auto norm = envelopeMode == 2 ? (value + 1.0f) * 0.5f : value / envelopeVolumeMax;
+    return { static_cast<float>(xAtSample(envelopeFirst + position * envelopeLength)),
+             static_cast<float>(area.getBottom()) - juce::jlimit(0.0f, 1.0f, norm) * static_cast<float>(area.getHeight()) };
+}
+
+void SampleEditorView::screenToEnvelope(juce::Point<int> where, double& position, float& value) const
+{
+    const auto area = getWaveformArea();
+    position = juce::jlimit(0.0, 1.0, (sampleAtX(where.x) - envelopeFirst) / juce::jmax(1, envelopeLength));
+    const auto norm = juce::jlimit(0.0f, 1.0f, static_cast<float>(area.getBottom() - where.y) / static_cast<float>(juce::jmax(1, area.getHeight())));
+    value = envelopeMode == 2 ? norm * 2.0f - 1.0f : norm * envelopeVolumeMax;
+
+    // Close to "no change" sticks to it: a curve that is meant to be flat is.
+    if (std::abs(value - envelopeNeutral()) < 0.04f)
+        value = envelopeNeutral();
+}
+
+void SampleEditorView::pressEnvelope(const juce::MouseEvent& event)
+{
+    auto& curve = envelopeCurve();
+    auto nearest = -1;
+    auto nearestDistance = static_cast<float>(envelopeGrabPixels);
+
+    for (size_t i = 0; i < curve.size(); ++i)
+    {
+        const auto distance = envelopeToScreen(curve[i].first, curve[i].second).getDistanceFrom(event.getPosition().toFloat());
+
+        if (distance <= nearestDistance)
+        {
+            nearest = static_cast<int>(i);
+            nearestDistance = distance;
+        }
+    }
+
+    if (event.mods.isPopupMenu())
+    {
+        if (nearest >= 0)
+            curve.erase(curve.begin() + nearest);
+
+        repaint(getWaveformArea());
+        return;
+    }
+
+    if (nearest < 0)
+    {
+        double position = 0.0;
+        auto value = 0.0f;
+        screenToEnvelope(event.getPosition(), position, value);
+
+        // Outside the stretch there is nothing for a point to do.
+        const auto sample = sampleAtX(event.x);
+
+        if (sample < envelopeFirst || sample > envelopeFirst + envelopeLength)
+            return;
+
+        auto at = std::find_if(curve.begin(), curve.end(), [position] (const auto& point) { return point.first > position; });
+        nearest = static_cast<int>(curve.insert(at, { position, value }) - curve.begin());
+    }
+
+    envelopeDragIndex = nearest;
+    repaint(getWaveformArea());
+}
+
+void SampleEditorView::dragEnvelope(const juce::MouseEvent& event)
+{
+    auto& curve = envelopeCurve();
+
+    if (envelopeDragIndex < 0 || envelopeDragIndex >= static_cast<int>(curve.size()))
+        return;
+
+    double position = 0.0;
+    auto value = 0.0f;
+    screenToEnvelope(event.getPosition(), position, value);
+
+    // Between its neighbours: points do not pass each other.
+    const auto index = static_cast<size_t>(envelopeDragIndex);
+    const auto lower = index > 0 ? curve[index - 1].first : 0.0;
+    const auto upper = index + 1 < curve.size() ? curve[index + 1].first : 1.0;
+    curve[index] = { juce::jlimit(lower, upper, position), value };
+    repaint(getWaveformArea());
+}
+
+void SampleEditorView::drawEnvelope(juce::Graphics& g, juce::Rectangle<int> area) const
+{
+    if (envelopeMode == 0 || envelopeLength <= 1)
+        return;
+
+    const auto& curve = envelopeCurve();
+    const auto colour = envelopeMode == 2 ? envelopePanColour : envelopeVolumeColour;
+    const auto neutral = envelopeToScreen(0.0, envelopeNeutral()).y;
+    const auto left = envelopeToScreen(0.0, 0.0f).x;
+    const auto right = envelopeToScreen(1.0, 0.0f).x;
+
+    juce::Graphics::ScopedSaveState state(g);
+    g.reduceClipRegion(area);
+
+    // The stretch the curve spans, and the line of "no change" across it.
+    g.setColour(colour.withAlpha(0.07f));
+    g.fillRect(juce::Rectangle<float>(left, static_cast<float>(area.getY()), right - left, static_cast<float>(area.getHeight())));
+    g.setColour(colour.withAlpha(0.45f));
+    const float dashes[] { 4.0f, 4.0f };
+    g.drawDashedLine({ left, neutral, right, neutral }, dashes, 2, 1.0f);
+
+    g.setFont(Style::sans(10.0f, 600));
+    g.setColour(colour);
+    g.drawText(envelopeMode == 2 ? "R" : "+6 dB", juce::Rectangle<float>(left + 4, static_cast<float>(area.getY()) + 2, 40.0f, 12.0f),
+               juce::Justification::centredLeft, false);
+    g.drawText(envelopeMode == 2 ? "L" : "-inf", juce::Rectangle<float>(left + 4, static_cast<float>(area.getBottom()) - 14, 40.0f, 12.0f),
+               juce::Justification::centredLeft, false);
+
+    juce::Path line;
+    line.startNewSubPath(left, envelopeToScreen(0.0, SampleTools::envelopeAt(curve, 0.0, envelopeNeutral())).y);
+
+    for (const auto& point : curve)
+    {
+        const auto at = envelopeToScreen(point.first, point.second);
+        line.lineTo(at);
+    }
+
+    line.lineTo(right, envelopeToScreen(1.0, SampleTools::envelopeAt(curve, 1.0, envelopeNeutral())).y);
+    g.strokePath(line, juce::PathStrokeType(2.0f));
+
+    for (const auto& point : curve)
+    {
+        const auto at = envelopeToScreen(point.first, point.second);
+        g.setColour(Style::root());
+        g.fillEllipse(at.x - 5.0f, at.y - 5.0f, 10.0f, 10.0f);
+        g.setColour(colour);
+        g.drawEllipse(at.x - 5.0f, at.y - 5.0f, 10.0f, 10.0f, 2.0f);
+    }
+}
+
 bool SampleEditorView::applyEdit(AudioClip::SampleEdit edit, const AudioClip::EditParams& params)
 {
     if (clip == nullptr)
@@ -2400,6 +3016,7 @@ bool SampleEditorView::applyEdit(AudioClip::SampleEdit edit, const AudioClip::Ed
             case Edit::swapChannels: return TRANS("Swap channels");
             case Edit::mono:         return TRANS("Mono");
             case Edit::noise:        return TRANS("Noise");
+            case Edit::envelope:     return TRANS("Envelope");
         }
 
         return juce::String();
@@ -2781,6 +3398,8 @@ bool SampleEditorView::canPerform(Command command) const
         case Command::declick:
         case Command::removeDc:
         case Command::noise:
+        case Command::stretch:
+        case Command::pitchShift:
             return true;
         case Command::swapChannels:
         case Command::mono:
@@ -2916,6 +3535,14 @@ bool SampleEditorView::perform(Command command)
 
         case Command::amplify:
             askForAmplify();
+            return true;
+
+        case Command::stretch:
+            askForStretch();
+            return true;
+
+        case Command::pitchShift:
+            askForPitch();
             return true;
 
         case Command::noise:
@@ -3092,6 +3719,338 @@ void SampleEditorView::askForAmplify()
         }));
 }
 
+void SampleEditorView::applyTimeTool(bool pitch, double amount)
+{
+    refreshClipPointer();
+
+    if (clip == nullptr)
+        return;
+
+    int first = 0;
+    int length = 0;
+    getEditRange(first, length);
+    juce::AudioBuffer<float> region;
+
+    // Under about 90 ms there is not enough to window: the stretcher would hand it back unchanged.
+    if (length < 4096 || ! clip->copySamples(first, length, region))
+    {
+        setNotice(TRANS("That is too short to stretch or shift."));
+        return;
+    }
+
+    auto changed = pitch ? SampleTools::shiftPitch(region, amount) : SampleTools::stretchTime(region, amount);
+    const auto count = changed.getNumSamples();
+
+    if (! applySplice(pitch ? TRANS("Pitch shift") : TRANS("Time stretch"), first, length, &changed, count))
+        return;
+
+    setSelection(first, first + count);
+    setNotice(pitch ? TRANS("Shifted by ") + juce::String(amount, 2) + TRANS(" semitones")
+                    : TRANS("Stretched to ") + juce::String(amount * 100.0, 1) + "%");
+}
+
+bool SampleEditorView::applyBufferTool(const juce::String& name, const std::function<void(juce::AudioBuffer<float>&)>& tool)
+{
+    refreshClipPointer();
+
+    if (clip == nullptr || captureActive)
+        return false;
+
+    int first = 0;
+    int length = 0;
+    getEditRange(first, length);
+    juce::AudioBuffer<float> region;
+
+    if (length < SampleTools::spectrumFrameSize || ! clip->copySamples(first, length, region))
+    {
+        setNotice(TRANS("That is too short for this tool."));
+        return false;
+    }
+
+    tool(region);
+
+    if (! applySplice(name, first, length, &region, length))
+        return false;
+
+    setSelection(first, first + length);
+    return true;
+}
+
+void SampleEditorView::askForGate()
+{
+    auto* window = new juce::AlertWindow(TRANS("Noise gate"),
+                                         (hasSelection() ? TRANS("Silence what stays quieter than the level, in the selection.")
+                                                         : TRANS("Silence what stays quieter than the level."))
+                                             + "\n" + TRANS("It opens fast and closes gently, so tails are kept."),
+                                         juce::MessageBoxIconType::NoIcon, this);
+    DJRLookAndFeel::makeRounded(*window, this);
+    window->addTextEditor("level", juce::String(lastGateDb, 1), TRANS("Threshold in dB (-80 to -1, e.g. -45)"));
+    window->addButton(TRANS("Gate"), 1, juce::KeyPress(juce::KeyPress::returnKey));
+    window->addButton(TRANS("Cancel"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+
+    window->enterModalState(true, juce::ModalCallbackFunction::create(
+        [safe = juce::Component::SafePointer<SampleEditorView>(this), window] (int result)
+        {
+            std::unique_ptr<juce::AlertWindow> owned(window);
+
+            if (result != 1 || safe == nullptr)
+                return;
+
+            const auto text = owned->getTextEditorContents("level");
+            const auto level = text.getDoubleValue();
+
+            if (! text.containsAnyOf("0123456789") || level > -1.0 || level < -80.0)
+            {
+                safe->setNotice(TRANS("The gate needs a threshold between -80 and -1 dB."));
+                return;
+            }
+
+            safe->lastGateDb = level;
+            const auto rate = safe->clip != nullptr ? safe->clip->getClipSampleRate() : 44100.0;
+            safe->applyBufferTool(TRANS("Noise gate"), [level, rate] (juce::AudioBuffer<float>& audio)
+                                  {
+                                      SampleTools::noiseGate(audio, 0, audio.getNumSamples(), static_cast<float>(level), 60.0f, rate);
+                                  });
+        }));
+}
+
+void SampleEditorView::captureNoiseProfile()
+{
+    refreshClipPointer();
+
+    if (clip == nullptr || captureActive)
+        return;
+
+    if (! hasSelection() || selectionEnd - selectionStart < SampleTools::spectrumFrameSize)
+    {
+        setNotice(TRANS("Select a stretch of just the noise, a twentieth of a second or more, then press Noise profile."));
+        return;
+    }
+
+    juce::AudioBuffer<float> heard;
+
+    if (! clip->copySamples(selectionStart, selectionEnd - selectionStart, heard))
+        return;
+
+    noiseProfile = SampleTools::averageSpectrum(heard, 0, heard.getNumSamples());
+    noiseProfileRate = clip->getClipSampleRate();
+    profileButton.setOn(! noiseProfile.empty());
+    setNotice(TRANS("Noise profile taken from ") + juce::String((selectionEnd - selectionStart) / noiseProfileRate, 2)
+              + TRANS(" s. Now select what to clean, or nothing for all of it, and press Denoise."));
+    repaint();
+}
+
+void SampleEditorView::askForDenoise()
+{
+    refreshClipPointer();
+
+    if (clip == nullptr)
+        return;
+
+    if (noiseProfile.empty() || ! juce::approximatelyEqual(noiseProfileRate, clip->getClipSampleRate()))
+    {
+        setNotice(TRANS("Take a noise profile first: select a stretch of the noise alone and press Noise profile."));
+        return;
+    }
+
+    auto* window = new juce::AlertWindow(TRANS("Denoise"),
+                                         TRANS("Takes the noise profile out of ") + (hasSelection() ? TRANS("the selection.") : TRANS("all of it."))
+                                             + "\n" + TRANS("More reduction cleans more and can make the sound thin or watery."),
+                                         juce::MessageBoxIconType::NoIcon, this);
+    DJRLookAndFeel::makeRounded(*window, this);
+    window->addTextEditor("reduction", juce::String(lastDenoiseDb, 0), TRANS("Reduction in dB (6 to 40)"));
+    window->addButton(TRANS("Denoise"), 1, juce::KeyPress(juce::KeyPress::returnKey));
+    window->addButton(TRANS("Cancel"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+
+    window->enterModalState(true, juce::ModalCallbackFunction::create(
+        [safe = juce::Component::SafePointer<SampleEditorView>(this), window] (int result)
+        {
+            std::unique_ptr<juce::AlertWindow> owned(window);
+
+            if (result != 1 || safe == nullptr)
+                return;
+
+            const auto text = owned->getTextEditorContents("reduction");
+            const auto reduction = text.getDoubleValue();
+
+            if (! text.containsAnyOf("0123456789") || reduction < 6.0 || reduction > 40.0)
+            {
+                safe->setNotice(TRANS("Denoise needs a reduction between 6 and 40 dB."));
+                return;
+            }
+
+            safe->lastDenoiseDb = reduction;
+            const auto profile = safe->noiseProfile;
+            safe->applyBufferTool(TRANS("Denoise"), [profile, reduction] (juce::AudioBuffer<float>& audio)
+                                  {
+                                      SampleTools::reduceNoise(audio, 0, audio.getNumSamples(), profile, static_cast<float>(reduction));
+                                  });
+        }));
+}
+
+void SampleEditorView::drawSpectrum(juce::Graphics& g, juce::Rectangle<int> area) const
+{
+    if (! spectrumShown || clip == nullptr || ! g.clipRegionIntersects(area))
+        return;
+
+    int first = 0;
+    int length = 0;
+    getEditRange(first, length);
+    const std::weak_ptr<const juce::AudioBuffer<float>> now = clip->getSharedSamples();
+
+    if (first != spectrumFirst || length != spectrumLength || spectrumFor.owner_before(now) || now.owner_before(spectrumFor))
+    {
+        juce::AudioBuffer<float> heard;
+        spectrumCache = length >= SampleTools::spectrumFrameSize && clip->copySamples(first, length, heard)
+                            ? SampleTools::averageSpectrum(heard, 0, length)
+                            : std::vector<float>();
+        spectrumFirst = first;
+        spectrumLength = length;
+        spectrumFor = now;
+    }
+
+    auto panel = area.reduced(10).removeFromBottom(130).removeFromRight(340);
+    g.setColour(Style::root().withAlpha(0.88f));
+    g.fillRoundedRectangle(panel.toFloat(), 6.0f);
+    g.setColour(Style::chipBorder());
+    g.drawRoundedRectangle(panel.toFloat().reduced(0.5f), 6.0f, 1.0f);
+    g.setColour(Style::soft());
+    g.setFont(Style::sans(10.0f, 600));
+    g.drawText(TRANS("Spectrum") + (hasSelection() ? juce::String() : TRANS(" (all)")), panel.reduced(8, 4).removeFromTop(14),
+               juce::Justification::centredLeft, false);
+
+    const auto plot = panel.reduced(10, 22).withTrimmedBottom(10).toFloat();
+
+    if (spectrumCache.empty())
+    {
+        g.drawText(TRANS("Needs a twentieth of a second or more"), plot, juce::Justification::centred, false);
+        return;
+    }
+
+    const auto rate = clip->getClipSampleRate();
+    const auto lowHz = 20.0;
+    const auto highHz = juce::jmin(20000.0, rate * 0.5);
+    const auto curve = [&] (const std::vector<float>& bins, juce::Colour colour)
+    {
+        juce::Path path;
+        auto started = false;
+
+        for (int px = 0; px <= static_cast<int>(plot.getWidth()); ++px)
+        {
+            const auto hz = lowHz * std::pow(highHz / lowHz, px / juce::jmax(1.0f, plot.getWidth()));
+            const auto bin = juce::jlimit(1, static_cast<int>(bins.size()) - 1,
+                                          static_cast<int>(hz * SampleTools::spectrumFrameSize / rate));
+            const auto db = juce::Decibels::gainToDecibels(bins[static_cast<size_t>(bin)] / (SampleTools::spectrumFrameSize * 0.25f), -100.0f);
+            const auto y = plot.getBottom() - juce::jlimit(0.0f, 1.0f, (db + 100.0f) / 100.0f) * plot.getHeight();
+
+            if (! started)
+                path.startNewSubPath(plot.getX() + px, y);
+            else
+                path.lineTo(plot.getX() + px, y);
+
+            started = true;
+        }
+
+        g.setColour(colour);
+        g.strokePath(path, juce::PathStrokeType(1.5f));
+    };
+
+    if (! noiseProfile.empty() && juce::approximatelyEqual(noiseProfileRate, rate))
+        curve(noiseProfile, juce::Colour(0xff5cc8ff).withAlpha(0.7f));
+
+    curve(spectrumCache, Style::accent());
+
+    // A few landmarks along the bottom.
+    g.setColour(Style::soft().withAlpha(0.7f));
+    g.setFont(Style::mono(9.0f, 500));
+
+    for (const auto hz : { 100.0, 1000.0, 10000.0 })
+    {
+        if (hz > highHz)
+            continue;
+
+        const auto x = plot.getX() + static_cast<float>(std::log(hz / lowHz) / std::log(highHz / lowHz)) * plot.getWidth();
+        g.fillRect(x, plot.getY(), 1.0f, plot.getHeight());
+        g.drawText(hz >= 1000.0 ? juce::String(static_cast<int>(hz / 1000)) + "k" : juce::String(static_cast<int>(hz)),
+                   juce::Rectangle<float>(x + 2, plot.getBottom() - 12, 30, 11), juce::Justification::centredLeft, false);
+    }
+}
+
+void SampleEditorView::askForStretch()
+{
+    auto* window = new juce::AlertWindow(TRANS("Time stretch"),
+                                         (hasSelection() ? TRANS("Make the selection longer or shorter; the pitch stays.")
+                                                         : TRANS("Make all of it longer or shorter; the pitch stays."))
+                                             + "\n" + TRANS("200 is twice as long, 50 is half as long."),
+                                         juce::MessageBoxIconType::NoIcon, this);
+    DJRLookAndFeel::makeRounded(*window, this);
+    window->addTextEditor("percent", juce::String(lastStretchPercent, 1), TRANS("New length in percent (25 to 400)"));
+    window->addButton(TRANS("Stretch"), 1, juce::KeyPress(juce::KeyPress::returnKey));
+    window->addButton(TRANS("Cancel"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+
+    if (auto* editor = window->getTextEditor("percent"))
+        editor->selectAll();
+
+    window->enterModalState(true, juce::ModalCallbackFunction::create(
+        [safe = juce::Component::SafePointer<SampleEditorView>(this), window] (int result)
+        {
+            std::unique_ptr<juce::AlertWindow> owned(window);
+
+            if (result != 1 || safe == nullptr)
+                return;
+
+            const auto text = owned->getTextEditorContents("percent");
+            const auto percent = text.getDoubleValue();
+
+            if (! text.containsAnyOf("0123456789") || percent < 25.0 || percent > 400.0)
+            {
+                safe->setNotice(TRANS("Time stretch needs a percent between 25 and 400."));
+                return;
+            }
+
+            safe->lastStretchPercent = percent;
+            safe->applyTimeTool(false, percent / 100.0);
+        }));
+}
+
+void SampleEditorView::askForPitch()
+{
+    auto* window = new juce::AlertWindow(TRANS("Pitch shift"),
+                                         (hasSelection() ? TRANS("Move the selection up or down; the length stays.")
+                                                         : TRANS("Move all of it up or down; the length stays."))
+                                             + "\n" + TRANS("12 is an octave up, -12 an octave down; decimals are cents."),
+                                         juce::MessageBoxIconType::NoIcon, this);
+    DJRLookAndFeel::makeRounded(*window, this);
+    window->addTextEditor("semitones", (lastPitchSemitones > 0.0 ? "+" : "") + juce::String(lastPitchSemitones, 2),
+                          TRANS("Semitones (-24 to +24)"));
+    window->addButton(TRANS("Shift"), 1, juce::KeyPress(juce::KeyPress::returnKey));
+    window->addButton(TRANS("Cancel"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+
+    if (auto* editor = window->getTextEditor("semitones"))
+        editor->selectAll();
+
+    window->enterModalState(true, juce::ModalCallbackFunction::create(
+        [safe = juce::Component::SafePointer<SampleEditorView>(this), window] (int result)
+        {
+            std::unique_ptr<juce::AlertWindow> owned(window);
+
+            if (result != 1 || safe == nullptr)
+                return;
+
+            const auto text = owned->getTextEditorContents("semitones");
+            const auto semitones = text.getDoubleValue();
+
+            if (! text.containsAnyOf("0123456789") || std::abs(semitones) > 24.0 || std::abs(semitones) < 0.005)
+            {
+                safe->setNotice(TRANS("Pitch shift needs a number of semitones between -24 and +24."));
+                return;
+            }
+
+            safe->lastPitchSemitones = semitones;
+            safe->applyTimeTool(true, semitones);
+        }));
+}
+
 void SampleEditorView::askForNoise()
 {
     auto* window = new juce::AlertWindow(TRANS("Noise"),
@@ -3138,7 +4097,7 @@ void SampleEditorView::refreshButtons()
 
     for (auto* button : { &silenceButton, &insertSilenceButton, &normaliseButton, &reverseButton, &detectButton, &beatsButton, &chordsButton,
                           &exportButton, &amplifyButton, &fadeInButton, &fadeOutButton, &declickButton, &dcButton,
-                          &noiseButton, &playButton, &loopButton, &stopButton })
+                          &noiseButton, &gateButton, &denoiseButton, &profileButton, &spectrumButton, &pitchButton, &stretchButton, &regionButton, &sliceButton, &envelopeButton, &playButton, &loopButton, &stopButton })
         button->setEnabled(editable);
 
     const auto stereo = editable && clip->getNumSourceChannels() >= 2;
@@ -3184,6 +4143,15 @@ bool SampleEditorView::keyPressed(const juce::KeyPress& key)
 
     if (clip == nullptr || captureActive)
         return false;
+
+    if (envelopeMode != 0)
+    {
+        if (code == juce::KeyPress::returnKey)
+            return applyEnvelopeCurves(), true;
+
+        if (code == juce::KeyPress::escapeKey)
+            return setEnvelopeMode(0), true;
+    }
 
     // Undo and redo only for a host that keeps its own steps; otherwise the
     // keys go on to the app's.
@@ -3235,10 +4203,13 @@ bool SampleEditorView::keyPressed(const juce::KeyPress& key)
         {
             case 'n': return perform(Command::normalise), true;
             case 'g': return perform(Command::amplify), true;
+            case 'p': return perform(Command::pitchShift), true;
+            case 'e': return perform(Command::stretch), true;
             case 'r': return perform(Command::reverse), true;
             case 't': return perform(Command::trim) || hasSelection();
             case 's': return perform(Command::silence), true;
             case 'i': return perform(Command::insertSilence), true;
+            case 'm': return addRegionFromSelection(), true;
             case 'f': return perform(mods.isShiftDown() ? Command::fadeOut : Command::fadeIn), true;
             default: break;
         }
@@ -3283,6 +4254,7 @@ void SampleEditorView::detectTempoAndPitch()
     const auto pitchFound = pitchTexts(pitch);
     detectedPitchNote = pitchFound.note;
     detectedPitchDetail = pitchFound.detail;
+    detectedFor = clip->getSharedSamples();
 
     if (detectedTempo.isEmpty() && detectedKey.isEmpty() && detectedPitchNote.isEmpty())
     {
@@ -3379,6 +4351,7 @@ void SampleEditorView::detectBeatMarkers()
         beatMarkers.push_back(first + grid.getBeatPosition(i));
 
     beatMarkersFor = clip->getSharedSamples();
+    detectedFor = beatMarkersFor;
     detectedBpm = grid.bpm;
     detectedTempo = juce::String(grid.bpm, 1) + " BPM";
     setNotice(juce::String(count) + TRANS(" beats at ") + juce::String(grid.bpm, 1) + " BPM"
@@ -3442,6 +4415,125 @@ void SampleEditorView::drawBeatMarkers(juce::Graphics& g, juce::Rectangle<int> a
         g.setColour(Style::wave());
         g.drawText(text, flag.toNearestInt(), juce::Justification::centred, false);
     }
+}
+
+namespace
+{
+    bool sameBuffer(const std::weak_ptr<const juce::AudioBuffer<float>>& a, const std::shared_ptr<const juce::AudioBuffer<float>>& b)
+    {
+        const std::weak_ptr<const juce::AudioBuffer<float>> other = b;
+        return b != nullptr && ! a.owner_before(other) && ! other.owner_before(a);
+    }
+}
+
+std::unique_ptr<juce::XmlElement> SampleEditorView::exportMarks()
+{
+    refreshClipPointer();
+
+    if (clip == nullptr)
+        return nullptr;
+
+    auto marks = std::make_unique<juce::XmlElement>("Marks");
+    auto any = false;
+
+    if (beatMarkersCurrent())
+    {
+        juce::StringArray beats;
+
+        for (const auto beat : beatMarkers)
+            beats.add(juce::String(beat, 1));
+
+        marks->setAttribute("beats", beats.joinIntoString(" "));
+        any = true;
+    }
+
+    if (chordMarkersCurrent())
+    {
+        for (const auto& chord : chordMarkers)
+        {
+            auto* child = marks->createNewChildElement("Chord");
+            child->setAttribute("start", chord.start);
+            child->setAttribute("length", chord.length);
+            child->setAttribute("name", chord.name);
+        }
+
+        any = true;
+    }
+
+    if (regionsCurrent())
+    {
+        for (const auto& region : regions)
+        {
+            auto* child = marks->createNewChildElement("Region");
+            child->setAttribute("start", region.start);
+            child->setAttribute("end", region.end);
+            child->setAttribute("name", region.name);
+        }
+
+        any = true;
+    }
+
+    if (sameBuffer(detectedFor, clip->getSharedSamples())
+        && (detectedTempo.isNotEmpty() || detectedKey.isNotEmpty() || detectedPitchNote.isNotEmpty()))
+    {
+        marks->setAttribute("bpm", detectedBpm);
+        marks->setAttribute("tempo", detectedTempo);
+        marks->setAttribute("key", detectedKey);
+        marks->setAttribute("pitchNote", detectedPitchNote);
+        marks->setAttribute("pitchDetail", detectedPitchDetail);
+        any = true;
+    }
+
+    return any ? std::move(marks) : nullptr;
+}
+
+void SampleEditorView::importMarks(const juce::XmlElement& marks)
+{
+    refreshClipPointer();
+
+    if (clip == nullptr || ! marks.hasTagName("Marks"))
+        return;
+
+    const auto buffer = clip->getSharedSamples();
+
+    if (marks.hasAttribute("beats"))
+    {
+        beatMarkers.clear();
+
+        for (const auto& token : juce::StringArray::fromTokens(marks.getStringAttribute("beats"), " ", {}))
+            beatMarkers.push_back(token.getDoubleValue());
+
+        beatMarkersFor = buffer;
+    }
+
+    chordMarkers.clear();
+
+    for (const auto* child : marks.getChildWithTagNameIterator("Chord"))
+        chordMarkers.push_back({ child->getDoubleAttribute("start"), child->getDoubleAttribute("length"),
+                                 child->getStringAttribute("name") });
+
+    if (! chordMarkers.empty())
+        chordMarkersFor = buffer;
+
+    regions.clear();
+
+    for (const auto* child : marks.getChildWithTagNameIterator("Region"))
+        regions.push_back({ child->getDoubleAttribute("start"), child->getDoubleAttribute("end"), child->getStringAttribute("name") });
+
+    if (! regions.empty())
+        regionsFor = buffer;
+
+    if (marks.hasAttribute("tempo") || marks.hasAttribute("key") || marks.hasAttribute("pitchNote"))
+    {
+        detectedBpm = marks.getDoubleAttribute("bpm");
+        detectedTempo = marks.getStringAttribute("tempo");
+        detectedKey = marks.getStringAttribute("key");
+        detectedPitchNote = marks.getStringAttribute("pitchNote");
+        detectedPitchDetail = marks.getStringAttribute("pitchDetail");
+        detectedFor = buffer;
+    }
+
+    repaint();
 }
 
 bool SampleEditorView::chordMarkersCurrent() const
