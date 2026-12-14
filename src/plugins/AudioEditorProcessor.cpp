@@ -119,7 +119,7 @@ namespace
             addAndMakeVisible(view);
             // The design's size: its toolbar, strip and bars, with room for
             // the waveform between them.
-            setSize(1000, 540);
+            setSize(1000, 576);
             followTooltipPreference();
 
             // Ten a second is enough to read a timer by and slow enough that
