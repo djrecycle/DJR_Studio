@@ -85,6 +85,24 @@ public:
         hidden rather than offered and then doing nothing.
     */
     bool canSendToPlaylist() const noexcept;
+
+    /** A region written out as a file of its own, and where it sat in the
+        audio relative to the first region - so a chopped loop can be laid back
+        out as it was. */
+    struct RegionFile
+    {
+        juce::File file;
+        double offsetSeconds = 0.0;
+        juce::String name;
+    };
+
+    /** Told the files of the regions that were sent, or why there are none;
+        `toSampler` says where they were meant to go. */
+    void setSendRegionsCallback(std::function<void(const std::vector<RegionFile>&, bool, const juce::String&)> callback);
+    bool canSendRegions() const noexcept { return sendRegionsCallback != nullptr; }
+    /** Writes each region marked in the window to its own file in the working
+        folder and hands them to the callback. */
+    void sendRegions(bool toSampler);
     /** Writes what is being edited to the working folder and hands it over. */
     void sendToPlaylist();
     /** Where a drag off the editor's send button was let go.
@@ -318,6 +336,7 @@ private:
     */
     bool audioNeedsWriting = false;
     std::function<void(const juce::File&, const juce::String&)> sendToPlaylistCallback;
+    std::function<void(const std::vector<RegionFile>&, bool, const juce::String&)> sendRegionsCallback;
     std::function<void(juce::Point<int>, const std::function<juce::File()>&)> dropAtCallback;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AudioEditorProcessor)

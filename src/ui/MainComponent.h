@@ -147,6 +147,7 @@ private:
     void setCountInBars(int bars);
     void collectRecordedNotes();
     /** Decodes `file` and drops it on `trackIndex` at `startBeat`. */
+    void sendRegionsToSampler(const std::vector<AudioEditorProcessor::RegionFile>& files);
     bool addAudioClipToTrack(int trackIndex, const juce::File& file, double startBeat,
                              AudioClip::Marks marks = {});
     /** Gives the built-in editor the two things only the host knows: which

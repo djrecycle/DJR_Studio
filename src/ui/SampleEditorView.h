@@ -99,6 +99,8 @@ public:
     void setLoadCallback(std::function<void()> onLoad);
     /** Turns on the button that hands the edited audio back to the timeline. */
     void setSendCallback(std::function<void()> onSend);
+    /** Asked to send the marked regions on, to the playlist or to a sampler. */
+    void setSendRegionsCallback(std::function<void(bool toSampler)> callback);
     /** Where a drag off that button was let go, in screen coordinates.
 
         Clicking sends the audio where the host decides; dragging lets the
@@ -209,7 +211,9 @@ public:
         cut, copy, paste, remove, trim, silence, insertSilence, normalise, reverse,
         selectAll, zoomToSelection, play, stop,
         // Tools: on the selection, or all of it. Amplify and noise ask first.
-        amplify, fadeIn, fadeOut, declick, removeDc, swapChannels, mono, noise
+        amplify, fadeIn, fadeOut, declick, removeDc, swapChannels, mono, noise,
+        // Ask first, and change the length (stretch) or the pitch.
+        stretch, pitchShift
     };
     /** Does `command` as its button or key would. False when it had nothing
         to do - nothing selected to cut, nothing copied to paste. */
@@ -265,7 +269,29 @@ private:
     void timerCallback() override;
     bool applyEdit(AudioClip::SampleEdit edit, const AudioClip::EditParams& params = AudioClip::EditParams());
     /** The small dialogs Amplify and Noise ask with. */
+    // Noise tools: a gate, a spectral denoise from a profile of the noise alone, and a spectrum.
+    void askForGate();
+    void askForDenoise();
+    void captureNoiseProfile();
+    /** Runs `tool` over a copy of the edit range and puts the result back, same length. */
+    bool applyBufferTool(const juce::String& name, const std::function<void(juce::AudioBuffer<float>&)>& tool);
+    void drawSpectrum(juce::Graphics& g, juce::Rectangle<int> area) const;
+    std::vector<float> noiseProfile;
+    double noiseProfileRate = 0.0;
+    bool spectrumShown = false;
+    double lastGateDb = -45.0;
+    double lastDenoiseDb = 18.0;
+    /** The spectrum drawn last, kept while the audio and the range stay the same. */
+    mutable std::vector<float> spectrumCache;
+    mutable std::weak_ptr<const juce::AudioBuffer<float>> spectrumFor;
+    mutable int spectrumFirst = -1, spectrumLength = -1;
     void askForAmplify();
+    void askForStretch();
+    void askForPitch();
+    /** Replaces the edit range with its stretched or pitch-shifted self. */
+    void applyTimeTool(bool pitch, double amount);
+    double lastStretchPercent = 200.0;
+    double lastPitchSemitones = 2.0;
     void askForNoise();
     /** A splice under `name`: snapshot, splice, write the audio out if there
         is a folder for it, tell the host. */
@@ -310,6 +336,18 @@ private:
     void hideDetectCard();
     void layoutDetectCard();
 public:
+    /** A named stretch of the audio, in source samples: a slice of a loop, a
+        take, a part to send somewhere on its own. */
+    struct Region
+    {
+        double start = 0.0;
+        double end = 0.0;
+        juce::String name;
+    };
+
+    /** The regions marked on the audio now on screen, in order. */
+    std::vector<Region> getRegions() const;
+
     /** What the detectors found about the audio on screen - beats, chords and
         the tempo, key and pitch in the strip - as XML, or null when there is
         nothing current to keep. Parts that belong to audio since edited are
@@ -337,6 +375,21 @@ private:
     void pressEnvelope(const juce::MouseEvent& event);
     void dragEnvelope(const juce::MouseEvent& event);
     void drawEnvelope(juce::Graphics& g, juce::Rectangle<int> area) const;
+    // Regions: marked by hand from a selection, or cut by Slice at the onsets.
+    std::vector<Region> regions;
+    std::weak_ptr<const juce::AudioBuffer<float>> regionsFor;
+    /** How readily Slice takes a soft hit: 0 only the plain ones to 3 nearly all. */
+    int sliceSensitivity = 1;
+    bool regionsCurrent() const;
+    std::function<void(bool)> sendRegionsCallback;
+    void addRegionFromSelection();
+    void sliceAudio();
+    void deleteRegion(size_t index);
+    void renameRegion(size_t index);
+    void drawRegions(juce::Graphics& g, juce::Rectangle<int> area) const;
+    /** The region whose strip is under the point, or -1. */
+    int regionStripAt(juce::Point<int> where) const;
+    bool pressRegion(const juce::MouseEvent& event);
     bool beatMarkersCurrent() const;
     void clearBeatMarkers();
     void drawBeatMarkers(juce::Graphics& g, juce::Rectangle<int> area) const;
@@ -446,6 +499,12 @@ private:
     EditorButton insertSilenceButton { "Insert silence", Kind::chip, Glyph::insertSilence };
     EditorButton dcButton { "Center", Kind::chip, Glyph::dcCenter };
     EditorButton noiseButton { "Noise", Kind::chip, Glyph::noise };
+    EditorButton gateButton { "Gate", Kind::chip, Glyph::gate };
+    EditorButton denoiseButton { "Denoise", Kind::chip, Glyph::denoise };
+    EditorButton profileButton { "Noise profile", Kind::chip, Glyph::noiseProfile };
+    EditorButton spectrumButton { "Spectrum", Kind::chip, Glyph::spectrum };
+    EditorButton regionButton { "Region", Kind::chip, Glyph::region };
+    EditorButton sliceButton { "Slice", Kind::chip, Glyph::slice };
     EditorButton envelopeButton { "Envelope", Kind::chip, Glyph::envelope };
     EditorButton envelopeApplyButton { "Apply", Kind::pill, Glyph::none, "Apply" };
     EditorButton envelopeCancelButton { "Cancel", Kind::pill, Glyph::none, "Cancel" };

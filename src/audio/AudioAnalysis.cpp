@@ -344,6 +344,83 @@ namespace
     }
 }
 
+std::vector<double> AudioAnalysis::detectSlices(const juce::AudioBuffer<float>& audio, int numSamples, double sampleRate,
+                                                double sensitivity)
+{
+    std::vector<double> onsets;
+    const auto length = juce::jlimit(0, audio.getNumSamples(), numSamples);
+    const auto hop = juce::jmax(1, juce::roundToInt(beatHopSeconds * sampleRate));
+
+    if (sampleRate <= 0.0 || length < hop * 8)
+        return onsets;
+
+    const auto envelope = onsetEnvelope(toMono(audio, length), hop);
+    const auto count = static_cast<int>(envelope.size());
+    const auto peak = *std::max_element(envelope.begin(), envelope.end());
+
+    if (count < 8 || peak <= 0.0)
+        return onsets;
+
+    const auto eagerness = juce::jlimit(0.0, 1.0, sensitivity);
+    // Standard deviations above the surroundings a peak has to stand.
+    const auto spread = 3.0 - 2.2 * eagerness;
+    // And never less than this share of the loudest onset: a noise floor
+    // that wobbles is not a hit, however quiet its surroundings.
+    const auto floorLevel = peak * (0.30 - 0.22 * eagerness);
+    const auto window = juce::jmax(2, juce::roundToInt(0.5 / beatHopSeconds));
+    const auto minimumGap = juce::jmax(1, juce::roundToInt(0.06 / beatHopSeconds));
+    auto lastHop = -minimumGap;
+
+    for (int h = 1; h + 1 < count; ++h)
+    {
+        const auto value = envelope[static_cast<size_t>(h)];
+
+        if (value < envelope[static_cast<size_t>(h - 1)] || value <= envelope[static_cast<size_t>(h + 1)] || value < floorLevel)
+            continue;
+
+        const auto from = juce::jmax(0, h - window);
+        const auto to = juce::jmin(count, h + window + 1);
+        auto sum = 0.0, squares = 0.0;
+
+        for (int i = from; i < to; ++i)
+        {
+            sum += envelope[static_cast<size_t>(i)];
+            squares += envelope[static_cast<size_t>(i)] * envelope[static_cast<size_t>(i)];
+        }
+
+        const auto n = static_cast<double>(to - from);
+        const auto mean = sum / n;
+        const auto deviation = std::sqrt(juce::jmax(0.0, squares / n - mean * mean));
+
+        if (value < mean + spread * deviation)
+            continue;
+
+        // The onset began a hop before the envelope peaked.
+        const auto position = static_cast<double>(juce::jmax(0, h - 1)) * hop;
+
+        if (h - lastHop < minimumGap)
+        {
+            // Two peaks too close: the louder one is the hit.
+            if (! onsets.empty() && value > envelope[static_cast<size_t>(lastHop)])
+            {
+                onsets.back() = position;
+                lastHop = h;
+            }
+
+            continue;
+        }
+
+        onsets.push_back(position);
+        lastHop = h;
+    }
+
+    // The very start is not an onset worth listing.
+    if (! onsets.empty() && onsets.front() < hop * 2.0)
+        onsets.erase(onsets.begin());
+
+    return onsets;
+}
+
 AudioAnalysis::BeatGrid AudioAnalysis::detectBeats(const juce::AudioBuffer<float>& audio,
                                                    int numSamples,
                                                    double sampleRate)

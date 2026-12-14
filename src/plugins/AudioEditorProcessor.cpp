@@ -101,6 +101,9 @@ namespace
             if (processor.canSendToPlaylist())
                 view.setSendCallback([this] { processor.sendToPlaylist(); });
 
+            if (processor.canSendRegions())
+                view.setSendRegionsCallback([this] (bool toSampler) { processor.sendRegions(toSampler); });
+
             view.setDropAtCallback([this] (juce::Point<int> screenPosition)
             {
                 processor.dropOnPlaylistAt(screenPosition);
@@ -1084,6 +1087,68 @@ juce::String AudioEditorProcessor::writeEditedAudioTo(const juce::File& file)
         return error.isNotEmpty() ? error : TRANS("Writing the audio failed.");
 
     return {};
+}
+
+void AudioEditorProcessor::setSendRegionsCallback(std::function<void(const std::vector<RegionFile>&, bool, const juce::String&)> callback)
+{
+    sendRegionsCallback = std::move(callback);
+}
+
+void AudioEditorProcessor::sendRegions(bool toSampler)
+{
+    if (sendRegionsCallback == nullptr)
+        return;
+
+    if (capturedClip == nullptr || capture.isCapturing())
+    {
+        sendRegionsCallback({}, toSampler, TRANS("There is nothing to send yet."));
+        return;
+    }
+
+    // Asked of the window, which is where the regions live.
+    if (marksProvider != nullptr)
+        storeMarks(marksProvider());
+
+    const auto saved = getCurrentMarks();
+    const auto rate = capturedClip->getClipSampleRate();
+    std::vector<RegionFile> files;
+    juce::String error;
+
+    if (saved != nullptr && rate > 0.0)
+    {
+        const auto base = editedName.isNotEmpty() ? juce::File::createLegalFileName(editedName) : juce::String("capture");
+        auto firstStart = -1.0;
+        auto number = 0;
+
+        for (const auto* child : saved->getChildWithTagNameIterator("Region"))
+        {
+            const auto start = juce::roundToInt(child->getDoubleAttribute("start"));
+            const auto length = juce::roundToInt(child->getDoubleAttribute("end")) - start;
+            juce::AudioBuffer<float> piece;
+
+            if (length <= 0 || ! capturedClip->copySamples(start, length, piece))
+                continue;
+
+            if (firstStart < 0.0)
+                firstStart = start;
+
+            const auto name = child->getStringAttribute("name").isNotEmpty() ? child->getStringAttribute("name")
+                                                                             : "Region " + juce::String(++number);
+            const auto file = getWorkingFolder().getChildFile(base + " - " + juce::File::createLegalFileName(name) + ".wav")
+                                  .getNonexistentSibling();
+            error = SampleTools::writeAudioFile(piece, rate, file, audioFormats, 24);
+
+            if (error.isNotEmpty())
+                break;
+
+            files.push_back({ file, (start - firstStart) / rate, name });
+        }
+    }
+
+    if (error.isEmpty() && files.empty())
+        error = TRANS("Mark some regions first: select a stretch and press M, or use Slice.");
+
+    sendRegionsCallback(error.isEmpty() ? files : std::vector<RegionFile>(), toSampler, error);
 }
 
 void AudioEditorProcessor::sendToPlaylist()

@@ -97,6 +97,19 @@ namespace AudioAnalysis
     */
     BeatGrid detectBeats(const juce::AudioBuffer<float>& audio, int numSamples, double sampleRate);
 
+    /** Where the audio starts something new - a drum hit, a plucked note, a
+        syllable: the onsets, in samples from the start, in order. For cutting
+        a loop into slices.
+
+        The same onset envelope as detectBeats, then each peak that stands
+        clear of its own surroundings (a half second either side) counts, no
+        two closer than 60 milliseconds. `sensitivity` 0 to 1: low keeps only
+        the hits that stand out plainly, high takes in softer ones too. The
+        start of the audio is not listed; the caller adds it.
+    */
+    std::vector<double> detectSlices(const juce::AudioBuffer<float>& audio, int numSamples, double sampleRate,
+                                     double sensitivity);
+
     /** The tempo between 60 and 200 BPM that best explains where the onsets are.
 
         The same search as detectBeats, with only the tempo kept.

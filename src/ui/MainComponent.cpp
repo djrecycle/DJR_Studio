@@ -3630,6 +3630,29 @@ void MainComponent::prepareBuiltInEditor(juce::AudioPluginInstance& plugin, int 
     if (editor == nullptr)
         return;
 
+    editor->setSendRegionsCallback([this, trackIndex] (const std::vector<AudioEditorProcessor::RegionFile>& files,
+                                                       bool toSampler, const juce::String& error)
+    {
+        if (files.empty())
+        {
+            setStatusMessage(error.isNotEmpty() ? error : TRANS("Nothing was sent."));
+            return;
+        }
+
+        if (toSampler)
+        {
+            sendRegionsToSampler(files);
+            return;
+        }
+
+        // Back where they were, from the playhead on: the chopped loop plays as it did.
+        const auto startBeat = audioEngine.getTransport().getPositionBeats();
+        const auto beatsPerSecond = audioEngine.getTransport().getTempoBpm() / 60.0;
+
+        for (const auto& region : files)
+            addAudioClipToTrack(trackIndex, region.file, startBeat + region.offsetSeconds * beatsPerSecond);
+    });
+
     // "Record when: on play" waits for this transport.
     editor->setTransport(&audioEngine.getTransport());
 
@@ -4554,6 +4577,49 @@ void MainComponent::autoAddMidiSamplerToTrack(int trackIndex, bool drums)
             markDirty();
             synchroniseProjectState();
         });
+}
+
+void MainComponent::sendRegionsToSampler(const std::vector<AudioEditorProcessor::RegionFile>& files)
+{
+    // The selected track's sampler if it has one, else the first one there is.
+    MidiSamplerProcessor* target = nullptr;
+    const auto selected = sessionState.getSelectedTrack();
+
+    for (int pass = 0; pass < 2 && target == nullptr; ++pass)
+    {
+        for (int i = 0; i < audioEngine.getMixer().getNumTracks() && target == nullptr; ++i)
+        {
+            if (pass == 0 && i != selected)
+                continue;
+
+            if (auto* track = getTrack(i))
+                target = dynamic_cast<MidiSamplerProcessor*>(track->getInstrument());
+        }
+    }
+
+    if (target == nullptr)
+    {
+        setStatusMessage(TRANS("There is no sampler to send to: add a MIDI track with a sampler first."));
+        return;
+    }
+
+    auto loaded = 0;
+
+    for (size_t i = 0; i < files.size() && loaded < MidiSamplerProcessor::numPads; ++i)
+    {
+        const auto problem = target->loadSampleIntoPad(loaded, files[i].file);
+
+        if (problem.isNotEmpty())
+        {
+            setStatusMessage(problem);
+            return;
+        }
+
+        ++loaded;
+    }
+
+    markDirty();
+    setStatusMessage(juce::String(loaded) + TRANS(" regions are on the sampler's pads, from the first one."));
 }
 
 void MainComponent::populateStarterKit(MidiSamplerProcessor& sampler, const juce::String& trackName)

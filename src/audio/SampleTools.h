@@ -44,6 +44,37 @@ bool envelopeChanges(const Envelope& envelope, float neutral);
     all; a mono buffer has nothing to pan and takes the volume alone. */
 void applyEnvelope(juce::AudioBuffer<float>& audio, int first, int length, const Envelope& volume, const Envelope& pan);
 
+/** The audio `factor` times as long, at the same pitch (2 doubles the length,
+    0.5 halves it). Too short to window - under about 90 ms - comes back as it
+    was. */
+juce::AudioBuffer<float> stretchTime(const juce::AudioBuffer<float>& audio, double factor);
+/** The audio `semitones` higher (lower when negative; fractions are cents),
+    at the same length: read faster or slower, which moves the pitch and the
+    length together, then stretched back to the length it had. */
+juce::AudioBuffer<float> shiftPitch(const juce::AudioBuffer<float>& audio, double semitones);
+
+/** How the spectrum tools window the audio: this many samples a frame. */
+constexpr int spectrumFrameSize = 2048;
+
+/** The average loudness of each frequency in the stretch: spectrumFrameSize / 2 + 1
+    magnitudes, bin k at k * sampleRate / spectrumFrameSize Hz, up to about
+    sixty Hann-windowed frames spread across it, channels averaged. Empty when
+    the stretch is shorter than one frame. */
+std::vector<float> averageSpectrum(const juce::AudioBuffer<float>& audio, int first, int length);
+
+/** Closes the gate - turns the sound down by `rangeDb` - wherever it stays
+    quieter than `thresholdDb` (dBFS peak). Opens in 2 ms, holds 30 ms, closes
+    over 120 ms, so a note's tail is not chopped and the gate does not chatter.
+    Both channels follow the louder, so the stereo image does not wander. */
+void noiseGate(juce::AudioBuffer<float>& audio, int first, int length, float thresholdDb, float rangeDb, double sampleRate);
+
+/** Takes the noise out: `profile` (averageSpectrum of a stretch of the noise
+    alone) is taken off every frame's spectrum, turning what is left down to
+    at most `reductionDb` below. Overlapping Hann frames, so the seams do not
+    show. A guess at what is noise and what is not, and it will take some of the
+    sound with it when they overlap in frequency. */
+void reduceNoise(juce::AudioBuffer<float>& audio, int first, int length, const std::vector<float>& profile, float reductionDb);
+
 /** Whether any channel's average over the stretch sits measurably off zero. */
 bool hasDcOffset(const juce::AudioBuffer<float>& audio, int first, int length);
 /** Moves each channel so its average over the stretch is zero. */
