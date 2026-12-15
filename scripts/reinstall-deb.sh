@@ -4,7 +4,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 BUILD_TYPE="${BUILD_TYPE:-Release}"
-JOBS="${JOBS:-$(nproc)}"
+# Not nproc: on this 4-thread laptop with 7.6 GB, -j4 and up has let systemd-oomd kill
+# the whole terminal tab mid-build. 3 is the most that has been safe; JOBS=2 is
+# the safer choice with other heavy applications open.
+JOBS="${JOBS:-3}"
 CONFIG_DIR_LOWER="$(printf '%s' "${BUILD_TYPE}" | tr '[:upper:]' '[:lower:]')"
 BUILD_DIR="${REPO_ROOT}/build-${CONFIG_DIR_LOWER}"
 JUCE_SOURCE_DIR=""
