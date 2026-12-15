@@ -124,6 +124,7 @@ target_compile_definitions(djr_studio_engine_tests
         JUCE_ALSA=1
         JUCE_JACK=0
         JUCE_USE_CURL=0
+        JUCE_USE_MP3AUDIOFORMAT=1
         JUCE_WEB_BROWSER=0)
 
 target_compile_options(djr_studio_engine_tests PRIVATE

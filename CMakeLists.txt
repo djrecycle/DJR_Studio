@@ -289,6 +289,9 @@ target_compile_definitions(djr_studio
         # patchbay (qjackctl included) shows this name to the user too.
         JUCE_JACK_CLIENT_NAME="DJR_Studio"
         JUCE_USE_CURL=1
+        # Reading .mp3 files (JUCE's own decoder; it is off unless asked for). Writing
+        # them is not part of it: that needs an encoder this app does not ship.
+        JUCE_USE_MP3AUDIOFORMAT=1
         JUCE_WEB_BROWSER=0)
 
 target_compile_options(djr_studio PRIVATE
