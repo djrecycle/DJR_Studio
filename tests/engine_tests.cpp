@@ -2,6 +2,8 @@
 // driven by hand so the assertions are deterministic.
 
 #include "app/AutoSave.h"
+#include "app/CrashRecovery.h"
+#include "project/ProjectManager.h"
 #include "project/Sessions.h"
 #include "utils/FileUtils.h"
 #include "app/Settings.h"
@@ -2745,6 +2747,51 @@ int main()
         cap.drain();
         check(! cap.isCapturing() && cap.hasReachedLimit(), "take length: the take stops by itself when its length is up");
         check(cap.getNumCapturedSamples() == 150, "take length: counted from where the take began, so appending adds exactly that much");
+    }
+
+    // --- Crash recovery: a copy of unsaved work, found again after a crash --
+    {
+        const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("djr-recovery-test");
+        folder.deleteRecursively();
+        const auto original = folder.getChildFile("projects").getChildFile("Song.djrs");
+
+        djr::ProjectManager manager;
+        manager.getProject().tempo = 133.0;
+        manager.getProject().projectFile = original;
+        juce::String error;
+        const auto copy = djr::CrashRecovery::snapshotFor(folder, original);
+        folder.createDirectory();
+        check(manager.saveSnapshot(copy, error) && copy.existsAsFile(), "recovery: a copy of the project is written");
+        check(manager.getProject().projectFile == original, "recovery: writing a copy does not make it the project's file");
+        check(! original.existsAsFile(), "recovery: and does not touch the project file itself");
+        check(djr::CrashRecovery::writeNote(folder, original), "recovery: the copy is labelled with its project");
+
+        // A project never saved has a copy too.
+        const auto lonely = djr::CrashRecovery::snapshotFor(folder, juce::File());
+        check(manager.saveSnapshot(lonely, error) && djr::CrashRecovery::writeNote(folder, juce::File()),
+              "recovery: so does a project that was never saved");
+        check(lonely != copy, "recovery: and the two do not share a file");
+
+        const auto found = djr::CrashRecovery::find(folder);
+        auto foundSong = false;
+        auto foundLonely = false;
+
+        for (const auto& entry : found)
+        {
+            foundSong = foundSong || (entry.original == original && entry.snapshot == copy);
+            foundLonely = foundLonely || (entry.original == juce::File() && entry.snapshot == lonely);
+        }
+
+        check(found.size() == 2 && foundSong && foundLonely, "recovery: after a crash both are found, with what they are copies of");
+
+        djr::ProjectManager reopened;
+        check(reopened.loadProject(copy, error) && std::abs(reopened.getProject().tempo - 133.0) < 1.0e-9,
+              "recovery: the copy opens with the work in it");
+
+        djr::CrashRecovery::discard(folder, original);
+        check(! copy.existsAsFile() && djr::CrashRecovery::find(folder).size() == 1,
+              "recovery: saving throws the copy away, and only that project's");
+        folder.deleteRecursively();
     }
 
     // --- Audio editor: beats, chords and tempo survive a save and reopen -----

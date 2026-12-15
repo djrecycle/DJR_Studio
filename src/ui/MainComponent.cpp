@@ -1,5 +1,7 @@
 #include "MainComponent.h"
 
+#include <limits>
+
 #include "plugins/LoadablePluginFile.h"
 #include "project/DrumsMigration.h"
 
@@ -1768,6 +1770,7 @@ void MainComponent::timerCallback()
     collectRecordedNotes();
     updateSettledState();
     runAutoSave();
+    runRecoverySnapshot();
     preferencesDialog.refreshInputMeter();
 
     // A close that came while the project was still loading: once it is whole,
@@ -2175,6 +2178,8 @@ bool MainComponent::writeProjectTo(const juce::File& file, juce::String& error)
     projectDirty = false;
     projectFileTime = file.getLastModificationTime();
     savedContentHash = projectManager.getProject().getContentHash();
+    // Saved: nothing is left that a copy would be for.
+    discardRecoveryFor(file);
     lastAutoSaveCheck = juce::Time::getMillisecondCounter();
     lastAutoSaveVerdict = AutoSave::Verdict::wait;
     refreshProjectInfo();
@@ -2323,7 +2328,10 @@ void MainComponent::updateSettledState()
 
     refreshProjectInfo();
 
-    if (! sessionIsNew && ! std::exchange(drumsMigrationAsked, true))
+    // After a crash, that first: the drums question waits for the next time.
+    if (! recoveryOffered)
+        offerRecovery();
+    else if (! sessionIsNew && ! std::exchange(drumsMigrationAsked, true))
         offerDrumsMigration();
 
     // The window takes the keyboard when it opens, and keeps it to itself: the
@@ -2477,6 +2485,122 @@ void MainComponent::runAutoSave()
     setStatusMessage(TRANS("Auto-save paused: ") + reason);
 }
 
+void MainComponent::discardRecoveryFor(const juce::File& original)
+{
+    const auto folder = CrashRecovery::defaultFolder();
+    CrashRecovery::discard(folder, original);
+    CrashRecovery::discard(folder, juce::File());
+
+    if (recoveryWritten)
+        CrashRecovery::discard(folder, recoveryOf);
+
+    recoveryWritten = false;
+}
+
+void MainComponent::runRecoverySnapshot()
+{
+    const auto now = juce::Time::getMillisecondCounter();
+
+    if (now - lastRecoveryCheck < static_cast<juce::uint32>(AutoSave::intervalSeconds) * 1000u)
+        return;
+
+    // Not while the project is half loaded, or something is being dragged:
+    // a copy of that is worse than none. Asked again on the next tick.
+    if (! sessionSettled || ! recoveryOffered
+        || audioEngine.getTransport().isRecording() || waitingForCountIn || closePromptOpen
+        || juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0
+        || juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown())
+        return;
+
+    lastRecoveryCheck = now;
+    const auto folder = CrashRecovery::defaultFolder();
+    const auto original = projectManager.getProject().projectFile;
+
+    if (! hasUnsavedChanges())
+    {
+        if (recoveryWritten)
+            CrashRecovery::discard(folder, recoveryOf);
+
+        recoveryWritten = false;
+        return;
+    }
+
+    // Saved under another name since the last copy: that one is of nothing now.
+    if (recoveryWritten && recoveryOf != original)
+        CrashRecovery::discard(folder, recoveryOf);
+
+    juce::String error;
+    const auto file = CrashRecovery::snapshotFor(folder, original);
+
+    if (folder.createDirectory() && projectManager.saveSnapshot(file, error) && CrashRecovery::writeNote(folder, original))
+    {
+        recoveryOf = original;
+        recoveryWritten = true;
+    }
+}
+
+void MainComponent::offerRecovery()
+{
+    const auto entries = CrashRecovery::find(CrashRecovery::defaultFolder());
+
+    if (entries.empty())
+    {
+        recoveryOffered = true;
+        return;
+    }
+
+    const auto& entry = entries.front();
+    const auto name = entry.original != juce::File() ? entry.original.getFileName() : TRANS("an unsaved project");
+
+    const auto options = juce::MessageBoxOptions::makeOptionsOkCancel(
+        juce::MessageBoxIconType::QuestionIcon,
+        TRANS("Recover your work?"),
+        TRANS("DJR_Studio did not close properly last time. A copy of ") + name + TRANS(" from ")
+            + entry.time.formatted("%d %b %Y, %H:%M") + TRANS(" was kept.\n\n"
+              "Recover opens that copy, as unsaved changes. Discard throws it away."),
+        TRANS("Recover"),
+        TRANS("Discard"));
+
+    juce::AlertWindow::showAsync(options, [safe = juce::Component::SafePointer<MainComponent>(this), entry] (int result)
+    {
+        if (safe == nullptr)
+            return;
+
+        if (result != 0)
+        {
+            safe->recoverFrom(entry);
+            return;
+        }
+
+        CrashRecovery::discard(CrashRecovery::defaultFolder(), entry);
+        // The next one, if the crash left several.
+        safe->offerRecovery();
+    });
+}
+
+void MainComponent::recoverFrom(const CrashRecovery::Entry& entry)
+{
+    juce::String error;
+
+    if (! projectManager.loadProject(entry.snapshot, error))
+    {
+        showError(TRANS("Recovery failed"), error);
+        // Left where it is: it can be tried again, or by hand.
+        recoveryOffered = true;
+        return;
+    }
+
+    // It is the project it was a copy of, with changes that are not saved.
+    projectManager.getProject().projectFile = entry.original;
+    leaveCurrentSession();
+    hashBeforeMigration = std::numeric_limits<juce::int64>::min();
+    beginProjectLoad();
+    recoveryOffered = true;
+    projectFileTime = entry.original.existsAsFile() ? entry.original.getLastModificationTime() : juce::Time();
+    projectDirty = true;
+    setStatusMessage(TRANS("Recovered. Save to keep it."));
+}
+
 void MainComponent::toggleAutoSave()
 {
     autoSaveOn = ! autoSaveOn;
@@ -2525,6 +2649,9 @@ void MainComponent::askToSaveBeforeClosing()
 {
     const auto close = [this]
     {
+        // Saved, or given up on: either way, nothing to bring back.
+        discardRecoveryFor(projectManager.getProject().projectFile);
+
         if (auto callback = std::exchange(pendingClose, nullptr))
             callback();
     };
@@ -4129,6 +4256,23 @@ void MainComponent::renamePattern(int patternIndex)
     if (! juce::isPositiveAndBelow(patternIndex, SessionState::maxPatterns))
         return;
 
+    const auto apply = [this, patternIndex] (const juce::String& name)
+    {
+        // An empty name is how you go back to the "PAT n" default.
+        editHistory.pushSnapshot(TRANS("Rename pattern"));
+        sessionState.setPatternName(patternIndex, name);
+        refreshPatternName();
+        arrangementView.repaint();
+        markDirty();
+        setStatusMessage("Pattern: " + sessionState.getPatternName(patternIndex));
+    };
+
+    // Where the name is shown, when it is: no window in the way of the roll.
+    // Another pattern than the one on screen has no name badge to type in.
+    if (patternIndex == sessionState.getActivePattern()
+        && editorPanel.beginPatternRename(sessionState.getPatternName(patternIndex), apply))
+        return;
+
     auto* window = new juce::AlertWindow(TRANS("Rename pattern"),
                                          TRANS("Name for PAT ") + juce::String(patternIndex + 1) + ":",
                                          juce::AlertWindow::NoIcon);
@@ -4139,20 +4283,12 @@ void MainComponent::renamePattern(int patternIndex)
     window->addButton(TRANS("Cancel"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
 
     window->enterModalState(true,
-        juce::ModalCallbackFunction::create([this, patternIndex, window] (int result)
+        juce::ModalCallbackFunction::create([apply, window] (int result)
         {
             std::unique_ptr<juce::AlertWindow> owned(window);
 
-            if (result != 1)
-                return;
-
-            // An empty name is how you go back to the "PAT n" default.
-            editHistory.pushSnapshot(TRANS("Rename pattern"));
-            sessionState.setPatternName(patternIndex, owned->getTextEditorContents("name"));
-            refreshPatternName();
-            arrangementView.repaint();
-            markDirty();
-            setStatusMessage("Pattern: " + sessionState.getPatternName(patternIndex));
+            if (result == 1)
+                apply(owned->getTextEditorContents("name"));
         }),
         false);
 }

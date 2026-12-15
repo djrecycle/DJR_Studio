@@ -21,9 +21,11 @@ public:
 
     /** Shows itself with `name` selected, ready to be typed over. `onNewName`
         is called at most once, with a name that is not empty and not the one
-        it started with - never when the edit is cancelled.
+        it started with - never when the edit is cancelled. With `allowEmpty`
+        an empty name is passed on too: for names that have a default to go back to.
     */
-    void begin(const juce::String& name, std::function<void(const juce::String& newName)> onNewName);
+    void begin(const juce::String& name, std::function<void(const juce::String& newName)> onNewName,
+               bool allowEmpty = false);
     /** Ends the edit, keeping what was typed or not. Does nothing when idle. */
     void finish(bool keep);
     bool isEditing() const noexcept { return editing; }
@@ -51,6 +53,7 @@ private:
     juce::String originalName;
     std::function<void(const juce::String&)> callback;
     bool editing = false;
+    bool emptyAllowed = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(TrackNameEditor)
 };

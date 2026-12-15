@@ -9,6 +9,7 @@
 #include "EditorPanel.h"
 #include "InsertChainPanel.h"
 #include "app/AutoSave.h"
+#include "app/CrashRecovery.h"
 #include "app/SessionWindow.h"
 #include "app/UserPreferences.h"
 #include "SampleEditorView.h"
@@ -249,6 +250,13 @@ private:
     bool hasUnsavedChanges();
     void refreshProjectInfo();
     void runAutoSave();
+    /** Keeps a copy of unsaved work apart from the project file, for after a
+        crash (see CrashRecovery), and removes it when there is nothing unsaved. */
+    void runRecoverySnapshot();
+    /** At the first start the project is whole: asks about each copy left behind. */
+    void offerRecovery();
+    void recoverFrom(const CrashRecovery::Entry& entry);
+    void discardRecoveryFor(const juce::File& original);
     void toggleAutoSave();
     void askToSaveBeforeClosing();
     /** Plugins the project has that the session does not, for whatever reason. */
@@ -495,6 +503,11 @@ private:
 
     bool autoSaveOn = true;
     juce::uint32 lastAutoSaveCheck = 0;
+    juce::uint32 lastRecoveryCheck = 0;
+    bool recoveryOffered = false;
+    /** Whose copy is kept now, so it can be removed when that project is saved under another name. */
+    juce::File recoveryOf;
+    bool recoveryWritten = false;
     /** So a reason auto-save is paused is reported once, not every minute. */
     AutoSave::Verdict lastAutoSaveVerdict = AutoSave::Verdict::wait;
     /** The file on disk as this session last read or wrote it. */
