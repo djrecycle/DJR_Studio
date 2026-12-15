@@ -110,6 +110,30 @@ namespace AudioAnalysis
     std::vector<double> detectSlices(const juce::AudioBuffer<float>& audio, int numSamples, double sampleRate,
                                      double sensitivity);
 
+    /** One note heard in a single melodic line. */
+    struct Note
+    {
+        /** Samples from the start of the audio. */
+        double startSamples = 0.0;
+        double lengthSamples = 0.0;
+        /** MIDI note number, 60 the middle C. */
+        int midi = 60;
+        /** 0.3 to 1, from how loud it was against the loudest in the audio. */
+        float velocity = 0.8f;
+    };
+
+    /** The notes of a single melodic line - a voice, a bass, a lead - as
+        pitch, start and length. One note at a time: chords and busy mixes
+        come out as whatever the strongest pitch was, which is rarely a tune.
+
+        The pitch is followed every ten milliseconds (a normalised
+        autocorrelation on a lowered-rate copy, 60 Hz to 1.2 kHz), smoothed, and
+        cut into notes where it moves by more than a semitone, where it goes
+        quiet, or where the level jumps again at the same pitch. Anything
+        shorter than 60 ms is dropped.
+    */
+    std::vector<Note> detectNotes(const juce::AudioBuffer<float>& audio, int numSamples, double sampleRate);
+
     /** The tempo between 60 and 200 BPM that best explains where the onsets are.
 
         The same search as detectBeats, with only the tempo kept.

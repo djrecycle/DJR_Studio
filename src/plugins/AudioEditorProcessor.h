@@ -1,5 +1,6 @@
 #pragma once
 
+#include "audio/AudioAnalysis.h"
 #include "audio/AudioClip.h"
 #include "audio/Transport.h"
 #include "recording/SampleCapture.h"
@@ -100,6 +101,14 @@ public:
         `toSampler` says where they were meant to go. */
     void setSendRegionsCallback(std::function<void(const std::vector<RegionFile>&, bool, const juce::String&)> callback);
     bool canSendRegions() const noexcept { return sendRegionsCallback != nullptr; }
+    /** Told the notes the window heard in the audio (see SampleEditorView::setNotesCallback). */
+    void setNotesCallback(std::function<void(const std::vector<AudioAnalysis::Note>&, double, const juce::String&)> callback) { notesCallback = std::move(callback); }
+    bool canSendNotes() const noexcept { return notesCallback != nullptr; }
+    void sendNotes(const std::vector<AudioAnalysis::Note>& notes, double rate, const juce::String& name)
+    {
+        if (notesCallback != nullptr)
+            notesCallback(notes, rate, name);
+    }
     /** Writes each region marked in the window to its own file in the working
         folder and hands them to the callback. */
     void sendRegions(bool toSampler);
@@ -337,6 +346,7 @@ private:
     bool audioNeedsWriting = false;
     std::function<void(const juce::File&, const juce::String&)> sendToPlaylistCallback;
     std::function<void(const std::vector<RegionFile>&, bool, const juce::String&)> sendRegionsCallback;
+    std::function<void(const std::vector<AudioAnalysis::Note>&, double, const juce::String&)> notesCallback;
     std::function<void(juce::Point<int>, const std::function<juce::File()>&)> dropAtCallback;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AudioEditorProcessor)

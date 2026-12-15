@@ -3,6 +3,7 @@
 #include "AudioEditorStyle.h"
 #include "UiControls.h"
 
+#include "audio/AudioAnalysis.h"
 #include "audio/AudioClip.h"
 #include "audio/PeakSummary.h"
 #include "audio/SampleTools.h"
@@ -99,6 +100,9 @@ public:
     void setLoadCallback(std::function<void()> onLoad);
     /** Turns on the button that hands the edited audio back to the timeline. */
     void setSendCallback(std::function<void()> onSend);
+    /** Told the notes heard in the audio, to be put in the piano roll: the notes,
+        the sample rate they are counted in, and what the audio is called. */
+    void setNotesCallback(std::function<void(const std::vector<AudioAnalysis::Note>&, double, const juce::String&)> callback);
     /** Asked to send the marked regions on, to the playlist or to a sampler. */
     void setSendRegionsCallback(std::function<void(bool toSampler)> callback);
     /** Where a drag off that button was let go, in screen coordinates.
@@ -381,6 +385,8 @@ private:
     /** How readily Slice takes a soft hit: 0 only the plain ones to 3 nearly all. */
     int sliceSensitivity = 1;
     bool regionsCurrent() const;
+    std::function<void(const std::vector<AudioAnalysis::Note>&, double, const juce::String&)> notesCallback;
+    void audioToNotes();
     std::function<void(bool)> sendRegionsCallback;
     void addRegionFromSelection();
     void sliceAudio();
@@ -503,6 +509,7 @@ private:
     EditorButton denoiseButton { "Denoise", Kind::chip, Glyph::denoise };
     EditorButton profileButton { "Noise profile", Kind::chip, Glyph::noiseProfile };
     EditorButton spectrumButton { "Spectrum", Kind::chip, Glyph::spectrum };
+    EditorButton notesButton { "To notes", Kind::chip, Glyph::toNotes };
     EditorButton regionButton { "Region", Kind::chip, Glyph::region };
     EditorButton sliceButton { "Slice", Kind::chip, Glyph::slice };
     EditorButton envelopeButton { "Envelope", Kind::chip, Glyph::envelope };
