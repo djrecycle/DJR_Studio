@@ -73,14 +73,26 @@ echo "[DJR_Studio] Install ulang package..."
 # password right now (cached credentials or NOPASSWD). Otherwise stop here
 # with the package built and the one command still left to run.
 if [[ -t 0 ]] || sudo -n true 2>/dev/null; then
-    sudo apt install -y "${PACKAGE_PATH}"
+    # --reinstall: a rebuilt package keeps the version number (1.5.0 again), and
+    # without it apt may take "same version" to mean "nothing to do".
+    sudo apt install --reinstall -y "${PACKAGE_PATH}"
 else
     echo "[DJR_Studio] Paket sudah jadi, tapi BELUM di-install: sudo butuh terminal untuk password."
     echo "[DJR_Studio] Jalankan perintah ini di terminal (mis. Konsole):"
     echo
-    echo "    sudo apt install -y \"${PACKAGE_PATH}\""
+    echo "    sudo apt install --reinstall -y \"${PACKAGE_PATH}\""
     echo
     exit 0
 fi
 
-echo "[DJR_Studio] Selesai. Jalankan dengan command: djr_studio"
+# Say whether it really took: the binary on the system has to be the one in
+# the package. Anything else - a password not given, apt skipping it - leaves
+# the old app running and looks exactly like a bug in the new one.
+if dpkg-deb --fsys-tarfile "${PACKAGE_PATH}" 2>/dev/null | tar -xO ./usr/bin/djr_studio 2>/dev/null | cmp -s - /usr/bin/djr_studio; then
+    echo "[DJR_Studio] Selesai: /usr/bin/djr_studio sama dengan paket yang baru dibuat."
+    echo "[DJR_Studio] Tutup app sampai benar-benar keluar, lalu jalankan lagi: djr_studio"
+else
+    echo "[DJR_Studio] GAGAL: /usr/bin/djr_studio BEDA dari paket yang baru dibuat - app yang jalan masih versi lama." >&2
+    echo "[DJR_Studio] Coba di terminal: sudo apt install --reinstall -y \"${PACKAGE_PATH}\"" >&2
+    exit 1
+fi
