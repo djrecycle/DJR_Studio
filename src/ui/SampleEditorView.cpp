@@ -709,7 +709,7 @@ juce::Array<juce::Button*> SampleEditorView::allButtons()
 {
     return { &recordButton, &modeButton, &appendButton, &lengthButton, &clearButton, &loadButton, &exportButton, &sendButton,
              &playButton, &stopButton, &loopButton, &undoButton, &redoButton, &cutButton, &copyButton, &pasteButton,
-             &deleteButton, &trimButton, &silenceButton, &insertSilenceButton, &dcButton, &noiseButton, &gateButton, &denoiseButton, &profileButton, &spectrumButton, &regionButton, &sliceButton, &envelopeButton, &envelopeApplyButton, &envelopeCancelButton, &detectButton, &beatsButton, &chordsButton,
+             &deleteButton, &trimButton, &silenceButton, &insertSilenceButton, &dcButton, &noiseButton, &gateButton, &denoiseButton, &profileButton, &spectrumButton, &notesButton, &regionButton, &sliceButton, &envelopeButton, &envelopeApplyButton, &envelopeCancelButton, &detectButton, &beatsButton, &chordsButton,
              &normaliseButton, &amplifyButton, &reverseButton, &fadeInButton, &fadeOutButton, &pitchButton,
              &stretchButton, &swapButton, &monoButton, &declickButton, &snapButton, &zoomSelectionButton,
              &zoomOutButton, &zoomInButton, &fitButton };
@@ -745,6 +745,7 @@ SampleEditorView::SampleEditorView()
     tip(insertSilenceButton, TRANS("Insert silence"), "I");
     tip(dcButton, TRANS("Center: remove a DC offset"));
     tip(noiseButton, TRANS("Noise: white or pink"));
+    tip(notesButton, TRANS("To notes: the melody in the audio, as notes in a new piano roll track"));
     tip(regionButton, TRANS("Region: mark the selection as a region you can pick, rename and send"), "M");
     tip(sliceButton, TRANS("Slice: cut at every hit into regions. Right-click for how readily"));
     tip(gateButton, TRANS("Noise gate: silences what stays below a level"));
@@ -962,6 +963,51 @@ void SampleEditorView::setCaptureCallbacks(std::function<void()> onToggleCapture
         button->setVisible(captureControlsVisible);
 
     resized();
+}
+
+void SampleEditorView::setNotesCallback(std::function<void(const std::vector<AudioAnalysis::Note>&, double, const juce::String&)> callback)
+{
+    notesCallback = std::move(callback);
+    notesButton.setVisible(notesCallback != nullptr);
+    resized();
+}
+
+void SampleEditorView::audioToNotes()
+{
+    refreshClipPointer();
+
+    if (clip == nullptr || captureActive || ! notesCallback)
+        return;
+
+    int first = 0;
+    int length = 0;
+    getEditRange(first, length);
+    const auto rate = clip->getClipSampleRate();
+
+    // Listening to a song takes seconds; a minute and a half is a phrase, and
+    // a longer stretch is better chosen than cut off without being asked.
+    const auto cap = juce::roundToInt(rate * 90.0);
+    const auto capped = length > cap;
+    length = juce::jmin(length, cap);
+    juce::AudioBuffer<float> heard;
+
+    if (length <= 0 || ! clip->copySamples(first, length, heard))
+    {
+        setNotice(TRANS("That audio could not be read."));
+        return;
+    }
+
+    const auto notes = AudioAnalysis::detectNotes(heard, length, rate);
+
+    if (notes.empty())
+    {
+        setNotice(TRANS("No single melody stood out. This works on one voice or one instrument at a time."));
+        return;
+    }
+
+    notesCallback(notes, rate, clip->getName());
+    setNotice(juce::String(static_cast<int>(notes.size())) + TRANS(" notes sent to a new track")
+              + (capped ? TRANS(" (the first 90 s: select a part for another)") : juce::String()));
 }
 
 void SampleEditorView::setSendRegionsCallback(std::function<void(bool toSampler)> callback)
@@ -1356,7 +1402,7 @@ void SampleEditorView::resized()
                                                 &envelopeButton },
                                               gridX, rowAt(1), 3, 26));
     toolsEnd = juce::jmax(toolsEnd, layoutRow({ &gateButton, &denoiseButton, &profileButton, nullptr, &beatsButton, &chordsButton, nullptr,
-                                                &regionButton, &sliceButton },
+                                                &regionButton, &sliceButton, nullptr, &notesButton },
                                               gridX, rowAt(2), 3, 26));
 
     // The meter, on the right, where there is one.
@@ -2548,6 +2594,8 @@ void SampleEditorView::buttonClicked(juce::Button* button)
         perform(Command::pitchShift);
     else if (button == &stretchButton)
         perform(Command::stretch);
+    else if (button == &notesButton)
+        audioToNotes();
     else if (button == &regionButton)
         addRegionFromSelection();
     else if (button == &sliceButton)
@@ -4104,7 +4152,7 @@ void SampleEditorView::refreshButtons()
 
     for (auto* button : { &silenceButton, &insertSilenceButton, &normaliseButton, &reverseButton, &detectButton, &beatsButton, &chordsButton,
                           &exportButton, &amplifyButton, &fadeInButton, &fadeOutButton, &declickButton, &dcButton,
-                          &noiseButton, &gateButton, &denoiseButton, &profileButton, &spectrumButton, &pitchButton, &stretchButton, &regionButton, &sliceButton, &envelopeButton, &playButton, &loopButton, &stopButton })
+                          &noiseButton, &gateButton, &denoiseButton, &profileButton, &spectrumButton, &pitchButton, &stretchButton, &notesButton, &regionButton, &sliceButton, &envelopeButton, &playButton, &loopButton, &stopButton })
         button->setEnabled(editable);
 
     const auto stereo = editable && clip->getNumSourceChannels() >= 2;

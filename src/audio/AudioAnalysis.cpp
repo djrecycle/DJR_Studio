@@ -344,6 +344,266 @@ namespace
     }
 }
 
+std::vector<AudioAnalysis::Note> AudioAnalysis::detectNotes(const juce::AudioBuffer<float>& audio, int numSamples,
+                                                            double sampleRate)
+{
+    std::vector<Note> notes;
+    const auto length = juce::jlimit(0, audio.getNumSamples(), numSamples);
+
+    if (sampleRate <= 0.0 || length < static_cast<int>(sampleRate * 0.1))
+        return notes;
+
+    // A copy at about 11 kHz: a note's period is still a few dozen samples and
+    // the work per frame is a sixteenth of what the full rate would cost.
+    const auto step = juce::jmax(1, juce::roundToInt(sampleRate / 11025.0));
+    const auto rate = sampleRate / step;
+    const auto mono = toMono(audio, length);
+    std::vector<float> low(mono.size() / static_cast<size_t>(step));
+
+    for (size_t i = 0; i < low.size(); ++i)
+    {
+        auto sum = 0.0f;
+
+        for (int k = 0; k < step; ++k)
+            sum += mono[i * static_cast<size_t>(step) + static_cast<size_t>(k)];
+
+        low[i] = sum / static_cast<float>(step);
+    }
+
+    const auto window = 768;
+    const auto hop = juce::jmax(1, juce::roundToInt(rate * 0.010));
+    const auto minLag = juce::jmax(3, static_cast<int>(rate / 1200.0));
+    const auto maxLag = juce::jmin(window / 2, static_cast<int>(rate / 60.0));
+    const auto frames = (static_cast<int>(low.size()) - window) / hop;
+
+    if (frames < 8 || maxLag <= minLag)
+        return notes;
+
+    struct Frame
+    {
+        float level = 0.0f;
+        float pitch = -1.0f;   // MIDI, fractional; -1 when unvoiced
+    };
+
+    std::vector<Frame> track(static_cast<size_t>(frames));
+    auto loudest = 0.0f;
+
+    for (int f = 0; f < frames; ++f)
+    {
+        const auto* x = low.data() + static_cast<size_t>(f) * static_cast<size_t>(hop);
+        auto energy = 0.0;
+
+        for (int i = 0; i < window; ++i)
+            energy += static_cast<double>(x[i]) * x[i];
+
+        track[static_cast<size_t>(f)].level = static_cast<float>(std::sqrt(energy / window));
+        loudest = juce::jmax(loudest, track[static_cast<size_t>(f)].level);
+    }
+
+    if (loudest <= 1.0e-5f)
+        return notes;
+
+    // Quieter than this is not a note: 36 dB under the loudest, and never hiss.
+    const auto floorLevel = juce::jmax(loudest * 0.016f, 1.0e-4f);
+    std::vector<double> score(static_cast<size_t>(maxLag + 2));
+
+    for (int f = 0; f < frames; ++f)
+    {
+        auto& frame = track[static_cast<size_t>(f)];
+
+        if (frame.level < floorLevel)
+            continue;
+
+        const auto* x = low.data() + static_cast<size_t>(f) * static_cast<size_t>(hop);
+        const auto half = window / 2;
+        auto energyHead = 0.0;
+
+        for (int i = 0; i < half; ++i)
+            energyHead += static_cast<double>(x[i]) * x[i];
+
+        auto best = 0.0;
+
+        for (int lag = minLag; lag <= maxLag; ++lag)
+        {
+            auto correlation = 0.0, energyLag = 0.0;
+
+            for (int i = 0; i < half; ++i)
+            {
+                correlation += static_cast<double>(x[i]) * x[i + lag];
+                energyLag += static_cast<double>(x[i + lag]) * x[i + lag];
+            }
+
+            const auto value = energyHead > 1.0e-12 && energyLag > 1.0e-12 ? correlation / std::sqrt(energyHead * energyLag) : 0.0;
+            score[static_cast<size_t>(lag)] = value;
+            best = juce::jmax(best, value);
+        }
+
+        if (best < 0.7)
+            continue;
+
+        // The shortest lag that is nearly as good as the best, and a peak: a
+        // note also correlates with itself at twice its period, and that is
+        // the octave error to stay clear of.
+        auto chosen = 0;
+
+        for (int lag = minLag + 1; lag < maxLag; ++lag)
+        {
+            const auto here = score[static_cast<size_t>(lag)];
+
+            if (here >= 0.9 * best && here >= score[static_cast<size_t>(lag - 1)] && here > score[static_cast<size_t>(lag + 1)])
+            {
+                chosen = lag;
+                break;
+            }
+        }
+
+        if (chosen == 0)
+            continue;
+
+        // A parabola through the peak and its neighbours: a lag between two
+        // samples, which at a thousand hertz is the difference of a semitone.
+        const auto a = score[static_cast<size_t>(chosen - 1)], b = score[static_cast<size_t>(chosen)], c = score[static_cast<size_t>(chosen + 1)];
+        const auto denominator = a - 2.0 * b + c;
+        const auto shift = std::abs(denominator) > 1.0e-9 ? 0.5 * (a - c) / denominator : 0.0;
+        const auto frequency = rate / (chosen + juce::jlimit(-0.5, 0.5, shift));
+        frame.pitch = static_cast<float>(69.0 + 12.0 * std::log2(frequency / 440.0));
+    }
+
+    // Median of five, so one stray frame does not split a note.
+    auto smooth = track;
+
+    for (int f = 2; f + 2 < frames; ++f)
+    {
+        std::vector<float> near;
+
+        for (int k = -2; k <= 2; ++k)
+            if (track[static_cast<size_t>(f + k)].pitch >= 0.0f)
+                near.push_back(track[static_cast<size_t>(f + k)].pitch);
+
+        if (track[static_cast<size_t>(f)].pitch >= 0.0f && near.size() >= 3)
+        {
+            std::nth_element(near.begin(), near.begin() + static_cast<std::ptrdiff_t>(near.size() / 2), near.end());
+            smooth[static_cast<size_t>(f)].pitch = near[near.size() / 2];
+        }
+    }
+
+    // Cut into notes.
+    const auto frameSamples = static_cast<double>(hop) * step;
+    // A frame looks seventy milliseconds ahead, so it hears a note a little
+    // before the note is there; this puts it back where the ear puts it.
+    const auto lookAhead = window / 4.0 * step;
+    std::vector<float> pitches, deviants;
+    auto startFrame = -1;
+    auto peakLevel = 0.0f;
+    auto gapRun = 0;
+
+    const auto close = [&] (int endFrame)
+    {
+        if (startFrame >= 0)
+        {
+            const auto frameCount = endFrame - startFrame;
+
+            if (frameCount >= 6 && ! pitches.empty())
+            {
+                std::nth_element(pitches.begin(), pitches.begin() + static_cast<std::ptrdiff_t>(pitches.size() / 2), pitches.end());
+                Note note;
+                note.startSamples = startFrame * frameSamples + lookAhead;
+                note.lengthSamples = frameCount * frameSamples;
+                note.midi = juce::jlimit(0, 127, juce::roundToInt(pitches[pitches.size() / 2]));
+                note.velocity = juce::jlimit(0.3f, 1.0f, 0.3f + 0.7f * (peakLevel / loudest));
+                notes.push_back(note);
+            }
+        }
+
+        startFrame = -1;
+        pitches.clear();
+        deviants.clear();
+        peakLevel = 0.0f;
+    };
+
+    const auto begin = [&] (int frame, float pitch, float level)
+    {
+        startFrame = frame;
+        pitches = { pitch };
+        deviants.clear();
+        peakLevel = level;
+    };
+
+    for (int f = 0; f < frames; ++f)
+    {
+        const auto pitch = smooth[static_cast<size_t>(f)].pitch;
+        const auto level = smooth[static_cast<size_t>(f)].level;
+
+        if (pitch < 0.0f)
+        {
+            // Three frames with nothing pitched end it; fewer are a dropout.
+            if (startFrame >= 0 && ++gapRun >= 3)
+                close(f - gapRun + 1);
+
+            continue;
+        }
+
+        gapRun = 0;
+
+        if (startFrame < 0)
+        {
+            begin(f, pitch, level);
+            continue;
+        }
+
+        auto now = pitches;
+        std::nth_element(now.begin(), now.begin() + static_cast<std::ptrdiff_t>(now.size() / 2), now.end());
+        const auto centre = now[now.size() / 2];
+
+        // The same key struck again: the level climbs well above what it had
+        // fallen to while the pitch stays. Compared with the lowest of the last
+        // six frames, since the frame's own window smears the rise over seventy
+        // milliseconds.
+        auto lowest = level;
+
+        for (int k = 1; k <= 6 && f - k >= 0; ++k)
+            lowest = juce::jmin(lowest, smooth[static_cast<size_t>(f - k)].level);
+
+        if (std::abs(pitch - centre) <= 0.75f && lowest > 0.0f && level > 1.6f * lowest && f - startFrame > 8)
+        {
+            // The rise is seen about four frames before the strike itself.
+            const auto at = juce::jmin(frames - 1, f + 3);
+            close(at);
+            begin(at, pitch, level);
+            continue;
+        }
+
+        if (std::abs(pitch - centre) > 0.75f)
+        {
+            deviants.push_back(pitch);
+
+            // Three frames away from where the note was: a new note began at
+            // the first of them.
+            if (deviants.size() >= 3)
+            {
+                const auto from = f - static_cast<int>(deviants.size()) + 1;
+                const auto moved = deviants;
+                close(from);
+                startFrame = from;
+                pitches = moved;
+                deviants.clear();
+                peakLevel = level;
+            }
+
+            continue;
+        }
+
+        // Back on pitch: whatever strayed was noise inside the note.
+        pitches.insert(pitches.end(), deviants.begin(), deviants.end());
+        deviants.clear();
+        pitches.push_back(pitch);
+        peakLevel = juce::jmax(peakLevel, level);
+    }
+
+    close(frames);
+    return notes;
+}
+
 std::vector<double> AudioAnalysis::detectSlices(const juce::AudioBuffer<float>& audio, int numSamples, double sampleRate,
                                                 double sensitivity)
 {

@@ -267,6 +267,9 @@ private:
         so nothing already written is ever overwritten.
     */
     void importMidiFile(const juce::File& file);
+    /** Puts the notes heard in some audio on a new MIDI track, from the start
+        of the pattern, with a sampler so they can be heard at once. */
+    void addDetectedNotes(const std::vector<AudioAnalysis::Note>& notes, double sampleRate, const juce::String& name);
     /** Writes every unmuted MIDI track to a .mid file: the song as laid out
         on the playlist in song mode, the active pattern in pattern mode.
     */

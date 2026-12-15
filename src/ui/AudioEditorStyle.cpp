@@ -107,6 +107,8 @@ namespace
             case G::denoise:       return { "M12 3v5M12 16v5M3 12h5M16 12h5M6 6l3 3M15 15l3 3M6 18l3-3M15 9l3-3", false };
             case G::noiseProfile:  return { "M3 12h3l2-6 3 12 3-9 2 3h5", false };
             case G::spectrum:      return { "M5 20V13M9 20V6M13 20V10M17 20V4M21 20V12", false };
+            // Not in the design: the bars of a piano roll.
+            case G::toNotes:       return { "M3 6h8M9 11h11M5 16h7M14 16h6", false };
             case G::none:
             default:               return { "", false };
         }

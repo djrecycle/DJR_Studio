@@ -2734,6 +2734,56 @@ void MainComponent::importMidiFile(const juce::File& file)
     setStatusMessage(message);
 }
 
+void MainComponent::addDetectedNotes(const std::vector<AudioAnalysis::Note>& notes, double sampleRate, const juce::String& name)
+{
+    if (notes.empty() || sampleRate <= 0.0)
+        return;
+
+    const auto beatsPerSecond = audioEngine.getTransport().getTempoBpm() / 60.0;
+    const auto barBeats = audioEngine.getTransport().getBeatsPerBar();
+    const auto pattern = sessionState.getActivePattern();
+    juce::Array<MidiNote> converted;
+    auto last = 0.0;
+
+    for (const auto& heard : notes)
+    {
+        MidiNote note;
+        note.pitch = juce::jlimit(0, 127, heard.midi);
+        note.velocity = heard.velocity;
+        note.startBeat = heard.startSamples / sampleRate * beatsPerSecond;
+        note.lengthBeats = juce::jmax(0.05, heard.lengthSamples / sampleRate * beatsPerSecond);
+        last = juce::jmax(last, note.startBeat + note.lengthBeats);
+        converted.add(note);
+    }
+
+    editHistory.pushSnapshot(TRANS("Audio to notes"));
+    auto& mixer = audioEngine.getMixer();
+    auto* added = dynamic_cast<MidiTrack*>(mixer.addTrack(std::make_unique<MidiTrack>(name + " " + TRANS("notes"))));
+
+    if (added == nullptr)
+    {
+        showError(TRANS("Audio to notes"), TRANS("The mixer is full - no more tracks can be added."));
+        return;
+    }
+
+    const auto index = mixer.indexOf(added);
+    added->setActivePattern(pattern);
+    added->getClip(pattern).setNotes(converted);
+
+    PatternPlacement placement;
+    placement.patternIndex = pattern;
+    placement.startBeat = 0.0;
+    placement.lengthBeats = juce::jmax(barBeats, std::ceil(last / barBeats) * barBeats);
+    added->addPlacement(placement);
+
+    autoAddMidiSamplerToTrack(index, false);
+    arrangementView.notifyTrackListChanged();
+    selectTrack(index);
+    pianoRollModel.sendChangeMessage();
+    markDirty();
+    setStatusMessage(juce::String(converted.size()) + TRANS(" notes from the audio -> ") + added->getName());
+}
+
 void MainComponent::exportMidi()
 {
     auto& mixer = audioEngine.getMixer();
@@ -3651,6 +3701,11 @@ void MainComponent::prepareBuiltInEditor(juce::AudioPluginInstance& plugin, int 
 
         for (const auto& region : files)
             addAudioClipToTrack(trackIndex, region.file, startBeat + region.offsetSeconds * beatsPerSecond);
+    });
+
+    editor->setNotesCallback([this] (const std::vector<AudioAnalysis::Note>& notes, double rate, const juce::String& name)
+    {
+        addDetectedNotes(notes, rate, name);
     });
 
     // "Record when: on play" waits for this transport.

@@ -2544,6 +2544,59 @@ int main()
         check(down.getNumSamples() == length && std::abs(frequencyOf(down) - 220.0) < 15.0, "pitch: twelve down halves it");
     }
 
+    // --- Audio editor: a melody becomes notes ---------------------------------
+    {
+        constexpr double rate = 44100.0;
+        constexpr int length = static_cast<int>(rate * 2.4);
+        juce::AudioBuffer<float> melody(2, length);
+        melody.clear();
+
+        struct Heard { double from, to, hz; };
+        const Heard heard[] { { 0.0, 0.4, 440.0 }, { 0.5, 0.9, 523.25 }, { 0.9, 1.3, 659.26 },
+                              { 1.4, 1.7, 392.0 }, { 1.7, 2.0, 392.0 } };
+
+        for (const auto& note : heard)
+        {
+            const auto first = static_cast<int>(note.from * rate);
+            const auto last = static_cast<int>(note.to * rate);
+
+            for (int i = first; i < last; ++i)
+            {
+                const auto t = static_cast<double>(i - first) / rate;
+                // A struck tone: it begins loud and dies away - which is what makes the same pitch twice two notes.
+                const auto level = 0.6f * static_cast<float>(std::exp(-t * 2.5));
+                const auto phase = juce::MathConstants<double>::twoPi * note.hz * i / rate;
+                const auto value = level * static_cast<float>(std::sin(phase) + 0.3 * std::sin(2.0 * phase));
+
+                for (int channel = 0; channel < 2; ++channel)
+                    melody.setSample(channel, i, value);
+            }
+        }
+
+        const auto found = djr::AudioAnalysis::detectNotes(melody, length, rate);
+        const int expected[] { 69, 72, 76, 67, 67 };
+        auto right = found.size() == 5;
+
+        for (size_t i = 0; i < found.size() && i < 5 && right; ++i)
+            right = found[i].midi == expected[i] && std::abs(found[i].startSamples / rate - heard[i].from) < 0.05
+                    && std::abs((found[i].startSamples + found[i].lengthSamples) / rate - heard[i].to) < 0.08;
+
+        if (! right)
+            for (const auto& note : found)
+                std::fprintf(stderr, "  heard: midi %d from %.3f to %.3f s, velocity %.2f\n", note.midi, note.startSamples / rate,
+                             (note.startSamples + note.lengthSamples) / rate, static_cast<double>(note.velocity));
+
+        check(right, "notes: five struck notes come out as five - pitch, start and end, including the same pitch twice");
+
+        juce::AudioBuffer<float> hiss(1, length);
+        juce::Random random(3);
+
+        for (int i = 0; i < length; ++i)
+            hiss.setSample(0, i, 0.2f * (random.nextFloat() * 2.0f - 1.0f));
+
+        check(djr::AudioAnalysis::detectNotes(hiss, length, rate).empty(), "notes: noise has no notes");
+    }
+
     // --- Audio editor: slicing at the hits -----------------------------------
     {
         constexpr double rate = 44100.0;

@@ -104,6 +104,10 @@ namespace
             if (processor.canSendRegions())
                 view.setSendRegionsCallback([this] (bool toSampler) { processor.sendRegions(toSampler); });
 
+            if (processor.canSendNotes())
+                view.setNotesCallback([this] (const std::vector<AudioAnalysis::Note>& notes, double rate, const juce::String& name)
+                                      { processor.sendNotes(notes, rate, name); });
+
             view.setDropAtCallback([this] (juce::Point<int> screenPosition)
             {
                 processor.dropOnPlaylistAt(screenPosition);
