@@ -2,6 +2,7 @@
 // driven by hand so the assertions are deterministic.
 
 #include "app/AutoSave.h"
+#include "mp3_fixture.h"
 #include "app/CrashRecovery.h"
 #include "project/ProjectManager.h"
 #include "project/Sessions.h"
@@ -2830,6 +2831,48 @@ int main()
         check(back != nullptr && back->getStringAttribute("beats") == "0.0 2400.0"
                   && back->getStringAttribute("tempo") == "120.0 BPM",
               "marks: written into the project and read back after reopening");
+        folder.deleteRecursively();
+    }
+
+    // --- MP3 files can be read ------------------------------------------------
+    {
+        const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("djr-mp3-test");
+        folder.deleteRecursively();
+        folder.createDirectory();
+        const auto file = folder.getChildFile("sine.mp3");
+        check(file.replaceWithData(sine440Mp3, sizeof(sine440Mp3)), "mp3: the test file is written");
+
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
+        check(reader != nullptr, "mp3: a reader is made for an .mp3 file");
+
+        if (reader != nullptr)
+        {
+            check(std::abs(reader->sampleRate - 44100.0) < 1.0, "mp3: at its own sample rate");
+            // An encoder pads both ends, so the length is near 0.6 s, not exact.
+            check(reader->lengthInSamples > 22000 && reader->lengthInSamples < 32000, "mp3: about the length that was encoded");
+
+            juce::AudioBuffer<float> audio(1, static_cast<int>(reader->lengthInSamples));
+            reader->read(&audio, 0, audio.getNumSamples(), 0, true, true);
+
+            // Pitch by counting rising zero crossings in the steady middle.
+            const auto from = audio.getNumSamples() / 4;
+            const auto to = audio.getNumSamples() * 3 / 4;
+            auto crossings = 0;
+
+            for (int i = from + 1; i < to; ++i)
+                if (audio.getSample(0, i - 1) < 0.0f && audio.getSample(0, i) >= 0.0f)
+                    ++crossings;
+
+            const auto hertz = crossings / (static_cast<double>(to - from) / 44100.0);
+            check(std::abs(hertz - 440.0) < 15.0, "mp3: and it decodes to the tone that was encoded");
+        }
+
+        // The audio editor's own Load goes through the same formats.
+        djr::AudioEditorProcessor editor;
+        editor.setWorkingFolder(folder);
+        check(editor.loadFile(file).isEmpty() && editor.getEditedClip() != nullptr, "mp3: the audio editor loads it");
         folder.deleteRecursively();
     }
 
