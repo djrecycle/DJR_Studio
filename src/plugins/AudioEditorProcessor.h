@@ -186,6 +186,10 @@ public:
         window that drew them may be closed, or the app, by the time they are
         wanted again. The provider asks the open window for the latest; it is
         cleared when that window goes. */
+    /** Told the marks a restored state brings, for a window that was already
+        up when it arrived (a window starts empty, and would otherwise save
+        its emptiness over them). */
+    void setMarksConsumer(std::function<void(const juce::XmlElement&)> consumer) { marksConsumer = std::move(consumer); }
     void setMarksProvider(std::function<std::unique_ptr<juce::XmlElement>()> provider);
     void storeMarks(std::unique_ptr<juce::XmlElement> marks);
     /** The beats and chords as they are now, in seconds from the start of the
@@ -320,6 +324,7 @@ private:
 
     SampleCapture capture;
     std::function<std::unique_ptr<juce::XmlElement>()> marksProvider;
+    std::function<void(const juce::XmlElement&)> marksConsumer;
     std::unique_ptr<juce::XmlElement> marks;
     std::weak_ptr<const juce::AudioBuffer<float>> marksFor;
     SampleCapture::Trigger captureTrigger = SampleCapture::Trigger::now;

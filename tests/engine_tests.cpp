@@ -2833,6 +2833,47 @@ int main()
         folder.deleteRecursively();
     }
 
+    // --- Audio editor: a window open before the project's state arrives -----
+    // A project opened with the editor's window already up: the window starts
+    // empty, then the state brings the marks. A save after that must not
+    // write the window's emptiness over them.
+    {
+        const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("djr-marks-late-test");
+        folder.deleteRecursively();
+        folder.createDirectory();
+
+        juce::AudioBuffer<float> audio(2, 4800);
+        audio.clear();
+        juce::MemoryBlock saved;
+        {
+            djr::AudioEditorProcessor editor;
+            editor.setWorkingFolder(folder);
+            editor.adoptAudio(audio, 4800, 48000.0, "late");
+            auto marks = std::make_unique<juce::XmlElement>("Marks");
+            marks->setAttribute("beats", "0.0 2400.0");
+            editor.storeMarks(std::move(marks));
+            editor.getStateInformation(saved);
+        }
+
+        // Stands for the window: it holds what it was told, as the view does.
+        std::unique_ptr<juce::XmlElement> shown;
+        djr::AudioEditorProcessor reopened;
+        reopened.setWorkingFolder(folder);
+        reopened.setMarksProvider([&shown] { return shown != nullptr ? std::make_unique<juce::XmlElement>(*shown) : nullptr; });
+        reopened.setMarksConsumer([&shown] (const juce::XmlElement& marks) { shown = std::make_unique<juce::XmlElement>(marks); });
+        reopened.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        check(shown != nullptr && shown->getStringAttribute("beats") == "0.0 2400.0",
+              "marks: an open window is shown the marks the project brings");
+
+        juce::MemoryBlock again;
+        reopened.getStateInformation(again);
+        djr::AudioEditorProcessor third;
+        third.setWorkingFolder(folder);
+        third.setStateInformation(again.getData(), static_cast<int>(again.getSize()));
+        check(third.getCurrentMarks() != nullptr, "marks: saving after the window was already open keeps them");
+        folder.deleteRecursively();
+    }
+
     // --- DJR Drums' Demo tab: the grooves, their preview, the drop ----------
     {
         namespace dr = djr::drums;
