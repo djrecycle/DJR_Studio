@@ -402,6 +402,51 @@ AudioClip::Marks AudioEditorProcessor::getMarksForFile()
     return result;
 }
 
+void AudioEditorProcessor::setMarksFromClip(const AudioClip::Marks& clipMarks, double offsetSamples)
+{
+    if (clipMarks.isEmpty() || capturedClip == nullptr)
+        return;
+
+    const auto rate = capturedClip->getClipSampleRate();
+    const auto total = static_cast<double>(capturedClip->getNumSourceSamples());
+
+    if (rate <= 0.0 || total <= 0.0)
+        return;
+
+    const auto inside = [total] (double samples) { return samples >= 0.0 && samples < total; };
+    auto xml = std::make_unique<juce::XmlElement>("Marks");
+    juce::StringArray beats;
+
+    for (const auto seconds : clipMarks.beatSeconds)
+        if (const auto samples = seconds * rate - offsetSamples; inside(samples))
+            beats.add(juce::String(samples, 1));
+
+    if (! beats.isEmpty())
+        xml->setAttribute("beats", beats.joinIntoString(" "));
+
+    for (const auto& chord : clipMarks.chords)
+    {
+        const auto start = chord.startSeconds * rate - offsetSamples;
+
+        if (! inside(start))
+            continue;
+
+        auto* child = xml->createNewChildElement("Chord");
+        child->setAttribute("start", start);
+        child->setAttribute("length", chord.lengthSeconds * rate);
+        child->setAttribute("name", chord.name);
+    }
+
+    if (xml->getNumAttributes() == 0 && xml->getNumChildElements() == 0)
+        return;
+
+    storeMarks(std::make_unique<juce::XmlElement>(*xml));
+
+    // A window that is already open starts out empty for this audio.
+    if (marksConsumer != nullptr)
+        marksConsumer(*xml);
+}
+
 std::unique_ptr<juce::XmlElement> AudioEditorProcessor::getCurrentMarks() const
 {
     if (marks == nullptr || capturedClip == nullptr)

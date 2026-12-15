@@ -2833,6 +2833,122 @@ int main()
         folder.deleteRecursively();
     }
 
+    // --- Audio editor: a clip opened from the playlist gets its marks back ---
+    {
+        const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("djr-marks-reopen-clip-test");
+        folder.deleteRecursively();
+        folder.createDirectory();
+
+        juce::AudioBuffer<float> audio(2, 48000);
+        audio.clear();
+
+        djr::AudioEditorProcessor editor;
+        editor.setWorkingFolder(folder);
+        editor.adoptAudio(audio, 48000, 48000.0, "clip");
+        auto marks = std::make_unique<juce::XmlElement>("Marks");
+        marks->setAttribute("beats", "0.0 12000.0 36000.0");
+        auto* chord = marks->createNewChildElement("Chord");
+        chord->setAttribute("start", 12000.0);
+        chord->setAttribute("length", 12000.0);
+        chord->setAttribute("name", "Am");
+        editor.storeMarks(std::move(marks));
+        editor.setSendToPlaylistCallback([] (const juce::File&, const juce::String&) {});
+        const auto onClip = editor.getMarksForFile();
+
+        // The clip opened again, whole: the audio is a new buffer.
+        djr::AudioEditorProcessor reopened;
+        reopened.setWorkingFolder(folder);
+        reopened.adoptAudio(audio, 48000, 48000.0, "clip");
+        check(reopened.getCurrentMarks() == nullptr, "clip marks: new audio starts without any");
+        reopened.setMarksFromClip(onClip, 0.0);
+        const auto back = reopened.getCurrentMarks();
+        check(back != nullptr && back->getStringAttribute("beats") == "0.0 12000.0 36000.0"
+                  && back->getChildByName("Chord") != nullptr
+                  && back->getChildByName("Chord")->getStringAttribute("name") == "Am"
+                  && std::abs(back->getChildByName("Chord")->getDoubleAttribute("start") - 12000.0) < 1.0e-6,
+              "clip marks: opened from the playlist, they are back where they were");
+
+        // Trimmed: the audio starts 12000 samples into the file. Marks before
+        // it are gone, the rest move up by the trim.
+        djr::AudioEditorProcessor trimmed;
+        trimmed.setWorkingFolder(folder);
+        juce::AudioBuffer<float> part(2, 36000);
+        part.clear();
+        trimmed.adoptAudio(part, 36000, 48000.0, "clip");
+        trimmed.setMarksFromClip(onClip, 12000.0);
+        const auto moved = trimmed.getCurrentMarks();
+        check(moved != nullptr && moved->getStringAttribute("beats") == "0.0 24000.0"
+                  && std::abs(moved->getChildByName("Chord")->getDoubleAttribute("start") - 0.0) < 1.0e-6,
+              "clip marks: a trimmed clip's marks follow the trim, those before it are dropped");
+
+        // And a window that is already open is told.
+        std::unique_ptr<juce::XmlElement> shown;
+        djr::AudioEditorProcessor open;
+        open.setWorkingFolder(folder);
+        open.adoptAudio(audio, 48000, 48000.0, "clip");
+        open.setMarksConsumer([&shown] (const juce::XmlElement& told) { shown = std::make_unique<juce::XmlElement>(told); });
+        open.setMarksFromClip(onClip, 0.0);
+        check(shown != nullptr && shown->getStringAttribute("beats").isNotEmpty(),
+              "clip marks: an editor window already open is shown them");
+        folder.deleteRecursively();
+    }
+
+    // --- Audio editor: marks survive sending to the playlist and closing the window
+    {
+        const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("djr-marks-close-test");
+        folder.deleteRecursively();
+        folder.createDirectory();
+
+        juce::AudioBuffer<float> audio(2, 48000);
+
+        for (int i = 0; i < 48000; ++i)
+            for (int channel = 0; channel < 2; ++channel)
+                audio.setSample(channel, i, std::sin(static_cast<float>(i) * 0.05f) * 0.5f);
+
+        djr::AudioEditorProcessor editor;
+        editor.setWorkingFolder(folder);
+        editor.adoptAudio(audio, 48000, 48000.0, "closing");
+
+        auto marks = std::make_unique<juce::XmlElement>("Marks");
+        marks->setAttribute("beats", "0.0 24000.0");
+        auto* chord = marks->createNewChildElement("Chord");
+        chord->setAttribute("start", 0.0);
+        chord->setAttribute("length", 24000.0);
+        chord->setAttribute("name", "Am");
+        editor.storeMarks(std::move(marks));
+
+        auto sentBeats = 0;
+        auto sentChords = 0;
+        editor.setSendToPlaylistCallback([&] (const juce::File&, const juce::String&)
+        {
+            const auto sent = editor.getMarksForFile();
+            sentBeats = static_cast<int>(sent.beatSeconds.size());
+            sentChords = static_cast<int>(sent.chords.size());
+        });
+
+        {
+            std::unique_ptr<juce::AudioProcessorEditor> window(editor.createEditor());
+            window->setSize(1000, 576);
+            editor.sendToPlaylist();
+            check(sentBeats == 2 && sentChords == 1, "marks: sent to the playlist along with the clip");
+        }
+
+        const auto afterClose = editor.getCurrentMarks();
+        check(afterClose != nullptr && afterClose->getStringAttribute("beats").isNotEmpty()
+                  && afterClose->getChildByName("Chord") != nullptr,
+              "marks: still there after the window was closed");
+
+        {
+            std::unique_ptr<juce::AudioProcessorEditor> window(editor.createEditor());
+            window->setSize(1000, 576);
+        }
+
+        const auto afterReopen = editor.getCurrentMarks();
+        check(afterReopen != nullptr && afterReopen->getStringAttribute("beats").isNotEmpty(),
+              "marks: and after the window was opened and closed again");
+        folder.deleteRecursively();
+    }
+
     // --- Audio editor: a window open before the project's state arrives -----
     // A project opened with the editor's window already up: the window starts
     // empty, then the state brings the marks. A save after that must not
