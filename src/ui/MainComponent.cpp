@@ -4660,6 +4660,8 @@ void MainComponent::openClipInBuiltInEditor(AudioEditorProcessor& editor, int tr
     }
 
     editor.adoptAudio(audio, length, clip->getClipSampleRate(), clip->getName());
+    // What was found in it before it went to the playlist comes back with it.
+    editor.setMarksFromClip(clip->getMarks(), static_cast<double>(first));
     showPluginWindow(&editor, getTrack(trackIndex));
 
     setStatusMessage(clip->getName() + TRANS(" opened in the audio editor - send it back when you are done."));

@@ -197,6 +197,11 @@ public:
         the playlist can draw what the editor found. Empty when nothing was
         marked or the audio was edited since. */
     AudioClip::Marks getMarksForFile();
+    /** The other way: marks a clip on the playlist carries (in seconds from its
+        file's start) put back on the audio just opened from it. `offsetSamples`
+        is where the opened audio starts in that file, so a trimmed clip's marks
+        land where they were. Marks outside the audio are left out. */
+    void setMarksFromClip(const AudioClip::Marks& clipMarks, double offsetSamples);
     /** What was stored, if the audio is still the audio it was found in. */
     std::unique_ptr<juce::XmlElement> getCurrentMarks() const;
     /** Throws the capture away, back to the empty editor. */
