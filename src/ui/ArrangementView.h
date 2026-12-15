@@ -65,6 +65,8 @@ public:
     void selectAllClips();
     void deselectAllClips() { clearClipSelection(); }
     /** Ctrl+C, Ctrl+X: the selection onto the playlist's clipboard. */
+    /** How many clips are selected: a click on one, a marquee, or ctrl-clicks. */
+    int getSelectedClipCount() const noexcept { return static_cast<int>(selectedClips.size()); }
     void copySelectedClips();
     void cutSelectedClips();
     /** Ctrl+V: what was copied, at the playhead, on the tracks it came from. */

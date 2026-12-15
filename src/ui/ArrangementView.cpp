@@ -892,8 +892,13 @@ void ArrangementView::mouseDown(const juce::MouseEvent& event)
 
         // Grabbing a clip outside the selection starts a fresh one; grabbing one
         // inside it picks up the whole group.
+        // A plain click on a clip selects it, so Delete, Copy and Cut act on it
+        // without a marquee first. Ctrl or shift, above, adds to a selection.
         if (activeTool == Tool::select && ! isClipSelected(clipTrack, clipIndex))
+        {
             clearClipSelection();
+            toggleClipSelection(clipTrack, clipIndex);
+        }
 
         clipDrag.mode = mode;
         clipDrag.trackIndex = clipTrack;
