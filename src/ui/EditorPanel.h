@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PianoRollView.h"
+#include "TrackNameEditor.h"
 #include "StepSequencerView.h"
 #include "UiControls.h"
 #include "VelocityLane.h"
@@ -90,6 +91,10 @@ public:
     void setTrackName(const juce::String& name);
     /** Fired when the name badge is clicked, to ask the host for a rename. */
     void setPatternRenameCallback(std::function<void()> callback);
+    /** Types the pattern's name where it is shown. False when the badge is not
+        on screen, so the caller can ask some other way. An empty name goes back
+        to the default. */
+    bool beginPatternRename(const juce::String& name, std::function<void(const juce::String&)> onNewName);
     /** Shows the pattern's loop length; `locked` means it was set by hand. */
     void setPatternLengthBeats(double beats, bool locked);
     void setPatternLengthChangedCallback(std::function<void(double)> callback);
@@ -238,6 +243,8 @@ private:
     std::function<void(int)> trackChangedCallback;
     std::function<void(double)> patternLengthChangedCallback;
     std::function<void()> patternRenameCallback;
+    TrackNameEditor patternNameEditor;
+    void placePatternNameEditor();
     juce::String patternName;
     juce::String trackName;
     int selectedTrackIndex = -1;

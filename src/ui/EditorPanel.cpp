@@ -90,6 +90,8 @@ EditorPanel::EditorPanel(PianoRollModel& modelToUse, Transport& transport)
       velocityLane(modelToUse, pianoRoll),
       stepSequencer(modelToUse, transport)
 {
+    addChildComponent(patternNameEditor);
+
     for (auto* tab : { &pianoRollTab, &stepSequencerTab })
     {
         tab->addListener(this);
@@ -582,6 +584,27 @@ void EditorPanel::setPatternName(const juce::String& name)
     repaint();
 }
 
+bool EditorPanel::beginPatternRename(const juce::String& name, std::function<void(const juce::String&)> onNewName)
+{
+    if (! isShowing() || getWidth() < 260)
+        return false;
+
+    patternNameEditor.begin(name, std::move(onNewName), true);
+    placePatternNameEditor();
+    return true;
+}
+
+void EditorPanel::placePatternNameEditor()
+{
+    if (! patternNameEditor.isEditing())
+        return;
+
+    // Room for the text and the tick and cross, from where the name starts.
+    const auto name = getPatternNameBounds();
+    const auto width = juce::jmin(220, getWidth() - name.getX() - 6);
+    patternNameEditor.setBounds(name.getX() - 2, name.getY() - 2, juce::jmax(120, width), name.getHeight() + 4);
+}
+
 void EditorPanel::setPatternRenameCallback(std::function<void()> callback)
 {
     patternRenameCallback = std::move(callback);
@@ -749,6 +772,7 @@ void EditorPanel::mouseDown(const juce::MouseEvent& event)
 
 void EditorPanel::resized()
 {
+    placePatternNameEditor();
     auto area = getLocalBounds();
     area.removeFromTop(getStripHeight());
 

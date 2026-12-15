@@ -63,6 +63,11 @@ bool ProjectManager::saveProject(const juce::File& file, juce::String& error)
     return ok;
 }
 
+bool ProjectManager::saveSnapshot(const juce::File& file, juce::String& error)
+{
+    return serializer.save(project, file, error);
+}
+
 bool ProjectManager::loadProject(const juce::File& file, juce::String& error)
 {
     const auto ok = serializer.load(project, file, error);

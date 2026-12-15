@@ -110,6 +110,7 @@ set(DJR_ENGINE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/JackDevices.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/SimpleSynth.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/EditHistory.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/app/CrashRecovery.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/SessionState.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/midi/MidiClip.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/midi/PianoRollModel.cpp
@@ -130,6 +131,8 @@ set(DJR_ENGINE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/drums/DrumImport.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/drums/DrumGrooves.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/project/Project.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/project/ProjectManager.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/project/ProjectSerializer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/project/ProjectTrackLayout.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/recording/Recorder.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/recording/RecordingBuffer.cpp
@@ -164,8 +167,6 @@ set(DJR_STUDIO_SOURCES
     src/plugins/PluginKeyboard.cpp
     src/plugins/PluginWindow.cpp
     src/project/DrumsMigration.cpp
-    src/project/ProjectManager.cpp
-    src/project/ProjectSerializer.cpp
     src/project/Sessions.cpp
     src/ui/Knob.cpp
     src/ui/PreviewSynthPanel.cpp

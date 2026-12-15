@@ -60,10 +60,12 @@ TrackNameEditor::TrackNameEditor()
     addAndMakeVisible(cancelButton);
 }
 
-void TrackNameEditor::begin(const juce::String& name, std::function<void(const juce::String&)> onNewName)
+void TrackNameEditor::begin(const juce::String& name, std::function<void(const juce::String&)> onNewName,
+                            bool allowEmpty)
 {
     finish(true);
 
+    emptyAllowed = allowEmpty;
     originalName = name;
     callback = std::move(onNewName);
     editing = true;
@@ -92,7 +94,7 @@ void TrackNameEditor::finish(bool keep)
 
     setVisible(false);
 
-    if (keep && name.isNotEmpty() && name != originalName && onNewName)
+    if (keep && (name.isNotEmpty() || emptyAllowed) && name != originalName && onNewName)
         onNewName(name);
 }
 

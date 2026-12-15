@@ -18,6 +18,8 @@ public:
 
     void newProject(const juce::File& folder);
     bool saveProject(const juce::File& file, juce::String& error);
+    /** Writes the project to `file` without making that its file. */
+    bool saveSnapshot(const juce::File& file, juce::String& error);
     bool loadProject(const juce::File& file, juce::String& error);
 
 private:
