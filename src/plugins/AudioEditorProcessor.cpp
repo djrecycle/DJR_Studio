@@ -66,6 +66,7 @@ namespace
                 view.importMarks(*saved);
 
             processor.setMarksProvider([this] { return view.exportMarks(); });
+            processor.setMarksConsumer([this] (const juce::XmlElement& marks) { view.importMarks(marks); });
 
             view.setBeforeEditCallback([this] (const juce::String& name) { processor.pushUndo(name); });
 
@@ -216,6 +217,7 @@ namespace
         {
             processor.storeMarks(view.exportMarks());
             processor.setMarksProvider({});
+            processor.setMarksConsumer({});
         }
 
         AudioEditorProcessor& processor;
@@ -1274,7 +1276,12 @@ void AudioEditorProcessor::setStateInformation(const void* data, int sizeInBytes
                          : file.getFileNameWithoutExtension();
 
         if (const auto* saved = state->getChildByName("Marks"))
+        {
             storeMarks(std::make_unique<juce::XmlElement>(*saved));
+
+            if (marksConsumer != nullptr)
+                marksConsumer(*saved);
+        }
     }
 }
 
