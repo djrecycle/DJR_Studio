@@ -8437,6 +8437,31 @@ int main()
         // audio past the last track.
         check(clipboard.paste(playlistMixer, vocalIndex, 0.0).empty() && drums->getPlacements().size() == 2 && vocal->getNumClips() == 2,
               "playlist clipboard: a clip only goes to a track of its own kind");
+
+        // Ctrl+V onto the track picked: a clip copied from one audio track
+        // goes to another one; picked a MIDI track, it goes back where it came from.
+        {
+            auto* backing = dynamic_cast<djr::AudioTrack*>(playlistMixer.addTrack(std::make_unique<djr::AudioTrack>("Backing")));
+            const auto backingIndex = playlistMixer.getNumTracks() - 1;
+
+            djr::PlaylistClipboard one;
+            one.copy(playlistMixer, { { vocalIndex, 0 } }, 120.0);
+
+            const auto onBacking = one.pasteOnto(playlistMixer, backingIndex, 12.0);
+            check(onBacking.size() == 1 && onBacking[0] == djr::PlaylistClipboard::ClipRef { backingIndex, 0 }
+                      && backing->getNumClips() == 1 && std::abs(backing->getClip(0)->getStartBeat() - 12.0) < 1e-9
+                      && vocal->getNumClips() == 2,
+                  "playlist clipboard: pasted with another audio track picked, the clip goes to that track");
+
+            const auto onDrums = one.pasteOnto(playlistMixer, drumsIndex, 16.0);
+            check(onDrums.size() == 1 && onDrums[0].trackIndex == vocalIndex && vocal->getNumClips() == 3
+                      && drums->getPlacements().size() == 2,
+                  "playlist clipboard: with a MIDI track picked, audio goes back to the track it was copied from");
+
+            const auto onItself = one.pasteOnto(playlistMixer, vocalIndex, 20.0);
+            check(onItself.size() == 1 && onItself[0].trackIndex == vocalIndex && vocal->getNumClips() == 4,
+                  "playlist clipboard: with its own track picked, it is pasted there as before");
+        }
     }
 
     // --- Save new version (FL's Ctrl+N): numbered beside the project --------

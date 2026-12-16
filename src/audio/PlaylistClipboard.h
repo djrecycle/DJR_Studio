@@ -50,6 +50,13 @@ public:
     */
     std::vector<ClipRef> paste(Mixer& mixer, int firstTrackIndex, double atBeat) const;
 
+    /** Ctrl+V: onto `preferredTrack` - the track picked last - so a clip
+        copied from one track can be put on another. When nothing held can go
+        there (audio with a MIDI track picked, or the other way round), back
+        onto the tracks it was copied from, rather than nowhere.
+    */
+    std::vector<ClipRef> pasteOnto(Mixer& mixer, int preferredTrack, double atBeat) const;
+
 private:
     struct Item
     {

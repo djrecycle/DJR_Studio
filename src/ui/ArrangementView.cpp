@@ -2962,7 +2962,9 @@ void ArrangementView::pasteClips()
 
     pushUndo(TRANS("Paste clips"));
     const auto at = snapBeat(transport.getPositionBeats());
-    selectClipRefs(clipboard.paste(mixer, clipboard.getFirstTrack(), at));
+    // Onto the track picked last - a click on its lane or its name - so a
+    // clip copied from Audio 3 can go to Audio 4.
+    selectClipRefs(clipboard.pasteOnto(mixer, selectedTrack, at));
     notifyClipEdited();
 }
 
