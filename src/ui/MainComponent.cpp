@@ -232,6 +232,7 @@ MainComponent::MainComponent(const UserPreferences& startWith)
     arrangementView.setTrackFreezeCallback([this] (int trackIndex) { freezeTrack(trackIndex); });
     arrangementView.setTrackChannelCallback([this] (int trackIndex) { openTrackPluginEditor(trackIndex); });
     arrangementView.setTrackBounceCallback([this] (int trackIndex) { bounceTrackToAudio(trackIndex); });
+    arrangementView.setTrackDuplicateCallback([this] (int trackIndex) { duplicateTrack(trackIndex); });
     arrangementView.setClipEditedCallback([this]
     {
         pianoRollModel.notifyClipChanged();
@@ -4365,6 +4366,77 @@ void MainComponent::applySelectionToPanels()
     }
 }
 
+// Plugins are saved with their own parameter state so a project reopens
+// sounding the way it was left, not just with the right names.
+juce::var MainComponent::capturePluginState(juce::AudioPluginInstance& plugin, bool isInstrument, bool bypassed)
+{
+    // Save-as moves the project; the plugin is told again rather than
+    // writing its audio next to where the project used to be.
+    if (auto* editor = dynamic_cast<AudioEditorProcessor*>(&plugin))
+        editor->setWorkingFolder(projectManager.getProject().samplesFolder);
+
+    juce::MemoryBlock stateBlock;
+    plugin.getStateInformation(stateBlock);
+
+    auto* object = new juce::DynamicObject();
+    object->setProperty("name", plugin.getName());
+    object->setProperty("isInstrument", isInstrument);
+    object->setProperty("bypassed", bypassed);
+    object->setProperty("state", stateBlock.toBase64Encoding());
+
+    // By its bundle for a VST3, which is what it is loaded from again.
+    if (auto xml = describedForProject(plugin.getPluginDescription()).createXml())
+        object->setProperty("description", xml->toString());
+
+    return juce::var(object);
+}
+
+juce::Array<juce::var> MainComponent::capturePluginsOfTrack(Track& track)
+{
+    juce::Array<juce::var> states;
+
+    if (auto* instrument = track.getInstrument())
+        states.add(capturePluginState(*instrument, true, false));
+
+    for (int slot = 0; slot < track.getPluginCount(); ++slot)
+        if (auto* insert = track.getPlugin(slot))
+            states.add(capturePluginState(*insert, false, track.isPluginBypassed(slot)));
+
+    // With whatever it was given that could not be loaded, back where it sat.
+    return withUnloadedPlugins(states, track.getInstrument() != nullptr, track.getUnloadedPlugins());
+}
+
+void MainComponent::duplicateTrack(int trackIndex)
+{
+    auto& mixer = audioEngine.getMixer();
+    auto* source = getTrack(trackIndex);
+
+    if (source == nullptr)
+        return;
+
+    // Read before the copy exists, while the original is the only one.
+    const auto pluginStates = capturePluginsOfTrack(*source);
+    const auto name = source->getName() + TRANS(" (copy)");
+    const auto copyIndex = mixer.duplicateTrack(trackIndex, name);
+
+    if (copyIndex < 0)
+    {
+        showError(TRANS("Duplicate failed"), TRANS("The mixer is full - no more tracks can be added."));
+        return;
+    }
+
+    arrangementView.setRowHeight(copyIndex, arrangementView.hasCustomRowHeight(trackIndex)
+                                                ? arrangementView.getRowHeight(trackIndex) : 0);
+
+    // From the same saved state a project reopens from: a new instance of each
+    // plugin, set up the way the original's is now.
+    restorePluginsForTrack(copyIndex, pluginStates);
+
+    arrangementView.setSelectedTrack(copyIndex);
+    arrangementView.notifyTrackListChanged();
+    setStatusMessage(TRANS("Duplicated as ") + name + ".");
+}
+
 void MainComponent::synchroniseProjectState()
 {
     // The project has been read and the studio does not hold it yet. What it
@@ -4398,29 +4470,9 @@ void MainComponent::synchroniseProjectState()
     project.scaleRoot = sessionState.getScale().getRoot();
     project.scaleType = static_cast<int>(sessionState.getScale().getType());
 
-    // Plugins are saved with their own parameter state so a project reopens
-    // sounding the way it was left, not just with the right names.
     const auto capturePlugin = [this] (juce::AudioPluginInstance& plugin, bool isInstrument, bool bypassed = false)
     {
-        // Save-as moves the project; the plugin is told again rather than
-        // writing its audio next to where the project used to be.
-        if (auto* editor = dynamic_cast<AudioEditorProcessor*>(&plugin))
-            editor->setWorkingFolder(projectManager.getProject().samplesFolder);
-
-        juce::MemoryBlock stateBlock;
-        plugin.getStateInformation(stateBlock);
-
-        auto* object = new juce::DynamicObject();
-        object->setProperty("name", plugin.getName());
-        object->setProperty("isInstrument", isInstrument);
-        object->setProperty("bypassed", bypassed);
-        object->setProperty("state", stateBlock.toBase64Encoding());
-
-        // By its bundle for a VST3, which is what it is loaded from again.
-        if (auto xml = describedForProject(plugin.getPluginDescription()).createXml())
-            object->setProperty("description", xml->toString());
-
-        return juce::var(object);
+        return capturePluginState(plugin, isInstrument, bypassed);
     };
 
     auto& masterTrack = audioEngine.getMixer().getMasterTrack();
@@ -4493,15 +4545,7 @@ void MainComponent::synchroniseProjectState()
 
         if (editableTrack != nullptr)
         {
-            if (auto* instrument = editableTrack->getInstrument())
-                state.pluginStates.add(capturePlugin(*instrument, true));
-
-            for (int slot = 0; slot < editableTrack->getPluginCount(); ++slot)
-                if (auto* insert = editableTrack->getPlugin(slot))
-                    state.pluginStates.add(capturePlugin(*insert, false, editableTrack->isPluginBypassed(slot)));
-
-            state.pluginStates = withUnloadedPlugins(state.pluginStates, editableTrack->getInstrument() != nullptr,
-                                                     editableTrack->getUnloadedPlugins());
+            state.pluginStates = capturePluginsOfTrack(*editableTrack);
 
             for (int lane = 0; lane < editableTrack->getNumAutomationLanes(); ++lane)
                 if (const auto* automationLane = editableTrack->getAutomationLane(lane))

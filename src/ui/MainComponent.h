@@ -406,6 +406,13 @@ private:
     void freezeTrack(int trackIndex);
     /** Renders the track onto a new audio track, leaving the source alone. */
     void bounceTrackToAudio(int trackIndex);
+    /** Copies the track - content, mix settings, routing and plugins with
+        their state - onto a new track at the end of the list. */
+    void duplicateTrack(int trackIndex);
+    /** A plugin as the project file stores it: description, state, bypass. */
+    juce::var capturePluginState(juce::AudioPluginInstance& plugin, bool isInstrument, bool bypassed);
+    /** Instrument then inserts in order, plus any that failed to load. */
+    juce::Array<juce::var> capturePluginsOfTrack(Track& track);
     /** Pushes the active pattern's name into the editor header. */
     void refreshPatternName();
     /** Beats the active pattern loops for: the manual length, or its content. */

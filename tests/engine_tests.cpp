@@ -8464,6 +8464,126 @@ int main()
         }
     }
 
+    // --- Duplicate track: a second copy at the end of the list --------------
+    {
+        djr::Mixer dupMixer;
+        dupMixer.prepare(48000.0, 512);
+        auto* reverb = dupMixer.addTrack(std::make_unique<djr::BusTrack>("Reverb"));
+        auto* vocal = dynamic_cast<djr::AudioTrack*>(dupMixer.addTrack(std::make_unique<djr::AudioTrack>("Vocal")));
+        auto* keys = dynamic_cast<djr::MidiTrack*>(dupMixer.addTrack(std::make_unique<djr::MidiTrack>("Keys")));
+        const auto reverbIndex = dupMixer.indexOf(reverb);
+        const auto vocalIndex = dupMixer.indexOf(vocal);
+        const auto keysIndex = dupMixer.indexOf(keys);
+
+        juce::AudioBuffer<float> takeAudio(1, 48000);
+        takeAudio.clear();
+        auto take = djr::AudioClip::createFromBuffer("take", takeAudio, 48000, 48000.0);
+        take->setStartBeat(3.0);
+        take->setGain(0.5f);
+        vocal->addClip(std::move(take));
+        vocal->setVolume(0.6f);
+        vocal->setPan(-0.4f);
+        vocal->setTrimDb(-6.0f);
+        vocal->setPhaseInverted(true);
+        vocal->setMuted(true);
+        vocal->setSoloed(true);
+        auto eq = vocal->getChannelEq().getSettings();
+        eq.lowDb = 4.0f;
+        eq.midHz = 2500.0f;
+        vocal->getChannelEq().setSettings(eq);
+        dupMixer.setTrackOutput(vocalIndex, reverbIndex);
+        djr::TrackSend send;
+        send.destination = reverbIndex;
+        send.level = 0.3f;
+        send.preFader = true;
+        dupMixer.setTrackSend(vocalIndex, 1, send);
+
+        djr::AutomationTarget panTarget;
+        panTarget.kind = djr::AutomationTarget::Kind::trackPan;
+        panTarget.label = "Pan";
+        if (auto* lane = vocal->addAutomationLane(panTarget))
+        {
+            lane->addPoint(0.0, 0.2);
+            lane->addPoint(8.0, 0.9);
+        }
+
+        const auto before = dupMixer.getNumTracks();
+        const auto copyIndex = dupMixer.duplicateTrack(vocalIndex, "Vocal (copy)");
+        auto* vocalCopy = dynamic_cast<djr::AudioTrack*>(dupMixer.getTrack(copyIndex));
+
+        check(copyIndex == before && dupMixer.getNumTracks() == before + 1 && vocalCopy != nullptr
+                  && vocalCopy->getName() == "Vocal (copy)" && vocalCopy != vocal,
+              "duplicate track: an audio track is copied to the end of the list, under the new name");
+
+        if (vocalCopy != nullptr)
+        {
+            check(vocalCopy->getNumClips() == 1 && vocalCopy->getClip(0) != vocal->getClip(0)
+                      && std::abs(vocalCopy->getClip(0)->getStartBeat() - 3.0) < 1e-9
+                      && juce::exactlyEqual(vocalCopy->getClip(0)->getGain(), 0.5f)
+                      && vocalCopy->getClip(0)->getSharedSamples() == vocal->getClip(0)->getSharedSamples(),
+                  "duplicate track: the clips come along, as their own clips on the same audio");
+
+            vocalCopy->getClip(0)->setStartBeat(10.0);
+            check(std::abs(vocal->getClip(0)->getStartBeat() - 3.0) < 1e-9,
+                  "duplicate track: moving a clip of the copy leaves the original where it was");
+
+            check(juce::exactlyEqual(vocalCopy->getVolume(), 0.6f) && juce::exactlyEqual(vocalCopy->getPan(), -0.4f)
+                      && juce::exactlyEqual(vocalCopy->getTrimDb(), -6.0f) && vocalCopy->isPhaseInverted()
+                      && vocalCopy->isMuted() && ! vocalCopy->isSoloed(),
+                  "duplicate track: volume, pan, trim, polarity and mute come along, solo does not");
+
+            check(vocalCopy->getChannelEq().getSettings() == vocal->getChannelEq().getSettings(),
+                  "duplicate track: the channel EQ comes along");
+
+            const auto copiedSend = vocalCopy->getSend(1);
+            check(vocalCopy->getOutputDestination() == reverbIndex && copiedSend.destination == reverbIndex
+                      && juce::exactlyEqual(copiedSend.level, 0.3f) && copiedSend.preFader,
+                  "duplicate track: the output and the sends go where the original's go");
+
+            const auto* copiedLane = vocalCopy->getNumAutomationLanes() == 1 ? vocalCopy->getAutomationLane(0) : nullptr;
+            check(copiedLane != nullptr && copiedLane->getNumPoints() == 2
+                      && copiedLane->getTarget().kind == djr::AutomationTarget::Kind::trackPan
+                      && copiedLane != vocal->getAutomationLane(0),
+                  "duplicate track: automation comes along, as lanes of its own");
+        }
+
+        juce::Array<djr::MidiNote> riff;
+        djr::MidiNote first;
+        first.pitch = 64;
+        first.startBeat = 0.5;
+        first.lengthBeats = 1.0;
+        riff.add(first);
+        keys->getClip(3).setNotes(riff);
+        djr::PatternPlacement placed;
+        placed.patternIndex = 3;
+        placed.startBeat = 8.0;
+        placed.lengthBeats = 4.0;
+        keys->addPlacement(placed);
+
+        const auto keysCopyIndex = dupMixer.duplicateTrack(keysIndex, "Keys (copy)");
+        auto* keysCopy = dynamic_cast<djr::MidiTrack*>(dupMixer.getTrack(keysCopyIndex));
+        check(keysCopy != nullptr && keysCopy->getClip(3).getNotesSnapshot().size() == 1
+                  && keysCopy->getClip(3).getNotesSnapshot()[0].pitch == 64
+                  && keysCopy->getPlacements().size() == 1 && keysCopy->getPlacements()[0].patternIndex == 3
+                  && std::abs(keysCopy->getPlacements()[0].startBeat - 8.0) < 1e-9,
+              "duplicate track: a MIDI track brings its patterns and where they sit in the song");
+
+        if (keysCopy != nullptr)
+        {
+            keysCopy->getClip(3).setNotes({});
+            check(keys->getClip(3).getNotesSnapshot().size() == 1,
+                  "duplicate track: clearing the copy's pattern leaves the original's notes");
+        }
+
+        const auto reverbCopyIndex = dupMixer.duplicateTrack(reverbIndex, "Reverb (copy)");
+        check(dynamic_cast<djr::BusTrack*>(dupMixer.getTrack(reverbCopyIndex)) != nullptr,
+              "duplicate track: a bus is copied as a bus");
+
+        check(dupMixer.duplicateTrack(dupMixer.getNumTracks(), "nothing") == -1
+                  && dupMixer.duplicateTrack(-1, "nothing") == -1,
+              "duplicate track: there is nothing to copy past either end");
+    }
+
     // --- Save new version (FL's Ctrl+N): numbered beside the project --------
     {
         juce::TemporaryFile folderFile;

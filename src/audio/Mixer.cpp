@@ -635,6 +635,77 @@ Track* Mixer::addTrack(std::unique_ptr<Track> track)
     return raw;
 }
 
+int Mixer::duplicateTrack(int index, const juce::String& newName)
+{
+    const auto* source = getTrack(index);
+
+    if (source == nullptr || getNumTracks() >= maxTracks)
+        return -1;
+
+    std::unique_ptr<Track> copy;
+
+    if (const auto* midi = dynamic_cast<const MidiTrack*>(source))
+    {
+        auto midiCopy = std::make_unique<MidiTrack>(newName);
+
+        for (int pattern = 0; pattern < MidiTrack::maxPatterns; ++pattern)
+            midiCopy->getClip(pattern).setNotes(midi->getClip(pattern).getNotesSnapshot());
+
+        midiCopy->setPlacements(midi->getPlacements());
+        midiCopy->setActivePattern(midi->getActivePattern());
+        midiCopy->setStepRows(midi->getStepRows());
+        midiCopy->setPreviewDrumKit(midi->isPreviewDrumKit());
+        midiCopy->getPreviewSynth().fromVar(midi->getPreviewSynth().toVar());
+        copy = std::move(midiCopy);
+    }
+    else if (const auto* audio = dynamic_cast<const AudioTrack*>(source))
+    {
+        // Each clip is its own object again but shares the samples, so a long
+        // take is not held in memory twice.
+        auto audioCopy = std::make_unique<AudioTrack>(newName);
+        audioCopy->replaceClips(audio->cloneClips());
+        copy = std::move(audioCopy);
+    }
+    else if (dynamic_cast<const BusTrack*>(source) != nullptr)
+    {
+        copy = std::make_unique<BusTrack>(newName);
+    }
+    else
+    {
+        return -1;
+    }
+
+    copy->setVolume(source->getVolume());
+    copy->setPan(source->getPan());
+    copy->setTrimDb(source->getTrimDb());
+    copy->setPhaseInverted(source->isPhaseInverted());
+    copy->setMuted(source->isMuted());
+    copy->setInputChannel(source->getInputChannel());
+    copy->setInputStereo(source->isInputStereo());
+    copy->getChannelSettings().fromVar(source->getChannelSettings().toVar());
+    copy->getChannelEq().fromVar(source->getChannelEq().toVar());
+    copy->restoreAutomation(source->captureAutomation());
+
+    const auto output = source->getOutputDestination();
+    std::array<TrackSend, Track::maxSends> sends {};
+
+    for (int slot = 0; slot < Track::maxSends; ++slot)
+        sends[static_cast<size_t>(slot)] = source->getSend(slot);
+
+    if (addTrack(std::move(copy)) == nullptr)
+        return -1;
+
+    const auto copyIndex = getNumTracks() - 1;
+
+    // Through the mixer like any route, once the copy has an index to route.
+    setTrackOutput(copyIndex, output);
+
+    for (int slot = 0; slot < Track::maxSends; ++slot)
+        setTrackSend(copyIndex, slot, sends[static_cast<size_t>(slot)]);
+
+    return copyIndex;
+}
+
 Track* Mixer::replaceTrack(int index, std::unique_ptr<Track> track)
 {
     if (track == nullptr)

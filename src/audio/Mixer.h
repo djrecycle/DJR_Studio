@@ -93,6 +93,22 @@ public:
         track the file asks for without shuffling the ones around it.
     */
     Track* replaceTrack(int index, std::unique_ptr<Track> track);
+    /** Adds a copy of the track at `index` to the end of the list and returns
+        its index, or -1 when there is no such track or the mixer is full.
+
+        The copy gets everything the track itself holds: its clips or its
+        patterns and where they sit, volume, pan, trim, polarity and mute,
+        the channel settings and EQ, the preview synth, automation, and the
+        output and sends. Not copied: plugins, which only the app can create
+        (it restores them from their saved state), solo, so two tracks do not
+        suddenly both solo, and freeze, so unfreezing one never touches the
+        other's render - the copy simply plays live.
+
+        At the end rather than next to the original: every destination is a
+        track index, and shifting the tracks after it would mean rewriting
+        every route that points past it.
+    */
+    int duplicateTrack(int index, const juce::String& newName);
     bool removeTrack(int index);
     int getNumTracks() const noexcept;
     Track* getTrack(int index) noexcept;
