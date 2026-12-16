@@ -1573,16 +1573,31 @@ juce::Array<SampleEditorView::InfoCell> SampleEditorView::getInfoCells() const
         cells.add({ TRANS("Selection"), none });
     }
 
-    if (detectedTempo.isNotEmpty())
-        cells.add({ TRANS("Tempo"), approx + detectedTempo });
+    // Only what was found in this audio: after loading another file, the last
+    // one's key and pitch would otherwise stay on screen under the new one.
+    if (detectionCurrent())
+    {
+        if (detectedTempo.isNotEmpty())
+            cells.add({ TRANS("Tempo"), approx + detectedTempo });
 
-    if (detectedKey.isNotEmpty())
-        cells.add({ TRANS("Key"), approx + detectedKey });
+        if (detectedKey.isNotEmpty())
+            cells.add({ TRANS("Key"), approx + detectedKey });
 
-    if (detectedPitchNote.isNotEmpty())
-        cells.add({ TRANS("Pitch"), approx + getDetectedPitchText() });
+        if (detectedPitchNote.isNotEmpty())
+            cells.add({ TRANS("Pitch"), approx + getDetectedPitchText() });
+    }
 
     return cells;
+}
+
+juce::StringArray SampleEditorView::getInfoText() const
+{
+    juce::StringArray lines;
+
+    for (const auto& cell : getInfoCells())
+        lines.add(cell.caption + ": " + cell.value);
+
+    return lines;
 }
 
 //==============================================================================
@@ -4589,6 +4604,11 @@ void SampleEditorView::importMarks(const juce::XmlElement& marks)
     }
 
     repaint();
+}
+
+bool SampleEditorView::detectionCurrent() const
+{
+    return clip != nullptr && sameBuffer(detectedFor, clip->getSharedSamples());
 }
 
 bool SampleEditorView::chordMarkersCurrent() const

@@ -2834,6 +2834,44 @@ int main()
         folder.deleteRecursively();
     }
 
+    // --- Sample editor: the key and pitch shown belong to the audio on screen -
+    {
+        juce::AudioBuffer<float> first(1, 4800), second(1, 4800);
+        first.clear();
+        second.clear();
+        auto clipA = djr::AudioClip::createFromBuffer("Bb2", first, 4800, 48000.0);
+        auto clipB = djr::AudioClip::createFromBuffer("C4", second, 4800, 48000.0);
+        djr::AudioClip* shown = clipA.get();
+
+        djr::SampleEditorView view;
+        view.setSize(1000, 576);
+        view.setClipSource([&] { return shown; }, "test");
+
+        juce::XmlElement found("Marks");
+        found.setAttribute("key", "Bb major");
+        found.setAttribute("pitchNote", "A#1");
+        view.importMarks(found);
+
+        const auto says = [&view] (const juce::String& caption)
+        {
+            for (const auto& line : view.getInfoText())
+                if (line.startsWith(caption + ":"))
+                    return true;
+
+            return false;
+        };
+
+        check(says("Key") && says("Pitch"), "info strip: the key and pitch found are shown");
+
+        shown = clipB.get();
+        view.refresh();
+        check(! says("Key") && ! says("Pitch"), "info strip: another file loaded does not show the last one's key and pitch");
+
+        shown = clipA.get();
+        view.refresh();
+        check(says("Key"), "info strip: and back on the audio they were found in, they are shown again");
+    }
+
     // --- MP3 files can be read ------------------------------------------------
     {
         const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("djr-mp3-test");
@@ -6641,6 +6679,61 @@ int main()
             const auto heard = djr::AudioAnalysis::detectPitch(other, other.getNumSamples(), rate);
             check(std::abs(heard.centsOff) < 6.0 && std::abs(heard.frequencyHz / hz - 1.0) < 0.004,
                   "a sine at " + juce::String(hz, 2) + " Hz is within a few cents (got " + juce::String(heard.frequencyHz, 2) + ")");
+        }
+
+
+        // A real instrument: partials a little sharp of exact multiples, as a
+        // piano's are, and a note that dies away. Autocorrelation alone read
+        // these 8 to 15 cents sharp, and the piano recordings 20 to 30.
+        const auto stretched = [rate] (double fundamental, float upper)
+        {
+            juce::AudioBuffer<float> note(1, static_cast<int>(rate * 2.0));
+
+            for (int i = 0; i < note.getNumSamples(); ++i)
+            {
+                const auto time = i / rate;
+                auto value = 0.0;
+
+                for (int partial = 1; partial <= 8; ++partial)
+                {
+                    const auto hertz = partial * fundamental * std::sqrt(1.0 + 5.7e-4 * partial * partial);
+                    value += (partial == 1 ? 1.0 : upper / partial) * std::sin(juce::MathConstants<double>::twoPi * hertz * time);
+                }
+
+                note.setSample(0, i, static_cast<float>(0.2 * value * std::exp(-2.0 * time)));
+            }
+
+            return note;
+        };
+
+        for (const auto& [fundamental, upper] : { std::pair<double, float> { 440.0, 0.8f }, { 261.63, 0.4f } })
+        {
+            const auto note = stretched(fundamental, upper);
+            const auto heard = djr::AudioAnalysis::detectPitch(note, note.getNumSamples(), rate);
+            const auto cents = 1200.0 * std::log2(heard.frequencyHz / fundamental);
+            check(std::abs(cents) < 3.0,
+                  "a piano-like " + juce::String(fundamental, 2) + " Hz with sharp partials is within 3 cents, not pulled sharp (got "
+                      + juce::String(cents, 1) + " cents)");
+        }
+
+        // No fundamental at all, only its harmonics: still the note, and the
+        // measuring step leaves it alone rather than chasing noise.
+        {
+            juce::AudioBuffer<float> hollow(1, static_cast<int>(rate * 2.0));
+
+            for (int i = 0; i < hollow.getNumSamples(); ++i)
+            {
+                auto value = 0.0;
+
+                for (int partial = 2; partial <= 6; ++partial)
+                    value += std::sin(juce::MathConstants<double>::twoPi * 200.0 * partial * i / rate) / partial;
+
+                hollow.setSample(0, i, static_cast<float>(0.3 * value));
+            }
+
+            const auto heard = djr::AudioAnalysis::detectPitch(hollow, hollow.getNumSamples(), rate);
+            check(std::abs(1200.0 * std::log2(heard.frequencyHz / 200.0)) < 5.0,
+                  "a note with no fundamental is still heard at its pitch (got " + juce::String(heard.frequencyHz, 2) + " Hz)");
         }
 
         check(pitch.getName() == "A3" && djr::AudioAnalysis::Pitch().getName().isEmpty(),

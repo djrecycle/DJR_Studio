@@ -14,6 +14,92 @@ namespace
         periods of a low note, short enough that the note has not changed.
     */
     constexpr int pitchWindowSamples = 8192;
+    /** How much audio the frequency is measured over once the note is known:
+        three quarters of a second at 44.1 kHz, enough cycles of a low note for
+        its peak in the spectrum to be narrow. */
+    constexpr int pitchRefineSamples = 32768;
+
+    /** Magnitude of `samples` at `hertz`, by a direct sum (one frequency, so
+        no FFT): the samples are already windowed. */
+    double magnitudeAt(const std::vector<double>& samples, double hertz, double sampleRate)
+    {
+        const auto step = juce::MathConstants<double>::twoPi * hertz / sampleRate;
+        const auto stepCos = std::cos(step);
+        const auto stepSin = std::sin(step);
+        auto phaseCos = 1.0;
+        auto phaseSin = 0.0;
+        auto re = 0.0;
+        auto im = 0.0;
+
+        for (const auto sample : samples)
+        {
+            re += sample * phaseCos;
+            im -= sample * phaseSin;
+            const auto nextCos = phaseCos * stepCos - phaseSin * stepSin;
+            phaseSin = phaseSin * stepCos + phaseCos * stepSin;
+            phaseCos = nextCos;
+        }
+
+        return std::sqrt(re * re + im * im);
+    }
+
+    /** The fundamental's own peak in the spectrum, within 60 cents of
+        `estimate`, or `estimate` itself when that peak is not there.
+
+        Autocorrelation finds the right note but weighs the upper partials by
+        the square of their number when placing its peak, and on a real
+        instrument those partials sit a little sharp of exact multiples (a
+        piano's +5 to +25 cents by the seventh). That is enough to read a note
+        that is in tune 20 to 30 cents sharp. The fundamental alone is not
+        pulled, so where it is strong enough to measure, it is measured.
+    */
+    double refineFrequency(const std::vector<float>& mono, int start, double estimate, double sampleRate)
+    {
+        const auto length = juce::jmin(pitchRefineSamples, static_cast<int>(mono.size()) - start);
+
+        if (length < pitchWindowSamples || estimate <= 0.0)
+            return estimate;
+
+        std::vector<double> windowed(static_cast<size_t>(length));
+
+        for (int i = 0; i < length; ++i)
+        {
+            const auto hann = 0.5 - 0.5 * std::cos(juce::MathConstants<double>::twoPi * i / (length - 1));
+            windowed[static_cast<size_t>(i)] = hann * mono[static_cast<size_t>(start + i)];
+        }
+
+        constexpr int reach = 60;
+        std::array<double, 2 * reach + 1> magnitudes {};
+        auto best = 0;
+
+        for (int cents = -reach; cents <= reach; ++cents)
+        {
+            const auto index = static_cast<size_t>(cents + reach);
+            magnitudes[index] = magnitudeAt(windowed, estimate * std::pow(2.0, cents / 1200.0), sampleRate);
+
+            if (magnitudes[index] > magnitudes[static_cast<size_t>(best)])
+                best = static_cast<int>(index);
+        }
+
+        // A missing or faint fundamental - a bass heard through its harmonics,
+        // a note an octave out - has no peak of its own here to measure, and
+        // the edge of the range is not a peak.
+        auto strongest = 0.0;
+
+        for (int partial = 1; partial <= 4; ++partial)
+            strongest = juce::jmax(strongest, magnitudeAt(windowed, estimate * partial, sampleRate));
+
+        if (best == 0 || best == 2 * reach || magnitudes[static_cast<size_t>(best)] < 0.25 * strongest)
+            return estimate;
+
+        const auto before = std::log(magnitudes[static_cast<size_t>(best - 1)]);
+        const auto at = std::log(magnitudes[static_cast<size_t>(best)]);
+        const auto after = std::log(magnitudes[static_cast<size_t>(best + 1)]);
+        const auto curve = before - 2.0 * at + after;
+        const auto shift = curve < -1.0e-12 ? juce::jlimit(-0.5, 0.5, 0.5 * (before - after) / curve) : 0.0;
+
+        return estimate * std::pow(2.0, (best - reach + shift) / 1200.0);
+    }
     /** Sums one channel into another buffer, or mixes both down to mono. */
     std::vector<float> toMono(const juce::AudioBuffer<float>& audio, int numSamples)
     {
@@ -185,7 +271,7 @@ AudioAnalysis::Pitch AudioAnalysis::detectPitch(const juce::AudioBuffer<float>& 
             exactLag += juce::jlimit(-0.5, 0.5, 0.5 * (before - after) / curve);
     }
 
-    result.frequencyHz = sampleRate / exactLag;
+    result.frequencyHz = refineFrequency(mono, start, sampleRate / exactLag, sampleRate);
     result.confidence = juce::jlimit(0.0, 1.0, bestScore);
 
     const auto exact = 69.0 + 12.0 * std::log2(result.frequencyHz / 440.0);
