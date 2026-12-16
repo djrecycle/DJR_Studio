@@ -4729,6 +4729,13 @@ void SampleEditorView::drawChordMarkers(juce::Graphics& g, juce::Rectangle<int> 
     // However far out the view is, lines stay a few pixels apart and a flag
     // is only drawn where it clears the one before it: the rest are faint
     // lines, so a long song reads as a handful of names, not a wall.
+    //
+    // Which marker gets a flag is worked out from the first marker on, every
+    // time, whatever part of the view is being painted. Playback repaints only
+    // a thin strip around the playhead; skipping the markers left of that
+    // strip forgot the flag that had crowded the next one out, so the strip
+    // drew a flag the full paint had not - a sliver of it per strip, smeared
+    // along behind the playhead.
     auto lastLineX = -1.0e9;
     auto lastFlagRight = -1.0e9;
 
@@ -4740,15 +4747,23 @@ void SampleEditorView::drawChordMarkers(juce::Graphics& g, juce::Rectangle<int> 
             break;
 
         const auto width = juce::roundToInt(juce::GlyphArrangement::getStringWidth(font, marker.name)) + 10;
-        const auto flagFits = x >= lastFlagRight + 3.0 && x + width >= painted.getX();
+        const auto flagFits = x >= lastFlagRight + 3.0;
 
-        if (! flagFits && (x - lastLineX < 6.0 || x + width < painted.getX()))
+        if (! flagFits && x - lastLineX < 6.0)
+            continue;
+
+        lastLineX = x;
+
+        if (flagFits)
+            lastFlagRight = x + width;
+
+        // Only the drawing is skipped off to the left, not the bookkeeping above.
+        if (x + (flagFits ? width : 1) < painted.getX())
             continue;
 
         g.setColour(colour.withAlpha(flagFits ? 0.8f : 0.3f));
         g.fillRect(juce::Rectangle<float>(static_cast<float>(x), static_cast<float>(area.getY()), 1.0f,
                                           static_cast<float>(area.getHeight())));
-        lastLineX = x;
 
         if (! flagFits)
             continue;
@@ -4758,7 +4773,6 @@ void SampleEditorView::drawChordMarkers(juce::Graphics& g, juce::Rectangle<int> 
         g.fillRoundedRectangle(flag, 2.0f);
         g.setColour(Style::wave());
         g.drawText(marker.name, flag.toNearestInt(), juce::Justification::centred, false);
-        lastFlagRight = x + width;
     }
 }
 

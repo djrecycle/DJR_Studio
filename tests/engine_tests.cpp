@@ -2972,6 +2972,62 @@ int main()
         check(says("Key"), "info strip: and back on the audio they were found in, they are shown again");
     }
 
+    // --- Sample editor: chord flags look the same painted whole or in strips -
+    // Playback repaints only a thin strip around the playhead. A flag crowded
+    // out by the one before it must stay out in a strip too, or each strip
+    // draws its own sliver of it and the playhead leaves stripes behind.
+    {
+        juce::AudioBuffer<float> quiet(1, 4 * 48000);
+        quiet.clear();
+        auto song = djr::AudioClip::createFromBuffer("song", quiet, quiet.getNumSamples(), 48000.0);
+
+        djr::SampleEditorView view;
+        view.setSize(1000, 576);
+        view.setClipSource([&] { return song.get(); }, "test");
+
+        // Two chords close together, so the second's flag would overlap the first's.
+        juce::XmlElement marks("Marks");
+        for (const auto& [start, name] : { std::pair<double, const char*> { 48000.0, "F" }, { 50400.0, "Bb" },
+                                           { 96000.0, "Gm" }, { 98400.0, "Dm" }, { 144000.0, "Eb" } })
+        {
+            auto* chord = marks.createNewChildElement("Chord");
+            chord->setAttribute("start", start);
+            chord->setAttribute("length", 2400.0);
+            chord->setAttribute("name", name);
+        }
+        view.importMarks(marks);
+
+        juce::Image whole(juce::Image::ARGB, 1000, 576, true);
+        {
+            juce::Graphics g(whole);
+            view.paintEntireComponent(g, false);
+        }
+
+        juce::Image strips(juce::Image::ARGB, 1000, 576, true);
+        for (int x = 0; x < 1000; x += 4)
+        {
+            juce::Graphics g(strips);
+            g.reduceClipRegion(x, 0, 4, 576);
+            view.paintEntireComponent(g, false);
+        }
+
+        // Edges cut by a strip come out a shade different in places, all over
+        // the view; only a clear change of colour is a flag drawn or not drawn.
+        auto differing = 0;
+        for (int y = 0; y < 576; ++y)
+            for (int x = 0; x < 1000; ++x)
+            {
+                const auto a = whole.getPixelAt(x, y), b = strips.getPixelAt(x, y);
+                if (std::abs(a.getRed() - b.getRed()) > 48 || std::abs(a.getGreen() - b.getGreen()) > 48
+                    || std::abs(a.getBlue() - b.getBlue()) > 48 || std::abs(a.getAlpha() - b.getAlpha()) > 48)
+                    ++differing;
+            }
+
+        check(view.getChordMarkers().size() == 5 && differing == 0,
+              "chord flags: painted in thin strips, as during playback, they look as painted whole ("
+                  + juce::String(differing) + " pixels differ)");
+    }
+
     // --- MP3 files can be read ------------------------------------------------
     {
         const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("djr-mp3-test");
