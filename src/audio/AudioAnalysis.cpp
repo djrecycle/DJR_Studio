@@ -1198,8 +1198,89 @@ std::vector<AudioAnalysis::ChordSegment> AudioAnalysis::detectChords(const juce:
         heard[static_cast<size_t>(f)] = true;
     }
 
-    // Each of the 24 triads as a chroma shape, root, third and fifth.
-    const auto emission = [&chromas] (int frameIndex, int chord)
+    // The bass, measured on its own. In a full mix the notes above it often
+    // hold still - a pad, a guitar ringing the same two strings - while the
+    // bass walks from root to root, and folded in with everything else those
+    // held notes outvote it: Gm7 and Ebmaj9 both hold a whole Bb triad, so a
+    // song moving Bb, Gm, Eb under a held Bb and F read as Bb from end to end.
+    // A player tells those chords apart by the bass, so the bass gets a say in
+    // the root. Its window is longer than a frame, centred on it, because the
+    // low semitones are only a few hertz apart.
+    //
+    // Nothing above a few hundred hertz matters here, so the bass is read
+    // from a copy averaged down to about 4 kHz: a tenth of the work at 44.1 or
+    // 48 kHz. Averaging over a block is a filter whose nulls fall exactly on
+    // the new rate's multiples, which is where anything that would fold down
+    // into the bass comes from.
+    constexpr int lowestBassNote = 36, highestBassNote = 54;   // C2 to F#3
+    const auto decimation = juce::jmax(1, static_cast<int>(sampleRate / 4000.0));
+    const auto bassRate = sampleRate / decimation;
+    std::vector<double> bassMono(mono.size() / static_cast<size_t>(decimation));
+
+    for (size_t i = 0; i < bassMono.size(); ++i)
+    {
+        auto sum = 0.0;
+        for (int k = 0; k < decimation; ++k)
+            sum += mono[i * static_cast<size_t>(decimation) + static_cast<size_t>(k)];
+        bassMono[i] = sum / decimation;
+    }
+
+    const auto bassLength = juce::jmax(16, juce::roundToInt(bassRate * 0.7));
+    std::vector<double> bassWindow(static_cast<size_t>(bassLength));
+
+    for (int i = 0; i < bassLength; ++i)
+        bassWindow[static_cast<size_t>(i)] = 0.5 - 0.5 * std::cos(2.0 * juce::MathConstants<double>::pi * i / (bassLength - 1));
+
+    std::vector<std::array<double, 12>> bassChromas(static_cast<size_t>(numFrames));
+    std::vector<double> bassSegment(static_cast<size_t>(bassLength));
+
+    for (int f = 0; f < numFrames; ++f)
+    {
+        auto& bass = bassChromas[static_cast<size_t>(f)];
+        bass.fill(0.0);
+
+        if (! heard[static_cast<size_t>(f)])
+            continue;
+
+        const auto centre = (static_cast<long long>(f) * frameSize + frameSize / 2) / decimation;
+        const auto first = centre - bassLength / 2;
+
+        for (int i = 0; i < bassLength; ++i)
+        {
+            const auto index = first + i;
+            bassSegment[static_cast<size_t>(i)] = index >= 0 && index < static_cast<long long>(bassMono.size())
+                                                      ? bassMono[static_cast<size_t>(index)] * bassWindow[static_cast<size_t>(i)]
+                                                      : 0.0;
+        }
+
+        for (int note = lowestBassNote; note <= highestBassNote; ++note)
+        {
+            const auto frequency = 440.0 * std::pow(2.0, (note - 69) / 12.0);
+            const auto coefficient = 2.0 * std::cos(2.0 * juce::MathConstants<double>::pi * frequency / bassRate);
+            auto s1 = 0.0, s2 = 0.0;
+
+            for (int i = 0; i < bassLength; ++i)
+            {
+                const auto s0 = bassSegment[static_cast<size_t>(i)] + coefficient * s1 - s2;
+                s2 = s1;
+                s1 = s0;
+            }
+
+            bass[static_cast<size_t>(note % 12)] += juce::jmax(0.0, s1 * s1 + s2 * s2 - coefficient * s1 * s2);
+        }
+
+        // Relative to the strongest bass note: what counts is which note the
+        // bass is on, not how loud it is.
+        const auto strongest = *std::max_element(bass.begin(), bass.end());
+
+        if (strongest > 0.0)
+            for (auto& value : bass)
+                value /= strongest;
+    }
+
+    // How a triad fits the notes heard: each of the 24 as a chroma shape,
+    // root, third and fifth.
+    const auto triadFit = [&chromas] (int frameIndex, int chord)
     {
         const auto root = chord % 12;
         const auto third = (root + (chord >= 12 ? 3 : 4)) % 12;
@@ -1215,6 +1296,15 @@ std::vector<AudioAnalysis::ChordSegment> AudioAnalysis::detectChords(const juce:
 
         return (chroma[static_cast<size_t>(root)] + chroma[static_cast<size_t>(third)] + chroma[static_cast<size_t>(fifth)])
                / (std::sqrt(3.0) * std::sqrt(norm));
+    };
+
+    // What the path below weighs: mostly that fit, partly whether the bass is
+    // on the chord's root.
+    constexpr double bassWeight = 0.35;
+    const auto emission = [&triadFit, &bassChromas] (int frameIndex, int chord)
+    {
+        return (1.0 - bassWeight) * triadFit(frameIndex, chord)
+               + bassWeight * bassChromas[static_cast<size_t>(frameIndex)][static_cast<size_t>(chord % 12)];
     };
 
     // A frame in which no triad is near the notes - noise, a drum fill - says
@@ -1280,7 +1370,7 @@ std::vector<AudioAnalysis::ChordSegment> AudioAnalysis::detectChords(const juce:
         for (int t = length - 1; t >= 0; --t)
         {
             label[static_cast<size_t>(f + t)] = chord;
-            fit[static_cast<size_t>(f + t)] = emission(f + t, chord);
+            fit[static_cast<size_t>(f + t)] = triadFit(f + t, chord);
             chord = from[static_cast<size_t>(t)][static_cast<size_t>(chord)];
         }
 

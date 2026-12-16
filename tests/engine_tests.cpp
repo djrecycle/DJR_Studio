@@ -2022,6 +2022,50 @@ int main()
                                                       + juce::String(static_cast<int>(stiff)) + " of " + juce::String(static_cast<int>(base)) + ")");
             }
 
+            // A full mix whose upper notes hold still: Bb and F ringing over
+            // Bb Gm Eb F, the bass on each root, drum hits on every beat. Every
+            // one of those chords but F holds Bb and F, so without the bass the
+            // whole song read as one long Bb.
+            {
+                const auto tone = [&] (juce::AudioBuffer<float>& into, int start, int length, int note, float level,
+                                       int harmonics, int phase)
+                {
+                    const auto frequency = 440.0 * std::pow(2.0, (note - 69) / 12.0);
+                    for (int k = 1; k <= harmonics && k * frequency < rate / 2.0; ++k)
+                        for (int i = 0; i < length; ++i)
+                            into.addSample(0, start + i, level / static_cast<float>(k)
+                                                             * static_cast<float>(std::sin(2.0 * juce::MathConstants<double>::pi * k * frequency * i / rate
+                                                                                           + phase * k)));
+                };
+
+                const std::pair<int, bool> progression[] = { { 10, false }, { 7, true }, { 3, false }, { 5, false },
+                                                             { 10, false }, { 7, true }, { 3, false }, { 5, false } };
+                const auto chordLength = static_cast<int>(2.0 * rate);
+                juce::AudioBuffer<float> mix(1, chordLength * 8);
+                mix.clear();
+
+                for (int j = 0; j < 8; ++j)
+                {
+                    const auto [root, minor] = progression[j];
+                    const auto low = 60 + root > 66 ? 48 + root : 60 + root;
+                    for (const auto note : { low, low + (minor ? 3 : 4), low + 7 })
+                        tone(mix, j * chordLength, chordLength, note, 0.05f, 6, j);
+                    tone(mix, j * chordLength, chordLength, root < 8 ? 36 + root : 24 + root, 0.18f, 8, 0);
+                }
+
+                tone(mix, 0, mix.getNumSamples(), 70, 0.14f, 6, 0);   // Bb4, held throughout
+                tone(mix, 0, mix.getNumSamples(), 77, 0.14f, 6, 0);   // F5, held throughout
+
+                juce::Random hits(5);
+                const auto beat = static_cast<int>(0.5 * rate);
+                for (int start = 0; start < mix.getNumSamples(); start += beat)
+                    for (int i = 0; i < beat && start + i < mix.getNumSamples(); ++i)
+                        mix.addSample(0, start + i, 0.1f * (hits.nextFloat() * 2.0f - 1.0f)
+                                                        * static_cast<float>(std::exp(-18.0 * i / rate)));
+
+                expectChords(mix, { "Bb", "Gm", "Eb", "F", "Bb", "Gm", "Eb", "F" }, "Bb Gm Eb F under a held Bb and F");
+            }
+
             check(djr::AudioAnalysis::detectChords(silence, silence.getNumSamples(), 44100.0).empty(),
                   "chord detection: silence has no chords");
 
