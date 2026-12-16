@@ -649,9 +649,36 @@ void PianoRollView::mouseDown(const juce::MouseEvent& event)
 
     if (activeTool == Tool::draw)
     {
-        drawing = true;
+        // FL's Draw: the click places one note (or one chord stamp), and as
+        // long as the button is held that note follows the pointer - it is
+        // put down where the button is let go. A drag never leaves a trail
+        // of notes behind it.
+        const auto countBefore = model.getNotes().size();
         drawNoteAt(event.getPosition());
         startPreview(yToPitch(event.y), 0.85f);
+
+        const auto notes = model.getNotes();
+        const auto pointerPitch = yToPitch(event.y);
+        clearNoteSelection();
+
+        // addNote / addNoteGroup append, so whatever is past the old count is new.
+        for (int i = countBefore; i < notes.size(); ++i)
+        {
+            if (draggedNote < 0 || notes[i].pitch == pointerPitch)
+                draggedNote = i;
+
+            if (notes.size() - countBefore > 1)
+                selectedNotes.add(i);
+        }
+
+        if (juce::isPositiveAndBelow(draggedNote, notes.size()))
+        {
+            carryingDrawnNotes = true;
+            dragGrabBeat = beat;
+            dragGrabOffsetBeats = beat - notes[draggedNote].startBeat;
+            dragGrabPitch = pointerPitch;
+            beginGroupDrag();
+        }
     }
 }
 
@@ -701,14 +728,6 @@ void PianoRollView::mouseDrag(const juce::MouseEvent& event)
     {
         marquee = juce::Rectangle<int>(event.getMouseDownPosition(), event.getPosition());
         repaint();
-        return;
-    }
-
-    if (drawing)
-    {
-        if (drawNoteAt(event.getPosition()))
-            startPreview(yToPitch(event.y), 0.85f);
-
         return;
     }
 
@@ -818,9 +837,12 @@ void PianoRollView::mouseUp(const juce::MouseEvent& event)
     if (onEditGesture)
         onEditGesture(false);
 
-    drawing = false;
-    lastDrawnBeat = -1.0;
-    lastDrawnPitch = -1;
+    // A chord just stamped was selected only so it could be carried as one;
+    // once it is down it is an ordinary chord again, nothing left highlighted.
+    if (carryingDrawnNotes)
+        clearNoteSelection();
+
+    carryingDrawnNotes = false;
     draggedNote = -1;
     resizingNote = false;
     repaint();
@@ -837,7 +859,7 @@ void PianoRollView::setTool(Tool tool)
     marqueeActive = false;
     marquee = {};
     zoomDrag = {};
-    drawing = false;
+    carryingDrawnNotes = false;
     draggedNote = -1;
     repaint();
 }
@@ -1279,11 +1301,6 @@ bool PianoRollView::drawNoteAt(juce::Point<int> position)
 
     const auto beat = model.snapToGrid(xToBeat(position.x));
     const auto pitch = yToPitch(position.y);
-
-    // A sweep must not stack a pile of notes on the same slot.
-    if (pitch == lastDrawnPitch && std::abs(beat - lastDrawnBeat) < 1.0e-6)
-        return false;
-
     const auto length = stickyNoteLengthBeats > 0.0 ? stickyNoteLengthBeats
                                                     : juce::jmax(0.25, model.getSnapBeats() * 4.0);
     auto wroteAny = false;
@@ -1327,12 +1344,6 @@ bool PianoRollView::drawNoteAt(juce::Point<int> position)
     {
         model.addNote(pitch, beat, length, 0.85f);
         wroteAny = true;
-    }
-
-    if (wroteAny)
-    {
-        lastDrawnBeat = beat;
-        lastDrawnPitch = pitch;
     }
 
     return wroteAny;

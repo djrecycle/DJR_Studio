@@ -53,8 +53,9 @@ Studio-style shell of floating panels.
 
 ![Piano roll](docs/screenshots/piano-roll.png)
 
-- Seven tools: Select (note marquee, move & delete groups), Draw (sweep
-  notes), Delete, Mute, Slice, Zoom, Playback.
+- Seven tools: Select (note marquee, move & delete groups), Draw (click to
+  place a note, hold and drag to move it before letting go), Delete, Mute,
+  Slice, Zoom, Playback.
 - Note names drawn inside each note block, spelled like the keyboard labels,
   so a MIDI part can be read at a glance.
 - Scale/key highlighting and a chord stamp with a categorized chord menu.
