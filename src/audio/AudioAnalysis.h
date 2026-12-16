@@ -189,9 +189,12 @@ namespace AudioAnalysis
 
         The energy of each semitone is measured frame by frame, folded into
         twelve pitch classes, and held against major and minor triads in all
-        twelve roots. The best match for every frame is then chosen with a
-        cost for changing, so a passing note does not read as a new chord and a
-        chord is only called changed when the notes really moved. Only major
+        twelve roots. The bass is measured on its own as well and has a say in
+        the root, because the notes above it often hold still while it moves:
+        over a held Bb and F, Bb - Gm - Eb would otherwise all read as Bb.
+        The best match for every frame is then chosen with a cost for
+        changing, so a passing note does not read as a new chord and a chord
+        is only called changed when the notes really moved. Only major
         and minor triads are named: a seventh or a suspended chord comes out as
         the triad it most resembles. Empty when the audio is not tonal enough
         to say. Looks at no more than the first ten minutes.
