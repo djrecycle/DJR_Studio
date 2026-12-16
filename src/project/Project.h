@@ -11,6 +11,10 @@ struct ProjectTrackState
     juce::String type;
     float volume = 0.8f;
     float pan = 0.0f;
+    /** The input stage: trim in dB and polarity. Absent from files saved
+        before they existed, which read back as 0 dB and not inverted. */
+    float trimDb = 0.0f;
+    bool phaseInverted = false;
     bool mute = false;
     bool solo = false;
     /** Legacy single clip, kept so older projects still open. */

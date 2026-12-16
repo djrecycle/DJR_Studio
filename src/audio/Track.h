@@ -81,6 +81,19 @@ public:
     float getVolume() const noexcept;
     void setPan(float newPan) noexcept;
     float getPan() const noexcept;
+
+    /** The channel's input stage, ahead of the inserts, as on a desk: a trim
+        to bring a quiet or a hot source to a sensible level before any plugin
+        meets it, and a polarity flip for a source that cancels against
+        another - two mics on one drum, a sample layered out of phase. On a
+        frozen track both are already in the render.
+    */
+    static constexpr float minTrimDb = -24.0f;
+    static constexpr float maxTrimDb = 24.0f;
+    void setTrimDb(float newTrimDb) noexcept;
+    float getTrimDb() const noexcept;
+    void setPhaseInverted(bool shouldInvert) noexcept;
+    bool isPhaseInverted() const noexcept;
     void setMuted(bool shouldMute) noexcept;
     bool isMuted() const noexcept;
     void setSoloed(bool shouldSolo) noexcept;
@@ -349,6 +362,8 @@ private:
     void applyParameterAutomation(juce::AudioPluginInstance& plugin, int pluginSlot) noexcept;
     /** Volume and pan, ramped across the block when automation is moving them. */
     void applyLevels(juce::AudioBuffer<float>& buffer) const noexcept;
+    /** Trim and polarity, ramped from where the last block left them. */
+    void applyInputStage(juce::AudioBuffer<float>& buffer) noexcept;
     void mixInInput(juce::AudioBuffer<float>& buffer, const TrackPlaybackContext& context) const noexcept;
 
     juce::String name;
@@ -377,6 +392,11 @@ private:
     std::atomic<bool> inputStereo { true };
     std::atomic<float> volume { defaultVolume };
     std::atomic<float> pan { 0.0f };
+    std::atomic<float> trimDb { 0.0f };
+    std::atomic<bool> phaseInverted { false };
+    /** What the input stage scaled the last block to, polarity included.
+        Audio thread only. */
+    float lastInputGain = 1.0f;
     std::atomic<bool> muted { false };
     std::atomic<bool> soloed { false };
     std::atomic<bool> recordArmed { false };

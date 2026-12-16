@@ -12641,6 +12641,103 @@ int main()
         check(filtered->getIndexOfDevice(nullptr, false) == 0, "jack devices: the open device's index is its place in the filtered list");
     }
 
+    // --- Trim and phase invert, the channel's input stage ----------------------
+    {
+        constexpr int block = 256;
+        djr::Track track("input", djr::TrackKind::audio);
+        track.prepare(48000.0, block);
+        track.setInputMonitoring(true);
+
+        // A steady sine at the input, a whole number of cycles a block so
+        // every block starts where the last one did.
+        juce::AudioBuffer<float> input(2, block);
+        for (int i = 0; i < block; ++i)
+            for (int channel = 0; channel < 2; ++channel)
+                input.setSample(channel, i, 0.25f * static_cast<float>(std::sin(2.0 * juce::MathConstants<double>::pi * 4.0 * i / block)));
+
+        juce::AudioBuffer<float> out(2, block);
+        juce::MidiBuffer midi;
+        djr::TrackPlaybackContext context;
+        context.sampleRate = 48000.0;
+        context.inputBuffer = &input;
+
+        const auto run = [&] (int blocks)
+        {
+            for (int b = 0; b < blocks; ++b)
+                track.processAudio(out, midi, context);
+            juce::AudioBuffer<float> copy(out);
+            return copy;
+        };
+
+        const auto plain = run(3);
+        const auto plainPeak = plain.getMagnitude(0, 0, block);
+
+        track.setTrimDb(6.0f);
+        const auto boosted = run(3).getMagnitude(0, 0, block);
+        track.setTrimDb(-24.0f);
+        const auto cut = run(3).getMagnitude(0, 0, block);
+        check(plainPeak > 0.01f && std::abs(boosted / plainPeak - juce::Decibels::decibelsToGain(6.0f)) < 0.01f
+                  && std::abs(cut / plainPeak - juce::Decibels::decibelsToGain(-24.0f)) < 0.001f,
+              "trim: +6 dB and -24 dB scale the channel by exactly that (got x" + juce::String(boosted / plainPeak, 3)
+                  + ", x" + juce::String(cut / plainPeak, 4) + ")");
+
+        track.setTrimDb(100.0f);
+        const auto high = track.getTrimDb();
+        track.setTrimDb(-100.0f);
+        check(high == djr::Track::maxTrimDb && track.getTrimDb() == djr::Track::minTrimDb,
+              "trim: held to its range of -24 to +24 dB");
+
+        track.setTrimDb(0.0f);
+        run(3);
+
+        // The block the polarity flips in glides through silence: it starts
+        // where the signal was, not upside down already - that jump is a click.
+        track.setPhaseInverted(true);
+        const auto flipping = run(1);
+        const auto inverted = run(2);
+        auto cancels = 0.0f;
+        for (int i = 0; i < block; ++i)
+            cancels = juce::jmax(cancels, std::abs(inverted.getSample(0, i) + plain.getSample(0, i)));
+        check(cancels < 1.0e-4f, "phase invert: the channel comes out upside down, cancelling the plain signal exactly");
+        auto offRamp = 0.0f;
+        for (int i = 0; i < block; ++i)
+            offRamp = juce::jmax(offRamp, std::abs(flipping.getSample(0, i) - plain.getSample(0, i) * (1.0f - 2.0f * i / block)));
+        check(offRamp < 1.0e-4f, "phase invert: switching it fades from + to - across the block instead of jumping (no click)");
+
+        track.setPhaseInverted(false);
+        run(2);
+        check(! track.isPhaseInverted() && std::abs(run(1).getSample(0, 10) - plain.getSample(0, 10)) < 1.0e-4f,
+              "phase invert: switched off, the channel is back as it was");
+
+        // Saved with the project and read back; an untouched track writes neither.
+        djr::Project saved;
+        djr::ProjectTrackState trimmed, untouched;
+        trimmed.name = "trimmed";
+        trimmed.trimDb = -3.5f;
+        trimmed.phaseInverted = true;
+        untouched.name = "untouched";
+        saved.tracks.add(trimmed);
+        saved.tracks.add(untouched);
+
+        const auto json = juce::JSON::toString(saved.toVar());
+        djr::Project read;
+        read.fromVar(juce::JSON::parse(json));
+        check(read.tracks.size() == 2 && std::abs(read.tracks[0].trimDb + 3.5f) < 1.0e-6f && read.tracks[0].phaseInverted
+                  && read.tracks[1].trimDb == 0.0f && ! read.tracks[1].phaseInverted,
+              "trim and phase: written into the project and read back");
+        check(json.indexOf("trimDb") == json.lastIndexOf("trimDb") && json.indexOf("phaseInverted") == json.lastIndexOf("phaseInverted"),
+              "trim and phase: a track left alone does not write them");
+
+        using Strip = djr::MixerChannelStrip;
+        check(Strip::trimAfterDrag(0.0f, 30, false) > 2.9f && Strip::trimAfterDrag(0.0f, -30, false) < -2.9f
+                  && std::abs(Strip::trimAfterDrag(0.0f, 40, true) - 1.0f) < 1.0e-5f
+                  && Strip::trimAfterDrag(20.0f, 1000, false) == djr::Track::maxTrimDb,
+              "trim row: a tenth of a dB a pixel, a fortieth with Shift, held to the range");
+        check(std::abs(Strip::trimAfterWheel(0.0f, 0.1f) - 0.5f) < 1.0e-6f && Strip::trimAfterWheel(0.0f, -0.1f) < 0.0f,
+              "trim row: one wheel notch is half a dB");
+
+    }
+
     // --- Send controls on the mixer strip ------------------------------------
     // Sends used to be thin bars that only appeared once assigned from a menu,
     // set by where on the bar you clicked. They are rows now, dragged

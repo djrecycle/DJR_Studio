@@ -4473,6 +4473,8 @@ void MainComponent::synchroniseProjectState()
 
         state.volume = track->getVolume();
         state.pan = track->getPan();
+        state.trimDb = track->getTrimDb();
+        state.phaseInverted = track->isPhaseInverted();
         state.mute = track->isMuted();
         // Auditioning a pattern solos its track for the moment; what is saved
         // is the solo the user set, which comes back when it ends.
@@ -5168,6 +5170,8 @@ void MainComponent::applyProjectToSession()
         runtimeTrack->setName(projectTrack.name);
         runtimeTrack->setVolume(projectTrack.volume);
         runtimeTrack->setPan(projectTrack.pan);
+        runtimeTrack->setTrimDb(projectTrack.trimDb);
+        runtimeTrack->setPhaseInverted(projectTrack.phaseInverted);
         runtimeTrack->setMuted(projectTrack.mute);
         runtimeTrack->setSoloed(projectTrack.solo);
 
