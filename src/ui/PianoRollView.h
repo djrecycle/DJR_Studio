@@ -32,7 +32,7 @@ public:
     enum class Tool
     {
         select,     ///< marquee, move and resize notes
-        draw,       ///< add notes, sweep to add a run of them
+        draw,       ///< add a note; held, it follows the pointer until let go
         erase,      ///< remove notes
         mute,       ///< silence a note without removing it
         slice,      ///< cut a note in two
@@ -217,7 +217,7 @@ private:
 
     /** Applies the active tool to the note under the pointer. True if handled. */
     bool applyToolToNote(int noteIndex);
-    /** Adds a note under the pointer if that spot is free; used by draw sweeps.
+    /** Adds a note under the pointer if that spot is free; used by the draw tool.
         With the chord stamp on, writes every interval of the active chord
         instead of the one pitch clicked.
     */
@@ -324,10 +324,11 @@ private:
     int dragGrabPitch = 60;
     /** Live drag rectangle for the zoom tool. */
     juce::Rectangle<int> zoomDrag;
-    /** Sweep state for the draw tool. */
-    bool drawing = false;
-    double lastDrawnBeat = -1.0;
-    int lastDrawnPitch = -1;
+    /** True from a draw click until the button is let go: the note (or chord)
+        just placed rides along with the pointer instead of new ones being
+        drawn along the way.
+    */
+    bool carryingDrawnNotes = false;
     /** The length new notes are drawn with. Sticky: resizing a note, or just
         clicking one, sets this so the next note drawn matches it too,
         rather than resetting to the snap-derived default every time.

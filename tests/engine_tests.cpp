@@ -10361,6 +10361,60 @@ int main()
         roll.mouseUp(mouse(key, key));
         check(heardKey.size() == 1 && heldNotes().isEmpty(), "piano roll: a key clicked in the key column is heard");
 
+        // Draw, held and dragged: one note, carried to where the button is let
+        // go - not a trail of notes along the way.
+        {
+            djr::MidiClip drawClip;
+            model.setTargetClip(&drawClip);
+            roll.setTool(djr::PianoRollView::Tool::draw);
+
+            const juce::Point<int> from { 300, 300 };
+            const juce::Point<int> to { 460, 220 };
+            roll.mouseDown(mouse(from, from));
+            const auto placed = model.getNotes().isEmpty() ? djr::MidiNote {} : model.getNotes()[0];
+
+            for (int step = 1; step <= 8; ++step)
+            {
+                const auto at = from + (to - from) * step / 8;
+                roll.mouseDrag(mouse(at, from));
+            }
+
+            roll.mouseUp(mouse(to, from));
+            const auto after = model.getNotes();
+            check(after.size() == 1 && after[0].pitch > placed.pitch && after[0].startBeat > placed.startBeat
+                      && std::abs(after[0].lengthBeats - placed.lengthBeats) < 1.0e-9,
+                  "piano roll: draw held and dragged leaves one note, moved to where it was let go ("
+                      + juce::String(after.size()) + " notes)");
+
+            // A chord stamp travels as one chord, and is left unselected.
+            roll.handleHelperBadgeClick(false, {});
+            const juce::Point<int> chordAt { 300, 380 };
+            const juce::Point<int> chordTo { 380, 340 };
+            roll.mouseDown(mouse(chordAt, chordAt));
+            const auto stamped = model.getNotes();
+            roll.mouseDrag(mouse(chordTo, chordAt));
+            roll.mouseUp(mouse(chordTo, chordAt));
+            const auto carried = model.getNotes();
+            roll.handleHelperBadgeClick(false, {});
+
+            auto sameShape = stamped.size() == 4 && carried.size() == 4;
+            if (sameShape)
+            {
+                const auto deltaPitch = carried[1].pitch - stamped[1].pitch;
+                const auto deltaBeat = carried[1].startBeat - stamped[1].startBeat;
+                sameShape = deltaPitch > 0 && deltaBeat > 0.0;
+                for (int i = 1; i < 4; ++i)
+                    sameShape = sameShape && carried[i].pitch - stamped[i].pitch == deltaPitch
+                                && std::abs(carried[i].startBeat - stamped[i].startBeat - deltaBeat) < 1.0e-9;
+            }
+
+            check(sameShape && roll.getNumSelectedNotes() == 0,
+                  "piano roll: a chord stamp drawn and dragged moves as one chord, then is left unselected ("
+                      + juce::String(carried.size()) + " notes)");
+
+            model.setTargetClip(&clip);
+        }
+
         // A note picked in one pattern is no selection in the next: Quantize
         // there must pull every note in, not whatever sat at the same index.
         {
