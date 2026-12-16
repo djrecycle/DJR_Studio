@@ -179,6 +179,41 @@ float Track::getPan() const noexcept
     return pan.load(std::memory_order_acquire);
 }
 
+void Track::setTrimDb(float newTrimDb) noexcept
+{
+    trimDb.store(juce::jlimit(minTrimDb, maxTrimDb, newTrimDb), std::memory_order_release);
+}
+
+float Track::getTrimDb() const noexcept
+{
+    return trimDb.load(std::memory_order_acquire);
+}
+
+void Track::setPhaseInverted(bool shouldInvert) noexcept
+{
+    phaseInverted.store(shouldInvert, std::memory_order_release);
+}
+
+bool Track::isPhaseInverted() const noexcept
+{
+    return phaseInverted.load(std::memory_order_acquire);
+}
+
+void Track::applyInputStage(juce::AudioBuffer<float>& buffer) noexcept
+{
+    const auto target = juce::Decibels::decibelsToGain(getTrimDb()) * (isPhaseInverted() ? -1.0f : 1.0f);
+
+    // From where the last block ended to where this one should: a trim being
+    // dragged glides instead of stepping, and a flipped polarity passes
+    // through silence on its way rather than jumping - which is a click.
+    if (target != lastInputGain)
+        buffer.applyGainRamp(0, buffer.getNumSamples(), lastInputGain, target);
+    else if (target != 1.0f)
+        buffer.applyGain(target);
+
+    lastInputGain = target;
+}
+
 void Track::setMuted(bool shouldMute) noexcept
 {
     muted.store(shouldMute, std::memory_order_release);
@@ -789,6 +824,11 @@ void Track::processAudio(juce::AudioBuffer<float>& buffer,
         // but hold the track silent.
         if (trackKind == TrackKind::midi || trackKind == TrackKind::instrument)
             channelSettings.processAudio(buffer);
+
+        // Trim and polarity before the inserts, as a desk's input stage sits
+        // before its insert points: a compressor should meet the level the
+        // trim set, not the raw source.
+        applyInputStage(buffer);
 
         processInserts(buffer, midi);
 

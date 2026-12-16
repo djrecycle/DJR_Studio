@@ -145,6 +145,20 @@ float MixerChannelStrip::sendLevelAfterDrag(float startLevel, int deltaPixels, b
     return juce::jlimit(0.0f, maxSendLevel, startLevel + maxSendLevel * static_cast<float>(deltaPixels) / range);
 }
 
+float MixerChannelStrip::trimAfterDrag(float startDb, int deltaPixels, bool fine) noexcept
+{
+    const auto step = fine ? 0.025f : 0.1f;
+    return juce::jlimit(Track::minTrimDb, Track::maxTrimDb, startDb + step * static_cast<float>(deltaPixels));
+}
+
+float MixerChannelStrip::trimAfterWheel(float db, float wheelDelta) noexcept
+{
+    if (wheelDelta == 0.0f)
+        return db;
+
+    return juce::jlimit(Track::minTrimDb, Track::maxTrimDb, db + (wheelDelta > 0.0f ? 0.5f : -0.5f));
+}
+
 float MixerChannelStrip::sendLevelAfterWheel(float level, float wheelDelta) noexcept
 {
     if (wheelDelta == 0.0f)
@@ -369,6 +383,52 @@ void MixerChannelStrip::paint(juce::Graphics& g)
         }
     }
 
+    // Input: polarity and trim ---------------------------------------------
+    // Ahead of everything else on the channel, so it sits first: "Ø" lit in
+    // the channel's colour when the polarity is flipped, then the trim as a
+    // bar filling out from the middle, left for a cut and right for a boost.
+    if (const auto inputRow = getInputRowBounds(); ! inputRow.isEmpty())
+    {
+        const auto phase = getPhaseButtonBounds();
+        const auto inverted = track->isPhaseInverted();
+        const auto phaseHovered = phase.contains(hoverPosition);
+
+        g.setColour(inverted ? colour.withAlpha(0.85f) : Theme::inset().brighter(phaseHovered ? 0.15f : 0.0f));
+        g.fillRoundedRectangle(phase.toFloat(), 2.5f);
+        g.setColour(inverted ? Theme::panelDeep() : (phaseHovered ? Theme::text() : Theme::mutedText()));
+        g.setFont(Theme::mono(11.0f, inverted));
+        g.drawText(juce::String::fromUTF8("\xc3\x98"), phase, juce::Justification::centred, false);
+
+        const auto trim = getTrimBounds();
+        const auto trimDb = track->getTrimDb();
+        const auto trimHovered = trim.contains(hoverPosition) || draggingTrim;
+
+        g.setColour(Theme::inset().brighter(trimHovered ? 0.15f : 0.0f));
+        g.fillRoundedRectangle(trim.toFloat(), 2.5f);
+
+        if (std::abs(trimDb) >= 0.05f)
+        {
+            const auto centre = static_cast<float>(trim.getCentreX());
+            const auto reach = trimDb / Track::maxTrimDb * (static_cast<float>(trim.getWidth()) / 2.0f - 1.0f);
+            const auto fill = juce::Rectangle<float>(juce::jmin(centre, centre + reach), static_cast<float>(trim.getY()) + 1.0f,
+                                                     std::abs(reach), static_cast<float>(trim.getHeight()) - 2.0f);
+            g.setColour(colour.withAlpha(0.45f));
+            g.fillRoundedRectangle(fill, 2.0f);
+        }
+
+        // 0 dB marked by a tick top and bottom, clear of the text between.
+        g.setColour(Theme::outlineStrong());
+        g.fillRect(static_cast<float>(trim.getCentreX()), static_cast<float>(trim.getY()) + 1.0f, 1.0f, 3.0f);
+        g.fillRect(static_cast<float>(trim.getCentreX()), static_cast<float>(trim.getBottom()) - 4.0f, 1.0f, 3.0f);
+
+        const auto untouched = std::abs(trimDb) < 0.05f;
+        g.setFont(Theme::mono(10.0f, ! untouched));
+        g.setColour(untouched ? Theme::faintText() : Theme::textSoft());
+        g.drawText(untouched ? TRANS("TRIM")
+                             : (trimDb > 0.0f ? "+" : "") + juce::String(trimDb, 1),
+                   trim, juce::Justification::centred, false);
+    }
+
     // Channel EQ -------------------------------------------------------------
     // One row: an on/off dot, "EQ" and the response in miniature, so a
     // channel that is being EQ'd says so at a glance.
@@ -539,10 +599,14 @@ void MixerChannelStrip::mouseMove(const juce::MouseEvent& event)
     const auto sendBefore = getSendRowAt(hoverPosition);
     const auto insertBefore = getInsertRowAt(hoverPosition);
     const auto eqBefore = getEqRowBounds().contains(hoverPosition);
+    const auto phaseBefore = getPhaseButtonBounds().contains(hoverPosition);
+    const auto trimBefore = getTrimBounds().contains(hoverPosition);
     hoverPosition = event.getPosition();
 
     if (getSendRowAt(hoverPosition) != sendBefore || getInsertRowAt(hoverPosition) != insertBefore
-        || getEqRowBounds().contains(hoverPosition) != eqBefore)
+        || getEqRowBounds().contains(hoverPosition) != eqBefore
+        || getPhaseButtonBounds().contains(hoverPosition) != phaseBefore
+        || getTrimBounds().contains(hoverPosition) != trimBefore)
         repaint();
 }
 
@@ -551,7 +615,7 @@ void MixerChannelStrip::mouseExit(const juce::MouseEvent& event)
     juce::ignoreUnused(event);
 
     if (getSendRowAt(hoverPosition) >= 0 || getInsertRowAt(hoverPosition) >= 0
-        || getEqRowBounds().contains(hoverPosition))
+        || getEqRowBounds().contains(hoverPosition) || getInputRowBounds().contains(hoverPosition))
         repaint();
 
     hoverPosition = { -1, -1 };
@@ -559,6 +623,13 @@ void MixerChannelStrip::mouseExit(const juce::MouseEvent& event)
 
 void MixerChannelStrip::mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel)
 {
+    if (track != nullptr && getTrimBounds().contains(event.getPosition()))
+    {
+        track->setTrimDb(trimAfterWheel(track->getTrimDb(), wheel.deltaY));
+        repaint();
+        return;
+    }
+
     if (const auto row = getSendRowAt(event.getPosition()); row >= 0 && track != nullptr)
     {
         const auto slot = getSendRows()[(size_t) row];
@@ -578,6 +649,12 @@ void MixerChannelStrip::mouseWheelMove(const juce::MouseEvent& event, const juce
 
 juce::String MixerChannelStrip::getTooltip()
 {
+    if (getPhaseButtonBounds().contains(hoverPosition))
+        return TRANS("Phase invert - flips the polarity of this channel, for a source that cancels against another. Click: on/off");
+
+    if (getTrimBounds().contains(hoverPosition))
+        return TRANS("Trim - the level coming in, before the EQ and the effects. Drag or scroll (Shift = fine) - double-click: 0 dB");
+
     if (getEqRowBounds().contains(hoverPosition))
         return isMaster() ? TRANS("Master EQ - click: edit - dot: on/off - right-click: reset")
                           : TRANS("Channel EQ - click: edit - dot: on/off - right-click: reset");
@@ -664,8 +741,38 @@ juce::Rectangle<int> MixerChannelStrip::getEqRowBounds() const
         return {};
 
     auto area = getLocalBounds().reduced(stripPadding);
+    area.removeFromTop(getTopRowsHeight());
+    return area.withHeight(sendSlotHeight);
+}
+
+int MixerChannelStrip::getTopRowsHeight() const
+{
+    auto height = nameRowHeight + rowGap + panRowHeight + rowGap;
+
+    if (! isMaster() && track != nullptr)
+        height += sendSlotHeight + rowGap;
+
+    return height;
+}
+
+juce::Rectangle<int> MixerChannelStrip::getInputRowBounds() const
+{
+    if (isMaster() || track == nullptr)
+        return {};
+
+    auto area = getLocalBounds().reduced(stripPadding);
     area.removeFromTop(nameRowHeight + rowGap + panRowHeight + rowGap);
     return area.withHeight(sendSlotHeight);
+}
+
+juce::Rectangle<int> MixerChannelStrip::getPhaseButtonBounds() const
+{
+    return getInputRowBounds().withWidth(sendSlotHeight + 2);
+}
+
+juce::Rectangle<int> MixerChannelStrip::getTrimBounds() const
+{
+    return getInputRowBounds().withTrimmedLeft(sendSlotHeight + 4);
 }
 
 void MixerChannelStrip::setEqEnabled(bool shouldBeEnabled)
@@ -783,7 +890,7 @@ int MixerChannelStrip::getInsertSectionHeight() const
 
 int MixerChannelStrip::getHeightAboveFader() const
 {
-    auto height = nameRowHeight + rowGap + panRowHeight + rowGap;
+    auto height = getTopRowsHeight();
 
     if (! getEqRowBounds().isEmpty())
         height += sendSlotHeight + rowGap;
@@ -800,7 +907,7 @@ juce::Rectangle<int> MixerChannelStrip::getInsertRowBounds(int rowIndex) const
         return {};
 
     auto area = getLocalBounds().reduced(stripPadding);
-    area.removeFromTop(nameRowHeight + rowGap + panRowHeight + rowGap);
+    area.removeFromTop(getTopRowsHeight());
 
     if (! getEqRowBounds().isEmpty())
         area.removeFromTop(sendSlotHeight + rowGap);
@@ -1274,7 +1381,9 @@ void MixerChannelStrip::mouseUp(const juce::MouseEvent& event)
     // strip moving the pan instead of whatever was actually grabbed.
     draggingFader = false;
     draggingPan = false;
+    draggingTrim = false;
     draggingSend = -1;
+    repaint();
 }
 
 void MixerChannelStrip::mouseDown(const juce::MouseEvent& event)
@@ -1285,6 +1394,7 @@ void MixerChannelStrip::mouseDown(const juce::MouseEvent& event)
     // finished with now.
     draggingFader = false;
     draggingPan = false;
+    draggingTrim = false;
     draggingSend = -1;
 
     // Touching a strip anywhere makes it the session's current track.
@@ -1360,6 +1470,21 @@ void MixerChannelStrip::mouseDown(const juce::MouseEvent& event)
         if (getRoutingBounds().expanded(2, 2).contains(position))
         {
             showRoutingMenu();
+            return;
+        }
+
+        if (getPhaseButtonBounds().contains(position))
+        {
+            track->setPhaseInverted(! track->isPhaseInverted());
+            repaint();
+            return;
+        }
+
+        if (getTrimBounds().contains(position))
+        {
+            draggingTrim = true;
+            trimDragStart = track->getTrimDb();
+            repaint();
             return;
         }
 
@@ -1443,6 +1568,15 @@ void MixerChannelStrip::mouseDrag(const juce::MouseEvent& event)
         return;
     }
 
+    if (draggingTrim && track != nullptr)
+    {
+        // Right or up raises it, like the sends.
+        const auto delta = event.getDistanceFromDragStartX() - event.getDistanceFromDragStartY();
+        track->setTrimDb(trimAfterDrag(trimDragStart, delta, event.mods.isShiftDown()));
+        repaint();
+        return;
+    }
+
     if (draggingPan && track != nullptr)
     {
         track->setPan(juce::jlimit(-1.0f, 1.0f, panDragStart - event.getDistanceFromDragStartY() * 0.01f));
@@ -1480,6 +1614,13 @@ void MixerChannelStrip::mouseDoubleClick(const juce::MouseEvent& event)
         if (onOpenChannel)
             onOpenChannel();
 
+        return;
+    }
+
+    if (getTrimBounds().contains(event.getPosition()) && track != nullptr)
+    {
+        track->setTrimDb(0.0f);
+        repaint();
         return;
     }
 
@@ -1527,6 +1668,7 @@ void MixerChannelStrip::timerCallback()
 
     if (track != nullptr)
         stateKey << "|" << (int) track->isMuted() << (int) track->isSoloed() << (int) track->isRecordArmed()
+                 << "|" << juce::String(track->getTrimDb(), 2) << (int) track->isPhaseInverted()
                  << (int) track->isVolumeAutomated() << "|" << getOutputDestinationName();
 
     if (masterBus != nullptr)

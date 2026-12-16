@@ -228,6 +228,8 @@ namespace
         extra.type = "midi";
         extra.volume = track.volume;
         extra.pan = track.pan;
+        extra.trimDb = track.trimDb;
+        extra.phaseInverted = track.phaseInverted;
         extra.outputDestination = track.outputDestination;
         extra.placements = track.placements;
         extra.pluginStates.add(samplerEntryWith(samplerEntry, *extraState));

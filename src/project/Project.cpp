@@ -53,6 +53,14 @@ juce::var Project::toVar() const
         trackObject->setProperty("type", track.type);
         trackObject->setProperty("volume", track.volume);
         trackObject->setProperty("pan", track.pan);
+
+        // Only when set, so an untouched track writes exactly what it did.
+        if (track.trimDb != 0.0f)
+            trackObject->setProperty("trimDb", track.trimDb);
+
+        if (track.phaseInverted)
+            trackObject->setProperty("phaseInverted", true);
+
         trackObject->setProperty("mute", track.mute);
         trackObject->setProperty("solo", track.solo);
 
@@ -239,6 +247,8 @@ void Project::fromVar(const juce::var& value)
             track.type = trackObject->getProperty("type").toString();
             track.volume = static_cast<float>(static_cast<double>(getOr(*trackObject, "volume", 0.8)));
             track.pan = static_cast<float>(static_cast<double>(getOr(*trackObject, "pan", 0.0)));
+            track.trimDb = static_cast<float>(static_cast<double>(getOr(*trackObject, "trimDb", 0.0)));
+            track.phaseInverted = static_cast<bool>(getOr(*trackObject, "phaseInverted", false));
             track.mute = static_cast<bool>(getOr(*trackObject, "mute", false));
             track.solo = static_cast<bool>(getOr(*trackObject, "solo", false));
 

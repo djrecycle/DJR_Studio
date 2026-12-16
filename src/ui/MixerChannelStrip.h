@@ -128,6 +128,13 @@ public:
     /** One mouse-wheel notch: half a dB up or down, from silence up to unity. */
     static float sendLevelAfterWheel(float level, float wheelDelta) noexcept;
 
+    /** The trim row: a drag of `deltaPixels` from `startDb`, a tenth of a dB
+        a pixel (a fortieth with `fine`), clamped to the track's range; and one
+        mouse-wheel notch, half a dB.
+    */
+    static float trimAfterDrag(float startDb, int deltaPixels, bool fine) noexcept;
+    static float trimAfterWheel(float db, float wheelDelta) noexcept;
+
     /** The strip needs the mixer to change routing: only the mixer can see the
         whole graph and refuse a route that would feed back.
     */
@@ -143,6 +150,15 @@ private:
     void showAutomationMenu(bool forPan);
     /** Where this track's audio goes, and what its sends are doing. */
     void showRoutingMenu();
+    /** Name, pan and - on a channel - the input row: everything above the EQ. */
+    int getTopRowsHeight() const;
+    /** The input row under pan, on a channel only: the polarity switch, then
+        the trim, in the order the signal meets them.
+    */
+    juce::Rectangle<int> getInputRowBounds() const;
+    juce::Rectangle<int> getPhaseButtonBounds() const;
+    juce::Rectangle<int> getTrimBounds() const;
+
     /** The channel EQ row, between pan and the inserts. */
     juce::Rectangle<int> getEqRowBounds() const;
     /** Whose EQ the row shows: the strip's track, or on master the master's. */
@@ -232,6 +248,8 @@ private:
     bool draggingPan = false;
     bool selected = false;
     float panDragStart = 0.0f;
+    bool draggingTrim = false;
+    float trimDragStart = 0.0f;
     /** Set when the strip belongs to a mixer track, so routing can be changed. */
     Mixer* mixer = nullptr;
     int deviceInputCount = 0;
