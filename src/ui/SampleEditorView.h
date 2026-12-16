@@ -102,6 +102,8 @@ public:
     void setSendCallback(std::function<void()> onSend);
     /** Told the notes heard in the audio, to be put in the piano roll: the notes,
         the sample rate they are counted in, and what the audio is called. */
+    /** The info strip under the waveform as text, "Caption: value" per cell. */
+    juce::StringArray getInfoText() const;
     void setNotesCallback(std::function<void(const std::vector<AudioAnalysis::Note>&, double, const juce::String&)> callback);
     /** Asked to send the marked regions on, to the playlist or to a sampler. */
     void setSendRegionsCallback(std::function<void(bool toSampler)> callback);
@@ -324,6 +326,9 @@ private:
     int laidOutWidth = 0;
     /** The info strip's cells as they are drawn: a caption, a value, an accent. */
     struct InfoCell { juce::String caption, value; bool accent = false; };
+    /** Whether the tempo, key and pitch found last were found in the audio on
+        screen now - another file loaded since makes them someone else's. */
+    bool detectionCurrent() const;
     juce::Array<InfoCell> getInfoCells() const;
     /** "24-bit - Stereo": the depth when the file behind the clip says it. */
     juce::String getFormatText() const;
