@@ -2064,6 +2064,62 @@ int main()
                                                         * static_cast<float>(std::exp(-18.0 * i / rate)));
 
                 expectChords(mix, { "Bb", "Gm", "Eb", "F", "Bb", "Gm", "Eb", "F" }, "Bb Gm Eb F under a held Bb and F");
+
+                // The same song with the bass plucked, as a bass is, and the Eb
+                // and F a second each: every chord should start on the pluck
+                // that brought it in, not up to a frame (a third of a second
+                // here) to either side of it.
+                {
+                    const double lengths[] = { 2.0, 2.0, 1.0, 1.0, 2.0, 2.0, 1.0, 1.0 };
+                    auto total = 0;
+                    for (const auto seconds : lengths)
+                        total += static_cast<int>(seconds * rate);
+
+                    juce::AudioBuffer<float> plucked(1, total);
+                    plucked.clear();
+                    std::vector<double> changes;
+                    auto start = 0;
+
+                    for (int j = 0; j < 8; ++j)
+                    {
+                        const auto [root, minor] = progression[j];
+                        const auto length = static_cast<int>(lengths[j] * rate);
+                        const auto low = 60 + root > 66 ? 48 + root : 60 + root;
+                        for (const auto note : { low, low + (minor ? 3 : 4), low + 7 })
+                            tone(plucked, start, length, note, 0.05f, 6, j);
+
+                        // A 5 ms attack, then most of it dying away over a quarter second.
+                        juce::AudioBuffer<float> bass(1, length);
+                        bass.clear();
+                        tone(bass, 0, length, root < 8 ? 36 + root : 24 + root, 0.18f, 8, 0);
+                        for (int i = 0; i < length; ++i)
+                        {
+                            const auto t = i / rate;
+                            plucked.addSample(0, start + i, bass.getSample(0, i)
+                                                                * static_cast<float>(juce::jmin(1.0, t / 0.005) * (0.35 + 0.65 * std::exp(-t / 0.25))));
+                        }
+
+                        changes.push_back(start);
+                        start += length;
+                    }
+
+                    tone(plucked, 0, total, 70, 0.14f, 6, 0);
+                    tone(plucked, 0, total, 77, 0.14f, 6, 0);
+
+                    const auto found = djr::AudioAnalysis::detectChords(plucked, total, rate);
+                    juce::StringArray names;
+                    auto worst = 0.0;
+                    for (size_t i = 0; i < found.size(); ++i)
+                    {
+                        names.add(found[i].getName());
+                        if (i < changes.size())
+                            worst = juce::jmax(worst, std::abs(found[i].startSamples - changes[i]) / rate);
+                    }
+
+                    check(names.joinIntoString(" ") == "Bb Gm Eb F Bb Gm Eb F" && worst < 0.05,
+                          "chord detection: with the bass plucked, each chord starts on its pluck (got "
+                              + names.joinIntoString(" ") + ", furthest " + juce::String(juce::roundToInt(worst * 1000.0)) + " ms off)");
+                }
             }
 
             check(djr::AudioAnalysis::detectChords(silence, silence.getNumSamples(), 44100.0).empty(),

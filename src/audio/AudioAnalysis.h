@@ -192,6 +192,8 @@ namespace AudioAnalysis
         twelve roots. The bass is measured on its own as well and has a say in
         the root, because the notes above it often hold still while it moves:
         over a held Bb and F, Bb - Gm - Eb would otherwise all read as Bb.
+        Each chord then starts on the bass hit nearest to where it changed,
+        so the marks land on the beat rather than up to a frame off it.
         The best match for every frame is then chosen with a cost for
         changing, so a passing note does not read as a new chord and a chord
         is only called changed when the notes really moved. Only major
