@@ -1133,9 +1133,11 @@ std::vector<AudioAnalysis::ChordSegment> AudioAnalysis::detectChords(const juce:
     if (static_cast<int>(mono.size()) < frameSize)
         return segments;
 
-    // E2 to F6: below that the notes of a chord blur together in one frame,
-    // above it there is little but overtones.
-    constexpr int lowestNote = 40, highestNote = 89;
+    // G3 to F6: above that there is little but overtones, and below it is the
+    // bass, which is measured on its own further down. Counted in here as well
+    // it was counted twice, and a bass on Eb under a held Bb and F still read
+    // as Bb more often than not.
+    constexpr int lowestNote = 55, highestNote = 89;
     const auto numFrames = static_cast<int>(mono.size() / frameSize);
 
     std::vector<double> window(static_cast<size_t>(frameSize));
@@ -1429,6 +1431,79 @@ std::vector<AudioAnalysis::ChordSegment> AudioAnalysis::detectChords(const juce:
     segments.erase(std::remove_if(segments.begin(), segments.end(),
                                   [sampleRate] (const ChordSegment& s) { return s.lengthSamples < 0.3 * sampleRate; }),
                    segments.end());
+
+    // A frame is a sixth of a second or more, so a chord found frame by frame
+    // starts up to a frame from where it really changed - audibly off the
+    // beat. Chords change where the bass is struck, so each start is moved to
+    // the strongest low-end hit within a frame of it: the energy below about
+    // 250 Hz, every 10 ms, and how sharply it rose over the last 20 ms. With
+    // no clear hit nearby - a pad changing chord over a held bass - the
+    // start stays where it was.
+    if (! segments.empty())
+    {
+        const auto smoothing = std::exp(-2.0 * juce::MathConstants<double>::pi * 250.0 / bassRate);
+        std::vector<double> low(bassMono.size());
+        auto first = 0.0, second = 0.0;
+
+        for (size_t i = 0; i < bassMono.size(); ++i)
+        {
+            first = (1.0 - smoothing) * bassMono[i] + smoothing * first;
+            second = (1.0 - smoothing) * first + smoothing * second;
+            low[i] = second;
+        }
+
+        const auto hop = juce::jmax(1, juce::roundToInt(0.01 * bassRate));
+        const auto span = juce::jmax(hop, juce::roundToInt(0.03 * bassRate));
+        const auto numHops = static_cast<int>(low.size()) > span ? (static_cast<int>(low.size()) - span) / hop : 0;
+        std::vector<double> logEnergy(static_cast<size_t>(numHops));
+        std::vector<double> rise(static_cast<size_t>(numHops), 0.0);
+
+        for (int k = 0; k < numHops; ++k)
+        {
+            auto energy = 0.0;
+            for (int i = 0; i < span; ++i)
+                energy += low[static_cast<size_t>(k * hop + i)] * low[static_cast<size_t>(k * hop + i)];
+
+            logEnergy[static_cast<size_t>(k)] = std::log(energy + 1.0e-10);
+
+            if (k >= 2)
+                rise[static_cast<size_t>(k)] = juce::jmax(0.0, logEnergy[static_cast<size_t>(k)] - logEnergy[static_cast<size_t>(k - 2)]);
+        }
+
+        // Where hop k sits, in samples of the audio as given: its window's centre.
+        const auto hitAt = [hop, span, decimation] (int k) { return (static_cast<double>(k) * hop + span / 2.0) * decimation; };
+        constexpr double minimumRise = 0.5;
+
+        for (size_t i = 0; i < segments.size(); ++i)
+        {
+            auto& segment = segments[i];
+            const auto from = segment.startSamples - frameSize;
+            const auto to = segment.startSamples + frameSize;
+            auto best = -1;
+
+            for (auto k = juce::jmax(0, static_cast<int>((from / decimation - span / 2.0) / hop));
+                 k < numHops && hitAt(k) <= to; ++k)
+                if (hitAt(k) >= from && (best < 0 || rise[static_cast<size_t>(k)] > rise[static_cast<size_t>(best)]))
+                    best = k;
+
+            if (best < 0 || rise[static_cast<size_t>(best)] < minimumRise)
+                continue;
+
+            const auto hit = hitAt(best);
+            const auto end = segment.startSamples + segment.lengthSamples;
+
+            // Never so far that a chord shrinks to nothing, or swallows the one before.
+            if (hit >= end - frameSize / 2.0 || (i > 0 && hit <= segments[i - 1].startSamples + frameSize / 2.0))
+                continue;
+
+            if (i > 0 && hit < segments[i - 1].startSamples + segments[i - 1].lengthSamples)
+                segments[i - 1].lengthSamples = hit - segments[i - 1].startSamples;
+
+            segment.startSamples = hit;
+            segment.lengthSamples = end - hit;
+        }
+    }
+
     return segments;
 }
 
