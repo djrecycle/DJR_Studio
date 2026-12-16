@@ -126,6 +126,15 @@ std::vector<PlaylistClipboard::ClipRef> PlaylistClipboard::paste(Mixer& mixer, i
     return added;
 }
 
+std::vector<PlaylistClipboard::ClipRef> PlaylistClipboard::pasteOnto(Mixer& mixer, int preferredTrack, double atBeat) const
+{
+    if (juce::isPositiveAndBelow(preferredTrack, mixer.getNumTracks()) && preferredTrack != firstTrack)
+        if (auto added = paste(mixer, preferredTrack, atBeat); ! added.empty())
+            return added;
+
+    return paste(mixer, firstTrack, atBeat);
+}
+
 std::vector<PlaylistClipboard::ClipRef> getAllPlaylistClips(const Mixer& mixer)
 {
     std::vector<PlaylistClipboard::ClipRef> all;
