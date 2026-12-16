@@ -129,6 +129,8 @@ public:
     void setTrackChannelCallback(std::function<void(int)> callback);
     /** Render a track onto a new audio track. */
     void setTrackBounceCallback(std::function<void(int)> callback);
+    /** Copy a track, plugins and all, onto a new one. */
+    void setTrackDuplicateCallback(std::function<void(int)> callback);
 
     /** Lane height for one track, so it can be saved with the project. Zero or
         anything out of range restores the default height.
@@ -535,6 +537,7 @@ private:
     std::function<void(int)> trackFreezeCallback;
     std::function<void(int)> trackChannelCallback;
     std::function<void(int)> trackBounceCallback;
+    std::function<void(int)> trackDuplicateCallback;
     std::function<void(const juce::File&, int trackIndex, double beat)> fileDropCallback;
     /** The row a dragged file is over, for the outline that says where it would
         land. -1 when nothing is being dragged.

@@ -93,6 +93,9 @@ Studio-style shell of floating panels.
   create a new bus on the spot.
 - Per-track freeze: renders to a file and plays back only that render, with
   instruments & inserts taken off the CPU until unfrozen.
+- Duplicate track (right-click a track): a copy at the end of the list with
+  the clips or patterns, plugins and their settings, volume/pan/trim/polarity,
+  EQ, routing, sends and automation. Solo and freeze are not copied.
 - Automatic plugin delay compensation, so tracks with different plugin
   latencies stay in sync all the way to the master.
 

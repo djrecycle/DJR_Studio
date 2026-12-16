@@ -1636,6 +1636,7 @@ void ArrangementView::showTrackContextMenu(int trackIndex)
     juce::PopupMenu menu;
     menu.addSectionHeader(track->getName());
     menu.addItem(4, TRANS("Rename track"));
+    menu.addItem(8, TRANS("Duplicate track"), mixer.getNumTracks() < Mixer::maxTracks);
     menu.addItem(1, TRANS("Delete track"), mixer.getNumTracks() > 1);
     menu.addSeparator();
     // Opens whatever the channel holds - a plugin, or nothing but the preview
@@ -1715,6 +1716,11 @@ void ArrangementView::showTrackContextMenu(int trackIndex)
                 case 7:
                     if (trackChannelCallback)
                         trackChannelCallback(trackIndex);
+                    break;
+
+                case 8:
+                    if (trackDuplicateCallback)
+                        trackDuplicateCallback(trackIndex);
                     break;
 
                 default:
@@ -3160,6 +3166,11 @@ void ArrangementView::setTrackChannelCallback(std::function<void(int)> callback)
 void ArrangementView::setTrackBounceCallback(std::function<void(int)> callback)
 {
     trackBounceCallback = std::move(callback);
+}
+
+void ArrangementView::setTrackDuplicateCallback(std::function<void(int)> callback)
+{
+    trackDuplicateCallback = std::move(callback);
 }
 
 void ArrangementView::setPatternRenameCallback(std::function<void(int)> callback)
