@@ -867,8 +867,12 @@ void ArrangementView::mouseDown(const juce::MouseEvent& event)
     {
         setSelectedTrack(clipTrack);
 
+        // Select and Paint (the pencil) both pick clips up: a click selects,
+        // so Delete and Ctrl+C/X work without switching tools first.
+        const auto toolSelects = activeTool == Tool::select || activeTool == Tool::paint;
+
         // Ctrl or shift click adds or removes one clip, leaving the rest alone.
-        if (activeTool == Tool::select && ! event.mods.isRightButtonDown()
+        if (toolSelects && ! event.mods.isRightButtonDown()
             && (event.mods.isCtrlDown() || event.mods.isShiftDown()))
         {
             toggleClipSelection(clipTrack, clipIndex);
@@ -894,7 +898,7 @@ void ArrangementView::mouseDown(const juce::MouseEvent& event)
         // inside it picks up the whole group.
         // A plain click on a clip selects it, so Delete, Copy and Cut act on it
         // without a marquee first. Ctrl or shift, above, adds to a selection.
-        if (activeTool == Tool::select && ! isClipSelected(clipTrack, clipIndex))
+        if (toolSelects && ! isClipSelected(clipTrack, clipIndex))
         {
             clearClipSelection();
             toggleClipSelection(clipTrack, clipIndex);
@@ -953,6 +957,11 @@ void ArrangementView::mouseDown(const juce::MouseEvent& event)
     // An empty spot on a MIDI lane is where a pattern gets placed.
     if (activeTool == Tool::paint && inGrid)
     {
+        // A clip picked up earlier is let go, as an empty click lets go of it
+        // under Select: Delete must not take out a clip that is no longer the
+        // one being worked on.
+        clearClipSelection();
+
         // Paint keeps laying clips for as long as the drag lasts, so the stroke
         // starts here even when this first spot is already taken.
         painting = true;
