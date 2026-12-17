@@ -39,6 +39,14 @@ public:
                           const ChannelCompressor::Settings& settings,
                           juce::Colour colour);
 
+    /** Where `inputDb` lands on the curve drawCurve() draws into `area`: across
+        for the level coming in, up for what comes out after the static curve
+        and make-up. The editor's live dot sits here.
+    */
+    static juce::Point<float> curvePoint(juce::Rectangle<float> area,
+                                         const ChannelCompressor::Settings& settings,
+                                         float inputDb);
+
     /** "4:1", and "20:1" at the top of the range. */
     static juce::String describeRatio(double ratio);
 
@@ -59,6 +67,9 @@ private:
     juce::String trackName;
     juce::Colour accent;
     float shownReductionDb = 0.0f;
+    /** The input level the dot is drawn at, falling back slowly between
+        peaks so it can be followed by eye. Below the graph it is hidden. */
+    float shownInputDb = -120.0f;
 
     SwitchButton onSwitch { "Compressor on" };
     PillButton resetButton { TRANS("Reset") };

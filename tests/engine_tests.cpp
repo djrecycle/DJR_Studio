@@ -13074,6 +13074,44 @@ int main()
         using Editor = djr::ChannelCompressorEditor;
         check(Editor::describeRatio(4.0) == "4:1" && Editor::describeRatio(2.5) == "2.5:1" && Editor::describeRatio(20.0) == "20:1",
               "compressor editor: ratios read as 4:1, 2.5:1, 20:1");
+
+        // The editor's live dot: what came in, measured before the gain is
+        // turned down, held as a peak until read, and only while needed.
+        {
+            Comp metered;
+            metered.prepare(rate);
+            runFor(metered, 0.5f, 0.5f, 2);
+            check(metered.takeInputPeakDb() <= -119.0f,
+                  "compressor input level: off and unwatched, nothing is measured (the channel still costs nothing)");
+
+            metered.setMetering(true);
+            runFor(metered, 0.5f, 0.25f, 2);
+            const auto watchedOff = metered.takeInputPeakDb();
+            const auto afterRead = metered.takeInputPeakDb();
+            check(std::abs(watchedOff - toDb(0.5f)) < 0.01f && afterRead <= -119.0f,
+                  "compressor input level: off but with the editor open, the louder side is measured, and reading starts it over");
+
+            metered.setSettings(fast);
+            runFor(metered, 0.5f, 0.5f, 20);
+            runFor(metered, 0.01f, 0.01f, 1);
+            check(std::abs(metered.takeInputPeakDb() - toDb(0.5f)) < 0.01f,
+                  "compressor input level: on, it is the level coming in (not the compressed result), held through a quieter block");
+            metered.setMetering(false);
+        }
+
+        {
+            using Editor = djr::ChannelCompressorEditor;
+            const juce::Rectangle<float> graph(0.0f, 0.0f, 120.0f, 120.0f);
+            const auto below = Editor::curvePoint(graph, basic, -30.0f);
+            const auto above = Editor::curvePoint(graph, basic, -6.0f);
+            auto lifted = basic;
+            lifted.makeupDb = 6.0f;
+            const auto liftedAbove = Editor::curvePoint(graph, lifted, -6.0f);
+            check(std::abs(below.x - 60.0f) < 1.0e-3f && std::abs(below.y - 60.0f) < 1.0e-3f
+                      && std::abs(above.x - 108.0f) < 1.0e-3f && std::abs(above.y - 120.0f * (1.0f - 45.0f / 60.0f)) < 1.0e-3f
+                      && std::abs((above.y - liftedAbove.y) - 12.0f) < 1.0e-3f,
+                  "compressor editor: the dot sits on the diagonal below the threshold, on the bent curve above it, and rises with make-up");
+        }
     }
 
     // --- Send controls on the mixer strip ------------------------------------

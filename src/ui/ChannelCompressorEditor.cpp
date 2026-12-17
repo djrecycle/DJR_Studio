@@ -75,11 +75,17 @@ ChannelCompressorEditor::ChannelCompressorEditor(ChannelCompressor& compressorTo
 
     pullSettings();
     setSize(preferredWidth, preferredHeight);
+
+    // The level is measured while this is open, even with the compressor
+    // off, so the threshold can be set against what is coming in.
+    compressor.setMetering(true);
+    compressor.takeInputPeakDb();
     startTimerHz(24);
 }
 
 ChannelCompressorEditor::~ChannelCompressorEditor()
 {
+    compressor.setMetering(false);
     onSwitch.removeListener(this);
     resetButton.removeListener(this);
 }
@@ -133,13 +139,25 @@ void ChannelCompressorEditor::buttonClicked(juce::Button* button)
 
 void ChannelCompressorEditor::timerCallback()
 {
-    // Only the meter moves on its own; it alone is redrawn.
+    // Only the meter and the dot move on their own; they alone are redrawn.
     const auto reduction = compressor.getGainReductionDb();
 
     if (std::abs(reduction - shownReductionDb) > 0.05f)
     {
         shownReductionDb = reduction;
         repaint(getMeterBounds().expanded(2, 14));
+    }
+
+    // Jumps up to a peak, falls back at about 36 dB a second: quick enough
+    // to follow a drum, slow enough to see where each hit landed.
+    constexpr float fallPerTick = 1.5f;
+    const auto peak = compressor.takeInputPeakDb();
+    const auto input = juce::jmax(peak, shownInputDb - fallPerTick);
+
+    if (std::abs(input - shownInputDb) > 0.05f)
+    {
+        shownInputDb = input;
+        repaint(getCurveBounds());
     }
 }
 
@@ -172,7 +190,21 @@ void ChannelCompressorEditor::paint(juce::Graphics& g)
     const auto curve = getCurveBounds();
     g.setColour(Theme::inset());
     g.fillRoundedRectangle(curve.toFloat(), 4.0f);
-    drawCurve(g, curve.toFloat().reduced(3.0f), settings, accent);
+    const auto graph = curve.toFloat().reduced(3.0f);
+    drawCurve(g, graph, settings, accent);
+
+    // The level coming in right now, on the curve: left of the threshold
+    // line nothing is being turned down, and attack and release do nothing.
+    if (shownInputDb > curveFloorDb)
+    {
+        const auto dot = curvePoint(graph, settings, juce::jmin(0.0f, shownInputDb));
+        g.setColour(accent.withAlpha(0.25f));
+        g.drawVerticalLine(juce::roundToInt(dot.x), dot.y, graph.getBottom());
+        g.setColour(Theme::text());
+        g.fillEllipse(juce::Rectangle<float>(9.0f, 9.0f).withCentre(dot));
+        g.setColour(settings.enabled ? accent : Theme::faintText());
+        g.fillEllipse(juce::Rectangle<float>(6.0f, 6.0f).withCentre(dot));
+    }
 
     // Gain reduction, filling down from the top as a console's GR meter does.
     const auto meter = getMeterBounds();
@@ -219,6 +251,16 @@ void ChannelCompressorEditor::resized()
         knob->setBounds(knobRow.removeFromLeft(width).withSizeKeepingCentre(Knob::preferredSize, Knob::preferredSize));
 }
 
+juce::Point<float> ChannelCompressorEditor::curvePoint(juce::Rectangle<float> area,
+                                                      const ChannelCompressor::Settings& settings,
+                                                      float inputDb)
+{
+    const auto across = (juce::jlimit(curveFloorDb, 0.0f, inputDb) - curveFloorDb) / -curveFloorDb;
+    const auto outputDb = inputDb - ChannelCompressor::staticReductionDb(settings, inputDb) + settings.makeupDb;
+    const auto up = (juce::jlimit(curveFloorDb, 0.0f, outputDb) - curveFloorDb) / -curveFloorDb;
+    return { area.getX() + area.getWidth() * across, area.getBottom() - area.getHeight() * up };
+}
+
 void ChannelCompressorEditor::drawCurve(juce::Graphics& g,
                                         juce::Rectangle<float> area,
                                         const ChannelCompressor::Settings& settings,
@@ -254,14 +296,12 @@ void ChannelCompressorEditor::drawCurve(juce::Graphics& g,
     for (int i = 0; i <= steps; ++i)
     {
         const auto inputDb = curveFloorDb + -curveFloorDb * static_cast<float>(i) / static_cast<float>(steps);
-        const auto outputDb = inputDb - ChannelCompressor::staticReductionDb(settings, inputDb) + settings.makeupDb;
-        const auto x = xFor(inputDb);
-        const auto y = yFor(outputDb);
+        const auto point = curvePoint(area, settings, inputDb);
 
         if (i == 0)
-            path.startNewSubPath(x, y);
+            path.startNewSubPath(point);
         else
-            path.lineTo(x, y);
+            path.lineTo(point);
     }
 
     g.setColour(settings.enabled ? colour : Theme::faintText());

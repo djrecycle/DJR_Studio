@@ -87,6 +87,27 @@ float ChannelCompressor::getGainReductionDb() const noexcept
     return gainReductionDb.load(std::memory_order_relaxed);
 }
 
+float ChannelCompressor::takeInputPeakDb() noexcept
+{
+    return inputPeakDb.exchange(floorDb, std::memory_order_acq_rel);
+}
+
+void ChannelCompressor::setMetering(bool shouldMeasure) noexcept
+{
+    meteringViews.fetch_add(shouldMeasure ? 1 : -1, std::memory_order_acq_rel);
+}
+
+void ChannelCompressor::holdInputPeak(float peakDb) noexcept
+{
+    // A peak, not the latest block: the editor reads it a few times a second,
+    // and a kick that came and went between two reads still has to show.
+    auto held = inputPeakDb.load(std::memory_order_relaxed);
+
+    while (peakDb > held && ! inputPeakDb.compare_exchange_weak(held, peakDb, std::memory_order_acq_rel))
+    {
+    }
+}
+
 float ChannelCompressor::staticReductionDb(const Settings& settings, float inputDb) noexcept
 {
     const auto safe = clamped(settings);
@@ -109,10 +130,25 @@ void ChannelCompressor::process(juce::AudioBuffer<float>& buffer) noexcept
 {
     const auto settings = getSettings();
 
-    // Off, and nothing left to fade out of: the channel passes untouched.
+    const auto numChannels = buffer.getNumChannels();
+    const auto numSamples = buffer.getNumSamples();
+
+    // Off, and nothing left to fade out of: the channel passes untouched -
+    // only read, for the editor's dot, while the editor is open.
     if (! settings.enabled && ! wasActive)
     {
         gainReductionDb.store(0.0f, std::memory_order_relaxed);
+
+        if (meteringViews.load(std::memory_order_acquire) > 0)
+        {
+            auto loudest = 0.0f;
+
+            for (int channel = 0; channel < numChannels; ++channel)
+                loudest = juce::jmax(loudest, buffer.getMagnitude(channel, 0, numSamples));
+
+            holdInputPeak(loudest > 0.0f ? juce::jmax(floorDb, 20.0f * std::log10(loudest)) : floorDb);
+        }
+
         return;
     }
 
@@ -123,10 +159,9 @@ void ChannelCompressor::process(juce::AudioBuffer<float>& buffer) noexcept
     const auto glide = coefficientFor(glideMs, sampleRate);
     const auto makeupTarget = settings.enabled ? settings.makeupDb : 0.0f;
 
-    const auto numChannels = buffer.getNumChannels();
-    const auto numSamples = buffer.getNumSamples();
     auto* const* channels = buffer.getArrayOfWritePointers();
     auto mostReduction = 0.0f;
+    auto loudestIn = 0.0f;
 
     for (int i = 0; i < numSamples; ++i)
     {
@@ -135,6 +170,7 @@ void ChannelCompressor::process(juce::AudioBuffer<float>& buffer) noexcept
         for (int channel = 0; channel < numChannels; ++channel)
             peak = juce::jmax(peak, std::abs(channels[channel][i]));
 
+        loudestIn = juce::jmax(loudestIn, peak);
         const auto wanted = settings.enabled
                               ? staticReductionDb(settings, peak > 0.0f ? juce::jmax(floorDb, 20.0f * std::log10(peak)) : floorDb)
                               : 0.0f;
@@ -156,6 +192,7 @@ void ChannelCompressor::process(juce::AudioBuffer<float>& buffer) noexcept
     }
 
     gainReductionDb.store(mostReduction, std::memory_order_relaxed);
+    holdInputPeak(loudestIn > 0.0f ? juce::jmax(floorDb, 20.0f * std::log10(loudestIn)) : floorDb);
 
     if (! settings.enabled && envelopeDb < settledDb && std::abs(makeupNowDb) < settledDb)
     {
