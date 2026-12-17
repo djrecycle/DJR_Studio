@@ -53,6 +53,9 @@ struct ProjectTrackState
     juce::var channelSettings;
     /** The channel EQ. Void in files saved before it existed: flat. */
     juce::var channelEq;
+    /** The channel compressor. Void when it was never touched, and in files
+        saved before it existed: off. */
+    juce::var channelCompressor;
     /** How the preview instrument is shaped - waveform and ADSR. Void on a
         track that has a real instrument, and on anything saved before the
         Generator page had controls, which reads back as the old fixed sine.
@@ -102,6 +105,8 @@ public:
     juce::Array<juce::var> masterPlugins;
     /** The master's three-band EQ, as ChannelEq::toVar() writes it; void = flat. */
     juce::var masterEq;
+    /** The master's compressor, as ChannelCompressor::toVar() writes it; void = off. */
+    juce::var masterCompressor;
     /** The built-in limiter after the master fader. On in a new project; a
         file saved before there was one reads back off, so it sounds as it did.
     */

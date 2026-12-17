@@ -685,10 +685,21 @@ const ChannelEq& Track::getChannelEq() const noexcept
     return channelEq;
 }
 
+ChannelCompressor& Track::getChannelCompressor() noexcept
+{
+    return channelCompressor;
+}
+
+const ChannelCompressor& Track::getChannelCompressor() const noexcept
+{
+    return channelCompressor;
+}
+
 void Track::prepare(double sampleRate, int blockSize)
 {
     channelSettings.prepare(sampleRate);
     channelEq.prepare(sampleRate);
+    channelCompressor.prepare(sampleRate);
     preparedSampleRate.store(sampleRate, std::memory_order_release);
     preparedBlockSize.store(blockSize, std::memory_order_release);
     instrumentScratch.setSize(PluginChain::maxPluginChannels, juce::jmax(1, blockSize), false, false, true);
@@ -835,9 +846,13 @@ void Track::processAudio(juce::AudioBuffer<float>& buffer,
         // The channel EQ, after the inserts like a console's. Inside the
         // frozen check with them: a frozen render already went through it.
         channelEq.process(buffer);
+
+        // Then the compressor, so it reacts to the channel as EQ'd - a boost
+        // that makes it louder also makes it compress more, as on a desk.
+        channelCompressor.process(buffer);
     }
 
-    // Taken here, between the inserts (and the EQ) and the fader: that is what "pre-fader"
+    // Taken here, between the inserts (and the EQ and compressor) and the fader: that is what "pre-fader"
     // means, and it is why riding the fader does not also ride the send.
     if (preFaderOut != nullptr)
     {

@@ -91,6 +91,7 @@ set(DJR_ENGINE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/AutomationLane.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/ChannelSettings.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/ChannelEq.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/ChannelCompressor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/Track.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/AudioTrack.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/PlaylistClipboard.cpp
@@ -185,6 +186,7 @@ set(DJR_STUDIO_SOURCES
     src/ui/MixerView.cpp
     src/ui/MixerChannelStrip.cpp
     src/ui/ChannelEqEditor.cpp
+    src/ui/ChannelCompressorEditor.cpp
     src/ui/PanelWindow.cpp
     src/ui/PanelHost.cpp
     src/ui/PianoRollView.cpp

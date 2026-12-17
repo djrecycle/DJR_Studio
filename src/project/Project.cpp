@@ -25,6 +25,7 @@ void Project::reset()
     masterGain = 1.0f;
     masterPlugins.clear();
     masterEq = juce::var();
+    masterCompressor = juce::var();
     masterLimiter = true;
     songLoopStart = 0.0;
     songLoopEnd = 0.0;
@@ -86,6 +87,9 @@ juce::var Project::toVar() const
         trackObject->setProperty("sends", track.sends);
         trackObject->setProperty("channelSettings", track.channelSettings);
         trackObject->setProperty("channelEq", track.channelEq);
+
+        if (! track.channelCompressor.isVoid())
+            trackObject->setProperty("channelCompressor", track.channelCompressor);
         trackObject->setProperty("previewSynth", track.previewSynth);
         trackObject->setProperty("frozenFile", track.frozenFile);
         trackObject->setProperty("laneHeight", track.laneHeight);
@@ -119,6 +123,9 @@ juce::var Project::toVar() const
     root->setProperty("patternLoopOn", patternLoopOn);
     root->setProperty("masterPlugins", masterPlugins);
     root->setProperty("masterEq", masterEq);
+
+    if (! masterCompressor.isVoid())
+        root->setProperty("masterCompressor", masterCompressor);
     root->setProperty("masterLimiter", masterLimiter);
     return root;
 }
@@ -222,6 +229,7 @@ void Project::fromVar(const juce::var& value)
     scaleType = static_cast<int>(getOr(*root, "scaleType", 0));
     masterGain = static_cast<float>(static_cast<double>(getOr(*root, "masterGain", 1.0)));
     masterEq = root->getProperty("masterEq");
+    masterCompressor = root->getProperty("masterCompressor");
     masterLimiter = static_cast<bool>(getOr(*root, "masterLimiter", false));
     songLoopStart = static_cast<double>(getOr(*root, "songLoopStart", 0.0));
     songLoopEnd = static_cast<double>(getOr(*root, "songLoopEnd", 0.0));
@@ -296,6 +304,7 @@ void Project::fromVar(const juce::var& value)
             track.inputStereo = static_cast<bool>(getOr(*trackObject, "inputStereo", true));
             track.channelSettings = trackObject->getProperty("channelSettings");
             track.channelEq = trackObject->getProperty("channelEq");
+            track.channelCompressor = trackObject->getProperty("channelCompressor");
             track.previewSynth = trackObject->getProperty("previewSynth");
 
             if (auto* sendArray = trackObject->getProperty("sends").getArray())

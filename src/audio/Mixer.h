@@ -98,7 +98,7 @@ public:
 
         The copy gets everything the track itself holds: its clips or its
         patterns and where they sit, volume, pan, trim, polarity and mute,
-        the channel settings and EQ, the preview synth, automation, and the
+        the channel settings, EQ and compressor, the preview synth, automation, and the
         output and sends. Not copied: plugins, which only the app can create
         (it restores them from their saved state), solo, so two tracks do not
         suddenly both solo, and freeze, so unfreezing one never touches the

@@ -419,6 +419,8 @@ void Mixer::process(juce::AudioBuffer<float>& output, const TrackPlaybackContext
 
         // The master EQ after its inserts, as on every channel.
         masterTrack->getChannelEq().process(mainPair);
+        // And its compressor: the glue a mix bus gets, ahead of the limiter.
+        masterTrack->getChannelCompressor().process(mainPair);
     }
 
     // The limiter is skipped for a stem with the inserts, for the same reason.
@@ -684,6 +686,7 @@ int Mixer::duplicateTrack(int index, const juce::String& newName)
     copy->setInputStereo(source->isInputStereo());
     copy->getChannelSettings().fromVar(source->getChannelSettings().toVar());
     copy->getChannelEq().fromVar(source->getChannelEq().toVar());
+    copy->getChannelCompressor().setSettings(source->getChannelCompressor().getSettings());
     copy->restoreAutomation(source->captureAutomation());
 
     const auto output = source->getOutputDestination();

@@ -170,6 +170,14 @@ private:
     void showEqMenu();
     void setEqEnabled(bool shouldBeEnabled);
 
+    /** The compressor row, under the EQ row and on the same track. */
+    juce::Rectangle<int> getCompRowBounds() const;
+    void showCompEditor();
+    void showCompMenu();
+    void setCompEnabled(bool shouldBeEnabled);
+    /** Handles a press on the COMP row; false when it was not on it. */
+    bool handleCompPress(const juce::MouseEvent& event);
+
     /** Name and pan rows plus the insert section: where the fader starts. */
     int getHeightAboveFader() const;
     std::vector<int> getInsertRows() const;
@@ -244,6 +252,9 @@ private:
     float smoothedRight = 0.0f;
     /** Everything but the meters, as last painted - see timerCallback. */
     juce::String lastStateKey;
+    /** Gain reduction as the COMP row last drew it, so only that row is
+        redrawn while it moves. */
+    float shownCompReductionDb = 0.0f;
     bool draggingFader = false;
     bool draggingPan = false;
     bool selected = false;
