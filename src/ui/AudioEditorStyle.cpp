@@ -109,6 +109,20 @@ namespace
             case G::spectrum:      return { "M5 20V13M9 20V6M13 20V10M17 20V4M21 20V12", false };
             // Not in the design: the bars of a piano roll.
             case G::toNotes:       return { "M3 6h8M9 11h11M5 16h7M14 16h6", false };
+            // The note editor's, from its design: notes at their heights, and its seven tools.
+            case G::editNotes:      return { "M3 8h7M8 14h9M5 19h5M14 5h7", false };
+            case G::back:           return { "M15 6l-6 6 6 6", false };
+            case G::mainTool:       return { "M5 3l13 7.5-5.5 1.8-2 5.7z", false };
+            case G::pitchTool:      return { "M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4", false };
+            case G::formantTool:    return { "M3 16c3 0 3-8 6-8s3 8 6 8 3-5 6-5", false };
+            case G::amplitudeTool:  return { "M4 9h4l5-4v14l-5-4H4zM17 9a4 4 0 0 1 0 6", false };
+            case G::timingTool:     return { "M3 12h18M7 8l-4 4 4 4M17 8l4 4-4 4", false };
+            case G::separationTool: return { "M12 3v18M4 8h5v8H4zM15 8h5v8h-5z", false };
+            case G::sibilantTool:   return { "M16 8c0-2-2-3-4-3s-4 1-4 3c0 4 8 3 8 7 0 2-2 3-4 3s-4-1-4-3", false };
+            case G::correctPitch:   return { "M4 7h10M4 17h6M18 4v6M15 7h6M16 14l4 4m0-4l-4 4", false };
+            case G::quantizeTime:   return { "M4 4v16M10 4v16M16 4v16M20 8l-4 4 4 4", false };
+            case G::leveling:       return { "M3 12h18M6 8v8M10 6v12M14 9v6M18 7v10", false };
+            case G::reset:          return { "M4 12a8 8 0 1 0 8-8H7M8 1 5 4l3 3", false };
             case G::none:
             default:               return { "", false };
         }

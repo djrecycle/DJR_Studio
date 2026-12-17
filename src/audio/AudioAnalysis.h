@@ -3,6 +3,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 
 #include <vector>
+#include <functional>
 
 namespace djr
 {
@@ -133,6 +134,60 @@ namespace AudioAnalysis
         shorter than 60 ms is dropped.
     */
     std::vector<Note> detectNotes(const juce::AudioBuffer<float>& audio, int numSamples, double sampleRate);
+
+    /** The pitch of a single melodic line, followed frame by frame: what
+        detectNotes listens to before it cuts it into notes, kept for the note
+        editor, which draws it.
+    */
+    struct PitchTrack
+    {
+        /** Source samples from one frame to the next. */
+        double frameSamples = 0.0;
+        /** Where frame 0 is heard, in samples from the start of the audio read.
+            A frame looks ahead, so it hears a note a little before the note is
+            there; this puts it back where the ear puts it. */
+        double firstFrameSamples = 0.0;
+        /** MIDI pitch, fractional - 69.5 is a quarter tone over A4 - smoothed
+            so one stray frame does not show, and below 0 where nothing was
+            pitched: silence, breath, a consonant. */
+        std::vector<float> pitch;
+        /** How loud each frame is, as an RMS amplitude. */
+        std::vector<float> level;
+        float loudest = 0.0f;
+
+        int size() const noexcept { return static_cast<int>(level.size()); }
+        double timeOfFrame(int frame) const noexcept { return firstFrameSamples + frame * frameSamples; }
+    };
+
+    /** Told how far a long analysis has got, 0 to 1, now and then; answers
+        false to stop it. */
+    using Progress = std::function<bool(double)>;
+
+    /** Follows the pitch every ten milliseconds: a normalised autocorrelation
+        on a lowered-rate copy, 60 Hz to 1.2 kHz. Without `followPitch` only
+        the level is measured, every pitch left below 0, which is all a drum
+        needs and a small part of the work.
+
+        Comes back empty when told to stop, or when the audio is too short to
+        follow.
+    */
+    PitchTrack trackPitch(const juce::AudioBuffer<float>& audio, int numSamples, double sampleRate,
+                          const Progress& progress = {}, bool followPitch = true);
+
+    /** One note found in a PitchTrack: frames, not samples, and its pitch as
+        heard - the median over the note, fractional. */
+    struct NoteSpan
+    {
+        int firstFrame = 0;
+        int numFrames = 0;
+        float pitch = 0.0f;
+        float peakLevel = 0.0f;
+    };
+
+    /** Cuts a track into notes where the pitch moves by more than a semitone,
+        where it goes quiet, or where the level jumps again at the same pitch.
+        Anything shorter than 60 ms is dropped. */
+    std::vector<NoteSpan> segmentNotes(const PitchTrack& track);
 
     /** The tempo between 60 and 200 BPM that best explains where the onsets are.
 

@@ -99,6 +99,8 @@ set(DJR_ENGINE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/PeakSummary.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/SampleTools.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/AudioAnalysis.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/NoteMap.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/NoteRender.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/TimeStretch.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/BusTrack.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/MidiTrack.cpp
@@ -194,6 +196,7 @@ set(DJR_STUDIO_SOURCES
     src/ui/StepSequencerView.cpp
     src/ui/AudioEditorStyle.cpp
     src/ui/SampleEditorView.cpp
+    src/ui/NoteEditorView.cpp
     src/ui/PluginBrowserView.cpp
     src/ui/InsertChainPanel.cpp
     src/ui/StatusBar.cpp

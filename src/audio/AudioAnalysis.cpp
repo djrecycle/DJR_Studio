@@ -430,28 +430,42 @@ namespace
     }
 }
 
-std::vector<AudioAnalysis::Note> AudioAnalysis::detectNotes(const juce::AudioBuffer<float>& audio, int numSamples,
-                                                            double sampleRate)
+AudioAnalysis::PitchTrack AudioAnalysis::trackPitch(const juce::AudioBuffer<float>& audio, int numSamples, double sampleRate,
+                                                    const Progress& progress, bool followPitch)
 {
-    std::vector<Note> notes;
+    PitchTrack track;
     const auto length = juce::jlimit(0, audio.getNumSamples(), numSamples);
 
-    if (sampleRate <= 0.0 || length < static_cast<int>(sampleRate * 0.1))
-        return notes;
+    if (sampleRate <= 0.0 || length < static_cast<int>(sampleRate * 0.1) || audio.getNumChannels() <= 0)
+        return track;
 
     // A copy at about 11 kHz: a note's period is still a few dozen samples and
-    // the work per frame is a sixteenth of what the full rate would cost.
+    // the work per frame is a sixteenth of what the full rate would cost. Mixed
+    // and lowered in one pass, so a long song is never held at full rate twice.
     const auto step = juce::jmax(1, juce::roundToInt(sampleRate / 11025.0));
     const auto rate = sampleRate / step;
-    const auto mono = toMono(audio, length);
-    std::vector<float> low(mono.size() / static_cast<size_t>(step));
+    const auto channels = audio.getNumChannels();
+    std::vector<const float*> sources;
+
+    for (int channel = 0; channel < channels; ++channel)
+        sources.push_back(audio.getReadPointer(channel));
+
+    std::vector<float> low(static_cast<size_t>(length / step));
 
     for (size_t i = 0; i < low.size(); ++i)
     {
         auto sum = 0.0f;
 
         for (int k = 0; k < step; ++k)
-            sum += mono[i * static_cast<size_t>(step) + static_cast<size_t>(k)];
+        {
+            const auto index = static_cast<int>(i) * step + k;
+            auto mono = 0.0f;
+
+            for (const auto* source : sources)
+                mono += source[index] / static_cast<float>(channels);
+
+            sum += mono;
+        }
 
         low[i] = sum / static_cast<float>(step);
     }
@@ -463,16 +477,12 @@ std::vector<AudioAnalysis::Note> AudioAnalysis::detectNotes(const juce::AudioBuf
     const auto frames = (static_cast<int>(low.size()) - window) / hop;
 
     if (frames < 8 || maxLag <= minLag)
-        return notes;
+        return track;
 
-    struct Frame
-    {
-        float level = 0.0f;
-        float pitch = -1.0f;   // MIDI, fractional; -1 when unvoiced
-    };
-
-    std::vector<Frame> track(static_cast<size_t>(frames));
-    auto loudest = 0.0f;
+    track.frameSamples = static_cast<double>(hop) * step;
+    track.firstFrameSamples = window / 4.0 * step;
+    track.level.resize(static_cast<size_t>(frames));
+    track.pitch.assign(static_cast<size_t>(frames), -1.0f);
 
     for (int f = 0; f < frames; ++f)
     {
@@ -482,22 +492,26 @@ std::vector<AudioAnalysis::Note> AudioAnalysis::detectNotes(const juce::AudioBuf
         for (int i = 0; i < window; ++i)
             energy += static_cast<double>(x[i]) * x[i];
 
-        track[static_cast<size_t>(f)].level = static_cast<float>(std::sqrt(energy / window));
-        loudest = juce::jmax(loudest, track[static_cast<size_t>(f)].level);
+        track.level[static_cast<size_t>(f)] = static_cast<float>(std::sqrt(energy / window));
+        track.loudest = juce::jmax(track.loudest, track.level[static_cast<size_t>(f)]);
     }
 
-    if (loudest <= 1.0e-5f)
-        return notes;
+    if (! followPitch || track.loudest <= 1.0e-5f)
+        return track;
 
     // Quieter than this is not a note: 36 dB under the loudest, and never hiss.
-    const auto floorLevel = juce::jmax(loudest * 0.016f, 1.0e-4f);
+    const auto floorLevel = juce::jmax(track.loudest * 0.016f, 1.0e-4f);
     std::vector<double> score(static_cast<size_t>(maxLag + 2));
+    std::vector<float> raw(static_cast<size_t>(frames), -1.0f);
 
     for (int f = 0; f < frames; ++f)
     {
-        auto& frame = track[static_cast<size_t>(f)];
+        // Now and then, not every frame: asking costs little, but a song has
+        // twenty thousand of them.
+        if (progress && (f & 255) == 0 && ! progress(static_cast<double>(f) / frames))
+            return {};
 
-        if (frame.level < floorLevel)
+        if (track.level[static_cast<size_t>(f)] < floorLevel)
             continue;
 
         const auto* x = low.data() + static_cast<size_t>(f) * static_cast<size_t>(hop);
@@ -552,35 +566,65 @@ std::vector<AudioAnalysis::Note> AudioAnalysis::detectNotes(const juce::AudioBuf
         const auto denominator = a - 2.0 * b + c;
         const auto shift = std::abs(denominator) > 1.0e-9 ? 0.5 * (a - c) / denominator : 0.0;
         const auto frequency = rate / (chosen + juce::jlimit(-0.5, 0.5, shift));
-        frame.pitch = static_cast<float>(69.0 + 12.0 * std::log2(frequency / 440.0));
+        raw[static_cast<size_t>(f)] = static_cast<float>(69.0 + 12.0 * std::log2(frequency / 440.0));
     }
 
     // Median of five, so one stray frame does not split a note.
-    auto smooth = track;
+    track.pitch = raw;
 
     for (int f = 2; f + 2 < frames; ++f)
     {
         std::vector<float> near;
 
         for (int k = -2; k <= 2; ++k)
-            if (track[static_cast<size_t>(f + k)].pitch >= 0.0f)
-                near.push_back(track[static_cast<size_t>(f + k)].pitch);
+            if (raw[static_cast<size_t>(f + k)] >= 0.0f)
+                near.push_back(raw[static_cast<size_t>(f + k)]);
 
-        if (track[static_cast<size_t>(f)].pitch >= 0.0f && near.size() >= 3)
+        if (raw[static_cast<size_t>(f)] >= 0.0f && near.size() >= 3)
         {
             std::nth_element(near.begin(), near.begin() + static_cast<std::ptrdiff_t>(near.size() / 2), near.end());
-            smooth[static_cast<size_t>(f)].pitch = near[near.size() / 2];
+            track.pitch[static_cast<size_t>(f)] = near[near.size() / 2];
         }
     }
 
-    // Cut into notes.
-    const auto frameSamples = static_cast<double>(hop) * step;
-    // A frame looks seventy milliseconds ahead, so it hears a note a little
-    // before the note is there; this puts it back where the ear puts it.
-    const auto lookAhead = window / 4.0 * step;
+    if (progress)
+        progress(1.0);
+
+    return track;
+}
+
+std::vector<AudioAnalysis::NoteSpan> AudioAnalysis::segmentNotes(const PitchTrack& track)
+{
+    std::vector<NoteSpan> spans;
+    const auto frames = track.size();
+
+    if (frames < 8 || static_cast<int>(track.pitch.size()) != frames || track.loudest <= 1.0e-5f)
+        return spans;
+
+    // Where a note goes is judged on the pitch held steady over a tenth of a
+    // second either side: a vibrato swings past a semitone's edge and back
+    // within that, a new note stays there. The median keeps a real step sharp.
+    std::vector<float> steady(track.pitch);
+
+    for (int f = 0; f < frames; ++f)
+    {
+        if (track.pitch[static_cast<size_t>(f)] < 0.0f)
+            continue;
+
+        std::vector<float> near;
+
+        for (int k = juce::jmax(0, f - 5); k <= juce::jmin(frames - 1, f + 5); ++k)
+            if (track.pitch[static_cast<size_t>(k)] >= 0.0f)
+                near.push_back(track.pitch[static_cast<size_t>(k)]);
+
+        std::nth_element(near.begin(), near.begin() + static_cast<std::ptrdiff_t>(near.size() / 2), near.end());
+        steady[static_cast<size_t>(f)] = near[near.size() / 2];
+    }
+
     std::vector<float> pitches, deviants;
     auto startFrame = -1;
     auto peakLevel = 0.0f;
+    auto peakFrame = -1;
     auto gapRun = 0;
 
     const auto close = [&] (int endFrame)
@@ -592,12 +636,7 @@ std::vector<AudioAnalysis::Note> AudioAnalysis::detectNotes(const juce::AudioBuf
             if (frameCount >= 6 && ! pitches.empty())
             {
                 std::nth_element(pitches.begin(), pitches.begin() + static_cast<std::ptrdiff_t>(pitches.size() / 2), pitches.end());
-                Note note;
-                note.startSamples = startFrame * frameSamples + lookAhead;
-                note.lengthSamples = frameCount * frameSamples;
-                note.midi = juce::jlimit(0, 127, juce::roundToInt(pitches[pitches.size() / 2]));
-                note.velocity = juce::jlimit(0.3f, 1.0f, 0.3f + 0.7f * (peakLevel / loudest));
-                notes.push_back(note);
+                spans.push_back({ startFrame, frameCount, pitches[pitches.size() / 2], peakLevel });
             }
         }
 
@@ -605,6 +644,7 @@ std::vector<AudioAnalysis::Note> AudioAnalysis::detectNotes(const juce::AudioBuf
         pitches.clear();
         deviants.clear();
         peakLevel = 0.0f;
+        peakFrame = -1;
     };
 
     const auto begin = [&] (int frame, float pitch, float level)
@@ -613,12 +653,14 @@ std::vector<AudioAnalysis::Note> AudioAnalysis::detectNotes(const juce::AudioBuf
         pitches = { pitch };
         deviants.clear();
         peakLevel = level;
+        peakFrame = frame;
     };
 
     for (int f = 0; f < frames; ++f)
     {
-        const auto pitch = smooth[static_cast<size_t>(f)].pitch;
-        const auto level = smooth[static_cast<size_t>(f)].level;
+        const auto pitch = track.pitch[static_cast<size_t>(f)];
+        const auto held = steady[static_cast<size_t>(f)];
+        const auto level = track.level[static_cast<size_t>(f)];
 
         if (pitch < 0.0f)
         {
@@ -644,13 +686,23 @@ std::vector<AudioAnalysis::Note> AudioAnalysis::detectNotes(const juce::AudioBuf
         // The same key struck again: the level climbs well above what it had
         // fallen to while the pitch stays. Compared with the lowest of the last
         // six frames, since the frame's own window smears the rise over seventy
-        // milliseconds.
+        // milliseconds - and only once it has fallen from the note's peak: a
+        // note that is still swelling in, as a sung one does, has not been
+        // struck twice.
         auto lowest = level;
+        auto lowestFrame = f;
 
         for (int k = 1; k <= 6 && f - k >= 0; ++k)
-            lowest = juce::jmin(lowest, smooth[static_cast<size_t>(f - k)].level);
+        {
+            if (track.level[static_cast<size_t>(f - k)] < lowest)
+            {
+                lowest = track.level[static_cast<size_t>(f - k)];
+                lowestFrame = f - k;
+            }
+        }
 
-        if (std::abs(pitch - centre) <= 0.75f && lowest > 0.0f && level > 1.6f * lowest && f - startFrame > 8)
+        if (std::abs(held - centre) <= 0.75f && lowest > 0.0f && level > 1.6f * lowest && f - startFrame > 8
+            && lowestFrame > peakFrame)
         {
             // The rise is seen about four frames before the strike itself.
             const auto at = juce::jmin(frames - 1, f + 3);
@@ -659,7 +711,7 @@ std::vector<AudioAnalysis::Note> AudioAnalysis::detectNotes(const juce::AudioBuf
             continue;
         }
 
-        if (std::abs(pitch - centre) > 0.75f)
+        if (std::abs(held - centre) > 0.75f)
         {
             deviants.push_back(pitch);
 
@@ -674,6 +726,7 @@ std::vector<AudioAnalysis::Note> AudioAnalysis::detectNotes(const juce::AudioBuf
                 pitches = moved;
                 deviants.clear();
                 peakLevel = level;
+                peakFrame = f;
             }
 
             continue;
@@ -683,10 +736,34 @@ std::vector<AudioAnalysis::Note> AudioAnalysis::detectNotes(const juce::AudioBuf
         pitches.insert(pitches.end(), deviants.begin(), deviants.end());
         deviants.clear();
         pitches.push_back(pitch);
-        peakLevel = juce::jmax(peakLevel, level);
+
+        if (level > peakLevel)
+        {
+            peakLevel = level;
+            peakFrame = f;
+        }
     }
 
     close(frames);
+    return spans;
+}
+
+std::vector<AudioAnalysis::Note> AudioAnalysis::detectNotes(const juce::AudioBuffer<float>& audio, int numSamples,
+                                                            double sampleRate)
+{
+    std::vector<Note> notes;
+    const auto track = trackPitch(audio, numSamples, sampleRate);
+
+    for (const auto& span : segmentNotes(track))
+    {
+        Note note;
+        note.startSamples = track.timeOfFrame(span.firstFrame);
+        note.lengthSamples = span.numFrames * track.frameSamples;
+        note.midi = juce::jlimit(0, 127, juce::roundToInt(span.pitch));
+        note.velocity = juce::jlimit(0.3f, 1.0f, 0.3f + 0.7f * (span.peakLevel / track.loudest));
+        notes.push_back(note);
+    }
+
     return notes;
 }
 
