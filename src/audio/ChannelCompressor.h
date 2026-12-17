@@ -77,6 +77,20 @@ public:
     */
     float getGainReductionDb() const noexcept;
 
+    /** The loudest level that came in since the last call, in dBFS, and
+        starts over - for the dot the editor moves along its curve. Reads the
+        floor (-120) when nothing came in. Any thread.
+
+        Measured only while the compressor is on, or while something is
+        watching (setMetering): off and unwatched, a channel still costs
+        nothing.
+    */
+    float takeInputPeakDb() noexcept;
+    /** The editor says it is open, so the level is measured even while the
+        compressor is off - you set the threshold against what is coming in
+        before switching it on. */
+    void setMetering(bool shouldMeasure) noexcept;
+
     /** How far the static curve turns a steady `inputDb` down, in dB (zero or
         more): nothing below the knee, (input - threshold)(1 - 1/ratio) above it,
         and a smooth bend between. Make-up gain is not included.
@@ -92,6 +106,8 @@ public:
 
 private:
     static Settings clamped(Settings settings) noexcept;
+    /** Audio thread: raises the held input peak to `peakDb` if it is louder. */
+    void holdInputPeak(float peakDb) noexcept;
 
     std::atomic<bool> enabled { false };
     std::atomic<float> thresholdDb { defaultThresholdDb };
@@ -100,6 +116,8 @@ private:
     std::atomic<float> releaseMs { defaultReleaseMs };
     std::atomic<float> makeupDb { 0.0f };
     std::atomic<float> gainReductionDb { 0.0f };
+    std::atomic<float> inputPeakDb { -120.0f };
+    std::atomic<int> meteringViews { 0 };
 
     // Audio thread only from here on.
     double sampleRate = 44100.0;
