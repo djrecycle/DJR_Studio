@@ -1,4 +1,5 @@
 #include "MixerChannelStrip.h"
+#include "ChannelCompressorEditor.h"
 #include "ChannelEqEditor.h"
 #include "PanelWindow.h"
 
@@ -459,6 +460,46 @@ void MixerChannelStrip::paint(juce::Graphics& g)
                                    eqTrack->getPreparedSampleRate(), eqColour, false);
     }
 
+    // Compressor -------------------------------------------------------------
+    // An on/off dot, "COMP", and how far it is turning the channel down right
+    // now, as a bar filling from the left - so you see it work, not just that
+    // it is on.
+    if (const auto compRow = getCompRowBounds(); ! compRow.isEmpty())
+    {
+        const auto& compressor = getEqTrack()->getChannelCompressor();
+        const auto compColour = isMaster() ? Theme::accent() : colour;
+        const auto settings = compressor.getSettings();
+        const auto hovered = compRow.contains(hoverPosition);
+
+        g.setColour(Theme::inset().brighter(hovered ? 0.15f : 0.0f));
+        g.fillRoundedRectangle(compRow.toFloat(), 2.5f);
+
+        const auto dot = getBypassDotArea(compRow).toFloat().withSizeKeepingCentre(5.0f, 5.0f);
+        g.setColour(settings.enabled ? compColour : Theme::faintText());
+
+        if (settings.enabled)
+            g.fillEllipse(dot);
+        else
+            g.drawEllipse(dot, 1.0f);
+
+        auto content = compRow.withTrimmedLeft(12);
+        g.setFont(Theme::mono(10.0f, settings.enabled));
+        g.setColour(settings.enabled ? Theme::textSoft() : Theme::faintText());
+        g.drawText("COMP", content.removeFromLeft(27), juce::Justification::centredLeft, false);
+
+        const auto meter = content.reduced(2, 5).toFloat();
+        g.setColour(Theme::panelDeep());
+        g.fillRoundedRectangle(meter, 1.5f);
+
+        const auto proportion = juce::jlimit(0.0f, 1.0f, shownCompReductionDb / ChannelCompressorEditor::meterRangeDb);
+
+        if (settings.enabled && proportion > 0.0f)
+        {
+            g.setColour(compColour.withAlpha(0.85f));
+            g.fillRoundedRectangle(meter.withWidth(juce::jmax(1.5f, meter.getWidth() * proportion)), 1.5f);
+        }
+    }
+
     // Inserts ----------------------------------------------------------------
     // Above the fader, in the order the signal meets them: plugin, then fader,
     // then sends. A dot per insert says on (track colour) or bypassed.
@@ -599,12 +640,14 @@ void MixerChannelStrip::mouseMove(const juce::MouseEvent& event)
     const auto sendBefore = getSendRowAt(hoverPosition);
     const auto insertBefore = getInsertRowAt(hoverPosition);
     const auto eqBefore = getEqRowBounds().contains(hoverPosition);
+    const auto compBefore = getCompRowBounds().contains(hoverPosition);
     const auto phaseBefore = getPhaseButtonBounds().contains(hoverPosition);
     const auto trimBefore = getTrimBounds().contains(hoverPosition);
     hoverPosition = event.getPosition();
 
     if (getSendRowAt(hoverPosition) != sendBefore || getInsertRowAt(hoverPosition) != insertBefore
         || getEqRowBounds().contains(hoverPosition) != eqBefore
+        || getCompRowBounds().contains(hoverPosition) != compBefore
         || getPhaseButtonBounds().contains(hoverPosition) != phaseBefore
         || getTrimBounds().contains(hoverPosition) != trimBefore)
         repaint();
@@ -615,7 +658,8 @@ void MixerChannelStrip::mouseExit(const juce::MouseEvent& event)
     juce::ignoreUnused(event);
 
     if (getSendRowAt(hoverPosition) >= 0 || getInsertRowAt(hoverPosition) >= 0
-        || getEqRowBounds().contains(hoverPosition) || getInputRowBounds().contains(hoverPosition))
+        || getEqRowBounds().contains(hoverPosition) || getCompRowBounds().contains(hoverPosition)
+        || getInputRowBounds().contains(hoverPosition))
         repaint();
 
     hoverPosition = { -1, -1 };
@@ -658,6 +702,10 @@ juce::String MixerChannelStrip::getTooltip()
     if (getEqRowBounds().contains(hoverPosition))
         return isMaster() ? TRANS("Master EQ - click: edit - dot: on/off - right-click: reset")
                           : TRANS("Channel EQ - click: edit - dot: on/off - right-click: reset");
+
+    if (getCompRowBounds().contains(hoverPosition))
+        return isMaster() ? TRANS("Master compressor - glues the mix together. Click: edit - dot: on/off - right-click: reset")
+                          : TRANS("Channel compressor - evens out the level; the bar shows how far it turns it down. Click: edit - dot: on/off - right-click: reset");
 
     if (getLimiterBounds().contains(hoverPosition))
         return TRANS("Master limiter - keeps the mix from going over 0 dB. Click: on/off");
@@ -874,6 +922,132 @@ void MixerChannelStrip::showEqMenu()
         });
 }
 
+juce::Rectangle<int> MixerChannelStrip::getCompRowBounds() const
+{
+    const auto eqRow = getEqRowBounds();
+    return eqRow.isEmpty() ? juce::Rectangle<int>() : eqRow.translated(0, sendSlotHeight + rowGap);
+}
+
+void MixerChannelStrip::setCompEnabled(bool shouldBeEnabled)
+{
+    auto* compTrack = getEqTrack();
+
+    if (compTrack == nullptr)
+        return;
+
+    auto settings = compTrack->getChannelCompressor().getSettings();
+    settings.enabled = shouldBeEnabled;
+    compTrack->getChannelCompressor().setSettings(settings);
+
+    if (onEqChanged)
+        onEqChanged();
+
+    repaint();
+}
+
+void MixerChannelStrip::showCompEditor()
+{
+    auto* compTrack = getEqTrack();
+
+    if (compTrack == nullptr)
+        return;
+
+    auto editor = std::make_unique<ChannelCompressorEditor>(compTrack->getChannelCompressor(), compTrack->getName(),
+                                                            isMaster() ? Theme::accent() : colour);
+
+    // Through a SafePointer, as the EQ's: the strip can be rebuilt while the
+    // call-out is still open.
+    editor->onChange = [safeThis = juce::Component::SafePointer<MixerChannelStrip>(this)]
+    {
+        if (safeThis == nullptr)
+            return;
+
+        if (safeThis->onEqChanged)
+            safeThis->onEqChanged();
+
+        safeThis->repaint();
+    };
+
+    auto* top = getTopLevelComponent();
+    const auto area = top != nullptr ? top->getLocalArea(this, getCompRowBounds()) : getCompRowBounds();
+    juce::CallOutBox::launchAsynchronously(std::move(editor), area, top);
+}
+
+void MixerChannelStrip::showCompMenu()
+{
+    auto* compTrack = getEqTrack();
+
+    if (compTrack == nullptr)
+        return;
+
+    const auto settings = compTrack->getChannelCompressor().getSettings();
+
+    juce::PopupMenu menu;
+    menu.addSectionHeader("Comp - " + compTrack->getName());
+    menu.addItem(1, TRANS("Edit compressor..."));
+    menu.addItem(2, TRANS("Compressor on"), true, settings.enabled);
+    menu.addItem(3, TRANS("Reset to defaults"), ! settings.hasDefaultValues());
+
+    menu.showMenuAsync(juce::PopupMenu::Options()
+                           .withMousePosition()
+                           .withMinimumWidth(160)
+                           .withStandardItemHeight(21),
+        [safeThis = juce::Component::SafePointer<MixerChannelStrip>(this)] (int result)
+        {
+            if (safeThis == nullptr || result == 0)
+                return;
+
+            auto* compTrackNow = safeThis->getEqTrack();
+
+            if (compTrackNow == nullptr)
+                return;
+
+            if (result == 1)
+            {
+                safeThis->showCompEditor();
+                return;
+            }
+
+            if (result == 2)
+            {
+                safeThis->setCompEnabled(! compTrackNow->getChannelCompressor().getSettings().enabled);
+                return;
+            }
+
+            if (result == 3)
+            {
+                ChannelCompressor::Settings defaults;
+                defaults.enabled = compTrackNow->getChannelCompressor().getSettings().enabled;
+                compTrackNow->getChannelCompressor().setSettings(defaults);
+
+                if (safeThis->onEqChanged)
+                    safeThis->onEqChanged();
+
+                safeThis->repaint();
+            }
+        });
+}
+
+bool MixerChannelStrip::handleCompPress(const juce::MouseEvent& event)
+{
+    const auto position = event.getPosition();
+    const auto compRow = getCompRowBounds();
+
+    if (! compRow.contains(position))
+        return false;
+
+    // The dot switches it on and off, a right-click offers the menu, and
+    // anywhere else on the row opens the editor - as on the EQ row above.
+    if (event.mods.isRightButtonDown())
+        showCompMenu();
+    else if (getBypassDotArea(compRow).contains(position))
+        setCompEnabled(! getEqTrack()->getChannelCompressor().getSettings().enabled);
+    else
+        showCompEditor();
+
+    return true;
+}
+
 std::vector<int> MixerChannelStrip::getInsertRows() const
 {
     if (insertTrack == nullptr)
@@ -895,6 +1069,9 @@ int MixerChannelStrip::getHeightAboveFader() const
     if (! getEqRowBounds().isEmpty())
         height += sendSlotHeight + rowGap;
 
+    if (! getCompRowBounds().isEmpty())
+        height += sendSlotHeight + rowGap;
+
     if (const auto inserts = getInsertSectionHeight(); inserts > 0)
         height += inserts + rowGap;
 
@@ -910,6 +1087,9 @@ juce::Rectangle<int> MixerChannelStrip::getInsertRowBounds(int rowIndex) const
     area.removeFromTop(getTopRowsHeight());
 
     if (! getEqRowBounds().isEmpty())
+        area.removeFromTop(sendSlotHeight + rowGap);
+
+    if (! getCompRowBounds().isEmpty())
         area.removeFromTop(sendSlotHeight + rowGap);
 
     return area.withHeight(sendSlotHeight).translated(0, rowIndex * (sendSlotHeight + sendSlotGap));
@@ -1404,6 +1584,9 @@ void MixerChannelStrip::mouseDown(const juce::MouseEvent& event)
     if (handleInsertPress(event))
         return;
 
+    if (handleCompPress(event))
+        return;
+
     if (isMaster())
     {
         if (getLimiterBounds().contains(position))
@@ -1679,6 +1862,23 @@ void MixerChannelStrip::timerCallback()
     {
         const auto eq = eqTrack->getChannelEq().getSettings();
         stateKey << "|eq" << (int) eq.enabled << ":" << eq.lowDb << ":" << eq.midDb << ":" << eq.midHz << ":" << eq.highDb;
+
+        const auto comp = eqTrack->getChannelCompressor().getSettings();
+        stateKey << "|comp" << (int) comp.enabled << ":" << comp.thresholdDb << ":" << comp.ratio << ":"
+                 << comp.attackMs << ":" << comp.releaseMs << ":" << comp.makeupDb;
+    }
+
+    // The gain reduction moves with the music, so it is kept out of the key:
+    // only the COMP row is redrawn for it, not the whole strip.
+    auto compMoved = false;
+
+    if (auto* compTrack = getEqTrack())
+    {
+        const auto reduction = compTrack->getChannelCompressor().getGainReductionDb();
+        compMoved = std::abs(reduction - shownCompReductionDb) > 0.1f;
+
+        if (compMoved)
+            shownCompReductionDb = reduction;
     }
 
     if (insertTrack != nullptr)
@@ -1706,9 +1906,13 @@ void MixerChannelStrip::timerCallback()
         lastStateKey = stateKey;
         repaint();
     }
-    else if (metersMoved)
+    else
     {
-        repaint(getMeterArea());
+        if (metersMoved)
+            repaint(getMeterArea());
+
+        if (compMoved)
+            repaint(getCompRowBounds());
     }
 }
 

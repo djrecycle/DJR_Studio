@@ -77,6 +77,8 @@
 #include "audio/BlockSplitter.h"
 #include "ui/MixerChannelStrip.h"
 #include "audio/ChannelEq.h"
+#include "audio/ChannelCompressor.h"
+#include "ui/ChannelCompressorEditor.h"
 
 #include <dlfcn.h>
 #include <algorithm>
@@ -12881,6 +12883,197 @@ int main()
         check(std::abs(Strip::trimAfterWheel(0.0f, 0.1f) - 0.5f) < 1.0e-6f && Strip::trimAfterWheel(0.0f, -0.1f) < 0.0f,
               "trim row: one wheel notch is half a dB");
 
+    }
+
+    // --- Channel compressor --------------------------------------------------
+    {
+        using Comp = djr::ChannelCompressor;
+        constexpr double rate = 48000.0;
+        constexpr int block = 480;
+
+        Comp::Settings basic;
+        basic.enabled = true;
+        basic.thresholdDb = -18.0f;
+        basic.ratio = 4.0f;
+        check(Comp::staticReductionDb(basic, -30.0f) == 0.0f
+                  && std::abs(Comp::staticReductionDb(basic, -6.0f) - 9.0f) < 1.0e-4f
+                  && std::abs(Comp::staticReductionDb(basic, -18.0f) - 0.5625f) < 1.0e-4f,
+              "compressor curve: nothing below the knee, (in - threshold)(1 - 1/ratio) above, a soft bend at the threshold");
+        check(std::abs(Comp::staticReductionDb(basic, -15.0f + 1.0e-3f) - Comp::staticReductionDb(basic, -15.0f - 1.0e-3f)) < 1.0e-2f
+                  && Comp::staticReductionDb(basic, -21.0f) == 0.0f,
+              "compressor curve: the knee joins both straight parts without a step");
+
+        // A steady level, the same on both channels: DC is the one signal a
+        // peak detector reads exactly, so the arithmetic can be checked to
+        // a hundredth of a dB.
+        const auto steady = [] (float left, float right)
+        {
+            juce::AudioBuffer<float> buffer(2, block);
+            for (int i = 0; i < block; ++i)
+            {
+                buffer.setSample(0, i, left);
+                buffer.setSample(1, i, right);
+            }
+            return buffer;
+        };
+        const auto runFor = [&] (Comp& comp, float left, float right, int blocks)
+        {
+            auto buffer = steady(left, right);
+            for (int b = 0; b < blocks; ++b)
+            {
+                buffer = steady(left, right);
+                comp.process(buffer);
+            }
+            return buffer;
+        };
+        const auto toDb = [] (float gain) { return juce::Decibels::gainToDecibels(std::abs(gain), -200.0f); };
+
+        Comp untouched;
+        untouched.prepare(rate);
+        const auto passed = runFor(untouched, 0.5f, -0.25f, 3);
+        check(! untouched.getSettings().enabled && passed.getSample(0, 7) == 0.5f && passed.getSample(1, 99) == -0.25f
+                  && untouched.getGainReductionDb() == 0.0f,
+              "compressor: off on a new channel, passing the audio through untouched");
+
+        Comp comp;
+        comp.prepare(rate);
+        auto fast = basic;
+        fast.attackMs = 1.0f;
+        fast.releaseMs = 50.0f;
+        comp.setSettings(fast);
+        const auto settled = runFor(comp, 0.5f, 0.5f, 50);
+        const auto expectedDb = toDb(0.5f) - Comp::staticReductionDb(fast, toDb(0.5f));
+        check(std::abs(toDb(settled.getSample(0, block - 1)) - expectedDb) < 0.01f
+                  && std::abs(comp.getGainReductionDb() - Comp::staticReductionDb(fast, toDb(0.5f))) < 0.01f,
+              "compressor: a steady -6 dB through -18 dB at 4:1 settles at -15 dB, and the meter reads 9 dB (got "
+                  + juce::String(toDb(settled.getSample(0, block - 1)), 2) + " dB)");
+
+        auto louder = fast;
+        louder.makeupDb = 6.0f;
+        comp.setSettings(louder);
+        const auto madeUp = runFor(comp, 0.5f, 0.5f, 20);
+        check(std::abs(toDb(madeUp.getSample(0, block - 1)) - (expectedDb + 6.0f)) < 0.01f,
+              "compressor: make-up gain lifts the result by exactly that");
+
+        comp.setSettings(fast);
+        runFor(comp, 0.5f, 0.05f, 50);
+        const auto linked = runFor(comp, 0.5f, 0.05f, 1);
+        check(std::abs(linked.getSample(0, 100) / 0.5f - linked.getSample(1, 100) / 0.05f) < 1.0e-5f
+                  && linked.getSample(0, 100) < 0.4f,
+              "compressor: one gain for both sides, set by the louder - the stereo image stays where it was");
+
+        // Attack: from quiet straight to loud, the reduction covers about
+        // 1 - 1/e of the way in one attack time.
+        Comp timed;
+        timed.prepare(rate);
+        auto tenMs = basic;
+        tenMs.attackMs = 10.0f;
+        timed.setSettings(tenMs);
+        runFor(timed, 0.01f, 0.01f, 10);
+        const auto onset = runFor(timed, 0.5f, 0.5f, 1);   // 480 samples = 10 ms
+        const auto finalDb = Comp::staticReductionDb(tenMs, toDb(0.5f));
+        const auto reached = (toDb(0.5f) - toDb(onset.getSample(0, block - 1))) / finalDb;
+        check(reached > 0.55f && reached < 0.70f && onset.getSample(0, 0) > 0.49f,
+              "compressor: the attack takes about its time to pull the level down, not one sample (reached "
+                  + juce::String(juce::roundToInt(reached * 100.0f)) + "% at 10 ms)");
+
+        // Switched off mid-compression: the gain glides back rather than
+        // jumping up to unity on the next sample, then the channel is left alone.
+        comp.setSettings(fast);
+        runFor(comp, 0.5f, 0.5f, 50);
+        auto off = fast;
+        off.enabled = false;
+        comp.setSettings(off);
+        const auto letting = runFor(comp, 0.5f, 0.5f, 1);
+        check(letting.getSample(0, 0) < 0.25f && letting.getSample(0, block - 1) > letting.getSample(0, 0),
+              "compressor: switched off, the level glides back up instead of jumping (no click)");
+        const auto after = runFor(comp, 0.5f, 0.5f, 30);
+        check(after.getSample(0, 3) == 0.5f && comp.getGainReductionDb() == 0.0f,
+              "compressor: and once back at unity the channel passes untouched");
+
+        // Saved and read back; a compressor nobody touched is not written.
+        Comp saved;
+        auto custom = basic;
+        custom.ratio = 2.5f;
+        custom.attackMs = 3.0f;
+        custom.releaseMs = 400.0f;
+        custom.makeupDb = 4.0f;
+        saved.setSettings(custom);
+        Comp read;
+        read.fromVar(juce::JSON::parse(juce::JSON::toString(saved.toVar())));
+        Comp blank;
+        blank.fromVar({});
+        check(read.getSettings() == saved.getSettings() && Comp().toVarIfTouched().isVoid()
+                  && ! saved.toVarIfTouched().isVoid() && blank.getSettings() == Comp::Settings {},
+              "compressor: settings round-trip, untouched writes nothing, and nothing reads back as off");
+
+        auto wild = custom;
+        wild.thresholdDb = 10.0f;
+        wild.ratio = 0.5f;
+        wild.attackMs = 0.0f;
+        wild.releaseMs = 99999.0f;
+        wild.makeupDb = -5.0f;
+        saved.setSettings(wild);
+        const auto held = saved.getSettings();
+        check(held.thresholdDb == Comp::maxThresholdDb && held.ratio == Comp::minRatio && held.attackMs == Comp::minAttackMs
+                  && held.releaseMs == Comp::maxReleaseMs && held.makeupDb == Comp::minMakeupDb,
+              "compressor: every value is held to its range");
+
+        // On a track: after the EQ, before the fader.
+        djr::Track track("comp", djr::TrackKind::audio);
+        constexpr int trackBlock = 256;
+        track.prepare(rate, trackBlock);
+        track.setInputMonitoring(true);
+        juce::AudioBuffer<float> input(2, trackBlock);
+        for (int i = 0; i < trackBlock; ++i)
+            for (int channel = 0; channel < 2; ++channel)
+                input.setSample(channel, i, 0.5f);
+        juce::AudioBuffer<float> out(2, trackBlock);
+        juce::MidiBuffer midi;
+        djr::TrackPlaybackContext context;
+        context.sampleRate = rate;
+        context.inputBuffer = &input;
+        for (int b = 0; b < 4; ++b)
+            track.processAudio(out, midi, context);
+        const auto plainLevel = out.getSample(0, trackBlock - 1);
+        track.getChannelCompressor().setSettings(fast);
+        for (int b = 0; b < 100; ++b)
+            track.processAudio(out, midi, context);
+        const auto squashedDb = toDb(out.getSample(0, trackBlock - 1)) - toDb(plainLevel);
+        check(plainLevel > 0.1f && std::abs(squashedDb + Comp::staticReductionDb(fast, toDb(0.5f))) < 0.05f,
+              "compressor: switched on on a track, it turns the channel down by what its curve says (got "
+                  + juce::String(squashedDb, 2) + " dB)");
+
+        djr::Mixer compMixer;
+        compMixer.prepare(rate, trackBlock);
+        compMixer.getTrack(0)->getChannelCompressor().setSettings(custom);
+        const auto copyIndex = compMixer.duplicateTrack(0, "copy");
+        check(copyIndex >= 0 && compMixer.getTrack(copyIndex)->getChannelCompressor().getSettings() == custom,
+              "compressor: a duplicated track brings its compressor");
+
+        djr::Project project;
+        djr::ProjectTrackState squashed, plain;
+        squashed.name = "squashed";
+        squashed.channelCompressor = saved.toVar();
+        plain.name = "plain";
+        project.tracks.add(squashed);
+        project.tracks.add(plain);
+        project.masterCompressor = saved.toVar();
+        const auto json = juce::JSON::toString(project.toVar());
+        djr::Project reopened;
+        reopened.fromVar(juce::JSON::parse(json));
+        Comp fromFile;
+        fromFile.fromVar(reopened.tracks[0].channelCompressor);
+        Comp masterFromFile;
+        masterFromFile.fromVar(reopened.masterCompressor);
+        check(fromFile.getSettings() == saved.getSettings() && masterFromFile.getSettings() == saved.getSettings()
+                  && reopened.tracks[1].channelCompressor.isVoid()
+                  && json.indexOf("channelCompressor") == json.lastIndexOf("channelCompressor"),
+              "compressor: a track's and the master's are saved with the project; an untouched track writes none");
+
+        using Editor = djr::ChannelCompressorEditor;
+        check(Editor::describeRatio(4.0) == "4:1" && Editor::describeRatio(2.5) == "2.5:1" && Editor::describeRatio(20.0) == "20:1",
+              "compressor editor: ratios read as 4:1, 2.5:1, 20:1");
     }
 
     // --- Send controls on the mixer strip ------------------------------------

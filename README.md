@@ -86,6 +86,10 @@ Studio-style shell of floating panels.
 - Three-band EQ per channel (low shelf, mid bell with adjustable frequency,
   high shelf), placed after the inserts and before the fader, with an editor
   that shows the response curve. Skipped entirely when off or flat.
+- Compressor per channel and on the master (threshold, ratio, attack,
+  release, make-up, soft knee, stereo-linked), after the EQ and before the
+  fader. The COMP row on the strip shows the gain reduction live; off by
+  default and costs nothing until switched on.
 - Send/bus routing: a track can send to other buses via pre- or post-fader
   sends, or have its own output routed directly to a bus.
 - Each send has its own row on the strip (drag, mouse wheel in 0.5 dB steps,

@@ -4478,6 +4478,7 @@ void MainComponent::synchroniseProjectState()
     auto& masterTrack = audioEngine.getMixer().getMasterTrack();
     project.masterGain = audioEngine.getMixer().getMasterBus().getGain();
     project.masterEq = masterTrack.getChannelEq().toVar();
+    project.masterCompressor = masterTrack.getChannelCompressor().toVarIfTouched();
     project.masterLimiter = audioEngine.getMixer().getMasterBus().isLimiterEnabled();
     project.masterPlugins.clear();
 
@@ -4504,6 +4505,7 @@ void MainComponent::synchroniseProjectState()
         state.inputStereo = track->isInputStereo();
         state.channelSettings = track->getChannelSettings().toVar();
         state.channelEq = track->getChannelEq().toVar();
+        state.channelCompressor = track->getChannelCompressor().toVarIfTouched();
 
         // Only when it is the thing making the sound, and only when it has been
         // shaped: a track with an instrument loaded has no preview to describe.
@@ -5164,6 +5166,7 @@ void MainComponent::restoreRoutingFromProject()
             restored->setInputStereo(projectTrack.inputStereo);
             restored->getChannelSettings().fromVar(projectTrack.channelSettings);
             restored->getChannelEq().fromVar(projectTrack.channelEq);
+            restored->getChannelCompressor().fromVar(projectTrack.channelCompressor);
 
             if (auto* midi = dynamic_cast<MidiTrack*>(restored))
                 midi->getPreviewSynth().fromVar(projectTrack.previewSynth);
@@ -5272,6 +5275,7 @@ void MainComponent::applyProjectToSession()
     audioEngine.getMixer().getMasterBus().setGain(project.masterGain);
     audioEngine.getMixer().getMasterBus().setLimiterEnabled(project.masterLimiter);
     audioEngine.getMixer().getMasterTrack().getChannelEq().fromVar(project.masterEq);
+    audioEngine.getMixer().getMasterTrack().getChannelCompressor().fromVar(project.masterCompressor);
     restorePluginsForTrack(Mixer::masterTrackIndex, project.masterPlugins);
 
     // Before the panels, which are laid out in the room the browser leaves.

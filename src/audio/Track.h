@@ -2,6 +2,7 @@
 
 #include "AudioClip.h"
 #include "AutomationLane.h"
+#include "ChannelCompressor.h"
 #include "ChannelEq.h"
 #include "ChannelSettings.h"
 #include "plugins/PluginChain.h"
@@ -179,6 +180,11 @@ public:
     /** The three-band channel EQ, after the inserts and before the fader. */
     ChannelEq& getChannelEq() noexcept;
     const ChannelEq& getChannelEq() const noexcept;
+
+    /** The channel compressor, after the EQ and before the fader. Off until
+        switched on. */
+    ChannelCompressor& getChannelCompressor() noexcept;
+    const ChannelCompressor& getChannelCompressor() const noexcept;
     /** The rate prepare() last ran at - what the EQ curve is drawn for. */
     double getPreparedSampleRate() const noexcept { return preparedSampleRate.load(std::memory_order_acquire); }
 
@@ -370,6 +376,7 @@ private:
     TrackKind trackKind;
     ChannelSettings channelSettings;
     ChannelEq channelEq;
+    ChannelCompressor channelCompressor;
     juce::SpinLock pluginLock;
     PluginChain pluginChain;
     juce::SpinLock instrumentLock;
