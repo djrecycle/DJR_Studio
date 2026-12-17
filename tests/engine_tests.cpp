@@ -13,6 +13,9 @@
 #include "audio/ExternalAppBridge.h"
 #include "audio/TimeStretch.h"
 #include "audio/AudioAnalysis.h"
+#include "audio/NoteMap.h"
+#include "audio/NoteRender.h"
+#include "ui/NoteEditorView.h"
 #include "audio/AudioClip.h"
 #include "audio/AutomationLane.h"
 #include "audio/ChannelSettings.h"
@@ -2700,6 +2703,294 @@ int main()
             hiss.setSample(0, i, 0.2f * (random.nextFloat() * 2.0f - 1.0f));
 
         check(djr::AudioAnalysis::detectNotes(hiss, length, rate).empty(), "notes: noise has no notes");
+    }
+
+    // --- Note editor: the pitch followed frame by frame, inside one note ------
+    {
+        constexpr double rate = 44100.0;
+        const auto length = static_cast<int>(rate * 2.0);
+        juce::AudioBuffer<float> sung(1, length);
+        auto phase = 0.0;
+
+        for (int i = 0; i < length; ++i)
+        {
+            const auto t = i / rate;
+            // A3 with a vibrato of half a semitone either way, five and a half times a second.
+            const auto semitones = 0.5 * std::sin(juce::MathConstants<double>::twoPi * 5.5 * t);
+            phase += juce::MathConstants<double>::twoPi * 220.0 * std::pow(2.0, semitones / 12.0) / rate;
+            const auto fade = juce::jmin(1.0, t / 0.02, (2.0 - t) / 0.02);
+            sung.setSample(0, i, static_cast<float>(0.5 * fade * (std::sin(phase) + 0.3 * std::sin(2.0 * phase))));
+        }
+
+        const auto track = djr::AudioAnalysis::trackPitch(sung, length, rate);
+        const auto spans = djr::AudioAnalysis::segmentNotes(track);
+        auto lowest = 200.0f, highest = 0.0f;
+
+        if (spans.size() == 1)
+        {
+            for (int f = spans[0].firstFrame + 10; f < spans[0].firstFrame + spans[0].numFrames - 10; ++f)
+            {
+                const auto pitch = track.pitch[static_cast<size_t>(f)];
+
+                if (pitch >= 0.0f)
+                {
+                    lowest = juce::jmin(lowest, pitch);
+                    highest = juce::jmax(highest, pitch);
+                }
+            }
+        }
+
+        if (spans.size() != 1)
+            for (const auto& span : spans)
+                std::fprintf(stderr, "  span: frames %d+%d, pitch %.2f\n", span.firstFrame, span.numFrames, static_cast<double>(span.pitch));
+
+        check(spans.size() == 1 && std::abs(spans[0].pitch - 57.0f) < 0.15f && highest - lowest > 0.7f && highest - lowest < 1.3f,
+              "note editor: a sung A3 with vibrato is one note, centred on A3, and its curve keeps the vibrato (spread "
+                  + juce::String(highest - lowest, 2) + " semitones)");
+    }
+
+    // --- Note editor: notes read with their pitch as sung, in source samples ---
+    {
+        constexpr double rate = 48000.0;
+        const auto length = static_cast<int>(rate * 3.0);
+        juce::AudioBuffer<float> take(2, length);
+        take.clear();
+        // Silence, a second of A4 ten cents sharp, silence.
+        const auto hertz = 440.0 * std::pow(2.0, 10.0 / 1200.0);
+
+        for (int i = static_cast<int>(rate); i < static_cast<int>(rate * 2.0); ++i)
+        {
+            const auto t = (i - rate) / rate;
+            const auto fade = juce::jmin(1.0, t / 0.01, (1.0 - t) / 0.01);
+            const auto value = static_cast<float>(0.4 * fade * std::sin(juce::MathConstants<double>::twoPi * hertz * i / rate));
+            take.setSample(0, i, value);
+            take.setSample(1, i, value);
+        }
+
+        std::vector<double> told;
+        const auto map = djr::analyseNotes(take, 0, length, rate, djr::NoteDetection::melodic,
+                                           [&] (double done) { told.push_back(done); return true; });
+        const auto rising = ! told.empty() && std::is_sorted(told.begin(), told.end()) && told.back() >= 1.0;
+        check(map != nullptr && map->notes.size() == 1 && std::abs(map->notes[0].pitch - 69.1f) < 0.05f
+                  && std::abs(map->notes[0].start / rate - 1.0) < 0.05 && std::abs(map->notes[0].end() / rate - 2.0) < 0.08,
+              "note editor: one note, A4 ten cents sharp - the cents kept, not rounded away - from one second to two");
+        check(rising, "note editor: the progress only goes forward, and ends at 1");
+
+        const auto part = djr::analyseNotes(take, static_cast<int>(rate * 0.5), static_cast<int>(rate * 2.0), rate,
+                                            djr::NoteDetection::melodic);
+        check(part != nullptr && part->notes.size() == 1 && part->firstSample == static_cast<int>(rate * 0.5)
+                  && std::abs(part->notes[0].start / rate - 1.0) < 0.05,
+              "note editor: reading from half a second in, the note is still placed at one second of the source");
+
+        const auto stopped = djr::analyseNotes(take, 0, length, rate, djr::NoteDetection::melodic,
+                                               [] (double done) { return done < 0.3; });
+        check(stopped == nullptr, "note editor: told to stop, the reading stops and hands back nothing");
+
+        // The same, on a thread of its own, handed back on the message thread.
+        auto audio = std::make_shared<const juce::AudioBuffer<float>>(take);
+        std::unique_ptr<djr::NoteMap> got;
+        auto called = false;
+        auto job = std::make_unique<djr::NoteAnalysisJob>(audio, 0, length, rate, djr::NoteDetection::melodic,
+                                                          [&] (std::unique_ptr<djr::NoteMap> result)
+                                                          {
+                                                              called = true;
+                                                              got = std::move(result);
+                                                          });
+        job->start();
+
+        for (int i = 0; i < 500 && ! called; ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
+
+        check(called && got != nullptr && got->notes.size() == 1 && job->getProgress() >= 1.0,
+              "note editor: the reading runs off the message thread and its notes come back on it");
+
+        auto late = false;
+        auto quitter = std::make_unique<djr::NoteAnalysisJob>(audio, 0, length, rate, djr::NoteDetection::melodic,
+                                                              [&] (std::unique_ptr<djr::NoteMap>) { late = true; });
+        quitter->start();
+        quitter.reset();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(200);
+        check(! late, "note editor: a reading deleted before it is done never calls back");
+
+        // The editor: the note drawn where it sits, picked by a click, named in the inspector.
+        djr::NoteEditorView editor;
+        editor.setSize(1000, 576);
+        editor.setNoteMap(std::make_unique<djr::NoteMap>(*map), audio);
+        const auto area = editor.getNoteArea(0);
+        const auto centre = area.getCentre().roundToInt();
+        const auto click = [&] (juce::Point<int> at, juce::ModifierKeys mods)
+        {
+            const juce::MouseEvent event(juce::Desktop::getInstance().getMainMouseSource(), at.toFloat(),
+                                         mods.withFlags(juce::ModifierKeys::leftButtonModifier), 1.0f, 0, 0, 0, 0,
+                                         &editor, &editor, juce::Time::getCurrentTime(), at.toFloat(), juce::Time::getCurrentTime(), 1, false);
+            editor.mouseDown(event);
+            editor.mouseUp(event);
+        };
+
+        check(! area.isEmpty() && editor.getNoteAt(centre) == 0 && editor.isShowing(audio),
+              "note editor view: the note is on screen and found where it is drawn");
+        check(std::abs(editor.getTopPitch() - 69.0f) < 20.0f && area.getY() > 0.0f && area.getBottom() < 576.0f,
+              "note editor view: opened centred on the notes' pitches, not on some other octave");
+        click(centre, {});
+        check(editor.getSelection() == std::vector<int> { 0 } && editor.getSelectedNoteText() == "A4 +10 c",
+              "note editor view: a click selects the note, and it reads A4 ten cents sharp (got "
+                  + editor.getSelectedNoteText() + ")");
+        check(editor.getInfoText().contains("Note: A4 +10 c") && editor.getInfoText().contains("Detection: Melodic")
+                  && editor.getStatusText().startsWith("Melodic"),
+              "note editor view: the info strip and the status line say how it was read and what is picked");
+        click({ juce::roundToInt(area.getRight()) + 200, centre.y - 100 }, {});
+        check(editor.getSelection().empty(), "note editor view: a click on nothing lets the note go");
+
+        auto other = std::make_shared<const juce::AudioBuffer<float>>(take);
+        check(! editor.isShowing(other), "note editor view: notes read from one buffer are not another's, however alike");
+    }
+
+    // --- Note editor: a drum part read as hits, no pitch ----------------------
+    {
+        constexpr double rate = 44100.0;
+        const auto length = static_cast<int>(rate * 2.2);
+        juce::AudioBuffer<float> loop(1, length);
+        loop.clear();
+        juce::Random random(11);
+        const double hits[] { 0.25, 0.9, 1.6 };
+
+        for (const auto at : hits)
+        {
+            const auto first = static_cast<int>(at * rate);
+
+            for (int i = 0; i < static_cast<int>(rate * 0.12); ++i)
+                loop.setSample(0, first + i, 0.8f * std::exp(-static_cast<float>(i) / static_cast<float>(rate * 0.02))
+                                                 * (random.nextFloat() * 2.0f - 1.0f));
+        }
+
+        const auto map = djr::analyseNotes(loop, 0, length, rate, djr::NoteDetection::percussive);
+        auto right = map != nullptr && map->notes.size() == 3;
+
+        for (size_t i = 0; right && i < 3; ++i)
+            right = ! map->notes[i].isPitched() && std::abs(map->notes[i].start / rate - hits[i]) < 0.03
+                    && map->notes[i].end() / rate < hits[i] + 0.3;
+
+        if (! right && map != nullptr)
+            for (const auto& note : map->notes)
+                std::fprintf(stderr, "  hit: %.3f to %.3f s, level %.2f\n", note.start / rate, note.end() / rate,
+                             static_cast<double>(note.level));
+
+        check(right, "note editor: three drum hits read as three hits, where they strike, each ending as it dies away");
+    }
+
+    // --- Note editor: a note moved, the rest of the audio left alone ----------
+    {
+        constexpr double rate = 44100.0;
+        const auto length = static_cast<int>(rate * 4.0);
+
+        // Two sung notes with silence around them: A3 from 0.5 to 1.5 s, C4
+        // from 2.0 to 3.2 s, the second with a vibrato of a third of a semitone.
+        const auto sing = [&] (bool vibrato)
+        {
+            juce::AudioBuffer<float> voice(2, length);
+            voice.clear();
+            const struct { double from, to, midi, wobble; } notes[] { { 0.5, 1.5, 57.0, 0.0 }, { 2.0, 3.2, 60.0, vibrato ? 0.35 : 0.0 } };
+
+            for (const auto& note : notes)
+            {
+                auto phase = 0.0;
+
+                for (int i = static_cast<int>(note.from * rate); i < static_cast<int>(note.to * rate); ++i)
+                {
+                    const auto t = i / rate - note.from;
+                    const auto midi = note.midi + note.wobble * std::sin(juce::MathConstants<double>::twoPi * 5.5 * t);
+                    phase += juce::MathConstants<double>::twoPi * 440.0 * std::pow(2.0, (midi - 69.0) / 12.0) / rate;
+                    const auto fade = juce::jmin(1.0, t / 0.02, (note.to - note.from - t) / 0.02);
+                    const auto value = static_cast<float>(0.3 * fade * (std::sin(phase) + 0.5 * std::sin(2.0 * phase) + 0.25 * std::sin(3.0 * phase)));
+                    voice.setSample(0, i, value);
+                    voice.setSample(1, i, value * 0.8f);
+                }
+            }
+
+            return voice;
+        };
+
+        const auto voice = sing(true);
+        const auto map = djr::analyseNotes(voice, 0, length, rate, djr::NoteDetection::melodic);
+        check(map != nullptr && map->notes.size() == 2, "note render: the two sung notes are read as two");
+
+        if (map != nullptr && map->notes.size() == 2)
+        {
+            const auto heardIn = [&] (const juce::AudioBuffer<float>& audio)
+            {
+                const auto heard = djr::analyseNotes(audio, 0, length, rate, djr::NoteDetection::melodic);
+                return heard != nullptr ? heard->notes : std::vector<djr::NoteMap::Note> {};
+            };
+
+            const auto rms = [&] (const juce::AudioBuffer<float>& audio, double from, double to)
+            {
+                return audio.getRMSLevel(0, static_cast<int>(from * rate), static_cast<int>((to - from) * rate));
+            };
+
+            const auto identical = [&] (const juce::AudioBuffer<float>& a, const juce::AudioBuffer<float>& b, double from, double to)
+            {
+                for (int channel = 0; channel < 2; ++channel)
+                    for (int i = static_cast<int>(from * rate); i < static_cast<int>(to * rate); ++i)
+                        if (std::abs(a.getSample(channel, i) - b.getSample(channel, i)) > 1.0e-7f)
+                            return false;
+
+                return true;
+            };
+
+            // Nothing asked: the source, untouched.
+            const auto same = djr::NoteRender::render(voice, *map, std::vector<djr::NoteEdit>(2));
+            check(same.getNumSamples() == length && identical(same, voice, 0.0, 4.0),
+                  "note render: with no note changed, the audio comes back exactly as it was");
+
+            // The first note up two semitones.
+            std::vector<djr::NoteEdit> up(2);
+            up[0].pitchShift = 2.0;
+            const auto raised = djr::NoteRender::render(voice, *map, up);
+            const auto raisedNotes = heardIn(raised);
+            const auto levelChange = juce::Decibels::gainToDecibels(rms(raised, 0.7, 1.3) / rms(voice, 0.7, 1.3));
+            check(raisedNotes.size() == 2 && std::abs(raisedNotes[0].pitch - 59.0f) < 0.1f
+                      && std::abs(raisedNotes[1].pitch - map->notes[1].pitch) < 0.05f,
+                  "note render: A3 moved up two semitones is heard as B3, and the other note stays where it was (heard "
+                      + (raisedNotes.empty() ? juce::String("nothing") : juce::String(raisedNotes[0].pitch, 2)) + ")");
+            check(raisedNotes.size() == 2 && std::abs(raisedNotes[0].length - map->notes[0].length) < 0.05 * rate
+                      && std::abs(raisedNotes[0].start - map->notes[0].start) < 0.03 * rate,
+                  "note render: the moved note keeps its place and its length");
+            check(std::abs(levelChange) < 1.5f, "note render: and its loudness (" + juce::String(levelChange, 2) + " dB)");
+            check(identical(raised, voice, 0.0, 0.4) && identical(raised, voice, 1.6, 4.0),
+                  "note render: the audio away from the moved note is the source, sample for sample");
+
+            // The second down three, its vibrato carried along.
+            std::vector<djr::NoteEdit> down(2);
+            down[1].pitchShift = -3.0;
+            const auto lowered = djr::NoteRender::render(voice, *map, down);
+            const auto loweredMap = djr::analyseNotes(lowered, 0, length, rate, djr::NoteDetection::melodic);
+            auto spread = 0.0f;
+
+            if (loweredMap != nullptr && loweredMap->notes.size() == 2)
+            {
+                const auto& note = loweredMap->notes[1];
+                auto lowest = 200.0f, highest = 0.0f;
+
+                for (int f = note.firstFrame + 15; f < note.firstFrame + note.numFrames - 15; ++f)
+                {
+                    const auto pitch = loweredMap->track.pitch[static_cast<size_t>(f)];
+
+                    if (pitch >= 0.0f)
+                    {
+                        lowest = juce::jmin(lowest, pitch);
+                        highest = juce::jmax(highest, pitch);
+                    }
+                }
+
+                spread = highest - lowest;
+            }
+
+            check(loweredMap != nullptr && loweredMap->notes.size() == 2 && std::abs(loweredMap->notes[1].pitch - 57.0f) < 0.15f
+                      && spread > 0.45f && spread < 0.95f,
+                  "note render: C4 moved down three semitones is heard as A3, its vibrato still in it (spread "
+                      + juce::String(spread, 2) + ")");
+            check(identical(lowered, voice, 0.0, 1.9), "note render: and the first note is untouched");
+        }
     }
 
     // --- Audio editor: slicing at the hits -----------------------------------

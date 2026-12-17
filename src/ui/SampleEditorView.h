@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AudioEditorStyle.h"
+#include "NoteEditorView.h"
 #include "UiControls.h"
 
 #include "audio/AudioAnalysis.h"
@@ -190,6 +191,23 @@ public:
     /** Where each chord begins, in source samples, with its name; empty once
         the audio has been edited, as for the beat markers. */
     std::vector<std::pair<double, juce::String>> getChordMarkers() const;
+
+    // The note editor ------------------------------------------------------
+    /** The "Edit notes" button: shows the notes of the audio, read now if
+        they have not been - after asking how, unless that was remembered.
+        Back with the editor's own Waveform button. */
+    void openNoteEditor();
+    /** Reads the notes of everything the clip plays, `detection`'s way, with
+        a progress bar over the editor, then shows them. */
+    void startNoteAnalysis(NoteDetection detection);
+    bool isNoteEditorShown() const noexcept { return noteEditor != nullptr && noteEditor->isVisible(); }
+    void showNoteEditor(bool shouldShow);
+    NoteEditorView* getNoteEditor() noexcept { return noteEditor.get(); }
+    NoteDetectDialog* getNoteDetectDialog() noexcept { return noteDialog.get(); }
+    bool isReadingNotes() const noexcept { return noteJob != nullptr; }
+    /** The way of reading chosen with "Remember for this track", if it was. */
+    bool isNoteDetectionRemembered() const noexcept { return noteDetectionRemembered; }
+    NoteDetection getNoteDetection() const noexcept { return noteDetection; }
 
     // FileDragAndDropTarget
     bool isInterestedInFileDrag(const juce::StringArray& files) override;
@@ -515,6 +533,7 @@ private:
     EditorButton profileButton { "Noise profile", Kind::chip, Glyph::noiseProfile };
     EditorButton spectrumButton { "Spectrum", Kind::chip, Glyph::spectrum };
     EditorButton notesButton { "To notes", Kind::chip, Glyph::toNotes };
+    EditorButton editNotesButton { "Edit notes", Kind::pill, Glyph::editNotes, "Edit notes" };
     EditorButton regionButton { "Region", Kind::chip, Glyph::region };
     EditorButton sliceButton { "Slice", Kind::chip, Glyph::slice };
     EditorButton envelopeButton { "Envelope", Kind::chip, Glyph::envelope };
@@ -544,6 +563,20 @@ private:
     std::unique_ptr<DetectCard> detectCard;
     class ExportCard;
     std::unique_ptr<ExportCard> exportCard;
+
+    std::unique_ptr<NoteEditorView> noteEditor;
+    std::unique_ptr<NoteDetectDialog> noteDialog;
+    std::unique_ptr<NoteProgressOverlay> noteProgress;
+    std::unique_ptr<NoteAnalysisJob> noteJob;
+    NoteDetection noteDetection = NoteDetection::melodic;
+    bool noteDetectionRemembered = false;
+    void closeNoteDialog();
+    void finishNoteAnalysis(std::unique_ptr<NoteMap> map, std::weak_ptr<const juce::AudioBuffer<float>> readFrom);
+    /** Leaves the note editor when the audio it shows is no longer the audio
+        being edited: an edit, an undo, a new take. */
+    void checkNoteEditorStillCurrent();
+    /** "≈ 4 s for 3:37 of audio", from reading a moment of it. */
+    juce::String estimateNoteReading(int first, int length) const;
 
     /** Every button the view owns, for wiring them up in one go. */
     juce::Array<juce::Button*> allButtons() ;

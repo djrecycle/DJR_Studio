@@ -709,7 +709,7 @@ juce::Array<juce::Button*> SampleEditorView::allButtons()
 {
     return { &recordButton, &modeButton, &appendButton, &lengthButton, &clearButton, &loadButton, &exportButton, &sendButton,
              &playButton, &stopButton, &loopButton, &undoButton, &redoButton, &cutButton, &copyButton, &pasteButton,
-             &deleteButton, &trimButton, &silenceButton, &insertSilenceButton, &dcButton, &noiseButton, &gateButton, &denoiseButton, &profileButton, &spectrumButton, &notesButton, &regionButton, &sliceButton, &envelopeButton, &envelopeApplyButton, &envelopeCancelButton, &detectButton, &beatsButton, &chordsButton,
+             &deleteButton, &trimButton, &silenceButton, &insertSilenceButton, &dcButton, &noiseButton, &gateButton, &denoiseButton, &profileButton, &spectrumButton, &notesButton, &editNotesButton, &regionButton, &sliceButton, &envelopeButton, &envelopeApplyButton, &envelopeCancelButton, &detectButton, &beatsButton, &chordsButton,
              &normaliseButton, &amplifyButton, &reverseButton, &fadeInButton, &fadeOutButton, &pitchButton,
              &stretchButton, &swapButton, &monoButton, &declickButton, &snapButton, &zoomSelectionButton,
              &zoomOutButton, &zoomInButton, &fitButton };
@@ -746,6 +746,8 @@ SampleEditorView::SampleEditorView()
     tip(dcButton, TRANS("Center: remove a DC offset"));
     tip(noiseButton, TRANS("Noise: white or pink"));
     tip(notesButton, TRANS("To notes: the melody in the audio, as notes in a new piano roll track"));
+    tip(editNotesButton, TRANS("Edit notes: see every note in the audio, with the pitch it was sung at"));
+    editNotesButton.setOn(true);
     tip(regionButton, TRANS("Region: mark the selection as a region you can pick, rename and send"), "M");
     tip(sliceButton, TRANS("Slice: cut at every hit into regions. Right-click for how readily"));
     tip(gateButton, TRANS("Noise gate: silences what stays below a level"));
@@ -825,6 +827,11 @@ SampleEditorView::SampleEditorView()
 
 SampleEditorView::~SampleEditorView()
 {
+    // The reading first: it calls back into this view when it ends.
+    noteJob.reset();
+    noteProgress.reset();
+    noteDialog.reset();
+    noteEditor.reset();
     exportCard.reset();
     detectCard.reset();
 
@@ -1186,6 +1193,7 @@ void SampleEditorView::refreshClipPointer()
 void SampleEditorView::refresh()
 {
     refreshClipPointer();
+    checkNoteEditorStillCurrent();
     clampView();
     clampSelection();
     refreshButtons();
@@ -1402,7 +1410,7 @@ void SampleEditorView::resized()
                                                 &envelopeButton },
                                               gridX, rowAt(1), 3, 26));
     toolsEnd = juce::jmax(toolsEnd, layoutRow({ &gateButton, &denoiseButton, &profileButton, nullptr, &beatsButton, &chordsButton, nullptr,
-                                                &regionButton, &sliceButton, nullptr, &notesButton },
+                                                &regionButton, &sliceButton, nullptr, &notesButton, &editNotesButton },
                                               gridX, rowAt(2), 3, 26));
 
     // The meter, on the right, where there is one.
@@ -1442,6 +1450,10 @@ void SampleEditorView::resized()
 
     if (exportCard != nullptr)
         exportCard->setBounds(getLocalBounds());
+
+    for (auto* cover : std::initializer_list<juce::Component*> { noteEditor.get(), noteDialog.get(), noteProgress.get() })
+        if (cover != nullptr)
+            cover->setBounds(getLocalBounds());
 
     clampView();
     refreshScrollBar();
@@ -2462,6 +2474,12 @@ void SampleEditorView::buttonClicked(juce::Button* button)
     if (button != &detectButton)
         hideDetectCard();
 
+    if (button == &editNotesButton)
+    {
+        openNoteEditor();
+        return;
+    }
+
     if (button == &recordButton)
     {
         if (captureCallback)
@@ -3341,6 +3359,9 @@ void SampleEditorView::setPlaybackCallbacks(std::function<void(int, int, bool)> 
     for (auto* button : { &playButton, &loopButton, &stopButton })
         button->setVisible(playCallback != nullptr);
 
+    if (noteEditor != nullptr)
+        noteEditor->setPlaybackCallbacks(playCallback, stopCallback, positionCallback);
+
     resized();
 }
 
@@ -4167,7 +4188,7 @@ void SampleEditorView::refreshButtons()
 
     for (auto* button : { &silenceButton, &insertSilenceButton, &normaliseButton, &reverseButton, &detectButton, &beatsButton, &chordsButton,
                           &exportButton, &amplifyButton, &fadeInButton, &fadeOutButton, &declickButton, &dcButton,
-                          &noiseButton, &gateButton, &denoiseButton, &profileButton, &spectrumButton, &pitchButton, &stretchButton, &notesButton, &regionButton, &sliceButton, &envelopeButton, &playButton, &loopButton, &stopButton })
+                          &noiseButton, &gateButton, &denoiseButton, &profileButton, &spectrumButton, &pitchButton, &stretchButton, &notesButton, &editNotesButton, &regionButton, &sliceButton, &envelopeButton, &playButton, &loopButton, &stopButton })
         button->setEnabled(editable);
 
     const auto stereo = editable && clip->getNumSourceChannels() >= 2;
@@ -4192,6 +4213,10 @@ void SampleEditorView::refreshButtons()
 bool SampleEditorView::keyPressed(const juce::KeyPress& key)
 {
     refreshClipPointer();
+
+    // Over the notes, the waveform's keys would edit audio not on screen.
+    if (isNoteEditorShown() || noteDialog != nullptr || noteProgress != nullptr)
+        return false;
 
     const auto mods = key.getModifiers();
     const auto code = key.getKeyCode();
@@ -4543,6 +4568,12 @@ std::unique_ptr<juce::XmlElement> SampleEditorView::exportMarks()
         any = true;
     }
 
+    if (noteDetectionRemembered)
+    {
+        marks->setAttribute("noteDetection", NoteDetections::toId(noteDetection));
+        any = true;
+    }
+
     if (sameBuffer(detectedFor, clip->getSharedSamples())
         && (detectedTempo.isNotEmpty() || detectedKey.isNotEmpty() || detectedPitchNote.isNotEmpty()))
     {
@@ -4565,6 +4596,8 @@ void SampleEditorView::importMarks(const juce::XmlElement& marks)
         return;
 
     const auto buffer = clip->getSharedSamples();
+    noteDetectionRemembered = marks.hasAttribute("noteDetection");
+    noteDetection = NoteDetections::fromId(marks.getStringAttribute("noteDetection"), NoteDetection::melodic);
 
     if (marks.hasAttribute("beats"))
     {
@@ -4935,6 +4968,225 @@ juce::String SampleEditorView::writeSampleTo(const juce::File& file)
 
     exportedFile = written;
     return {};
+}
+
+//==============================================================================
+// The note editor
+
+void SampleEditorView::openNoteEditor()
+{
+    refreshClipPointer();
+
+    if (clip == nullptr || captureActive || noteJob != nullptr)
+        return;
+
+    hideDetectCard();
+
+    // Read already, and the audio not touched since: straight there.
+    if (noteEditor != nullptr && noteEditor->isShowing(clip->getSharedSamples()))
+    {
+        showNoteEditor(true);
+        return;
+    }
+
+    if (noteDetectionRemembered)
+    {
+        startNoteAnalysis(noteDetection);
+        return;
+    }
+
+    int first = 0;
+    int end = 0;
+    getPlayedRegion(first, end);
+
+    noteDialog = std::make_unique<NoteDetectDialog>();
+    noteDialog->setDetection(noteDetection);
+    noteDialog->setEstimate(estimateNoteReading(first, end - first));
+    noteDialog->onCancel = [this] { closeNoteDialog(); };
+    noteDialog->onAnalyse = [this] (NoteDetection detection, bool remember)
+    {
+        noteDetection = detection;
+        noteDetectionRemembered = remember;
+        closeNoteDialog();
+        startNoteAnalysis(detection);
+    };
+    addAndMakeVisible(*noteDialog);
+    noteDialog->setBounds(getLocalBounds());
+    noteDialog->toFront(true);
+
+    if (isShowing())
+        noteDialog->grabKeyboardFocus();
+}
+
+void SampleEditorView::closeNoteDialog()
+{
+    if (noteDialog == nullptr)
+        return;
+
+    // Hidden now, freed later: this runs inside one of its own buttons' clicks.
+    noteDialog->setVisible(false);
+    juce::Component::SafePointer<SampleEditorView> self(this);
+    juce::MessageManager::callAsync([self]
+    {
+        if (self != nullptr && self->noteDialog != nullptr && ! self->noteDialog->isVisible())
+            self->noteDialog.reset();
+    });
+
+    if (isShowing())
+        grabKeyboardFocus();
+}
+
+juce::String SampleEditorView::estimateNoteReading(int first, int length) const
+{
+    if (clip == nullptr || length <= 0)
+        return {};
+
+    const auto rate = clip->getClipSampleRate();
+    const auto audio = clip->getSharedSamples();
+
+    if (audio == nullptr || rate <= 0.0)
+        return {};
+
+    // A second and a half of the middle of it, read for real and timed: the
+    // only honest answer on a machine of unknown speed.
+    const auto sampleLength = juce::jmin(length, juce::roundToInt(rate * 1.5));
+    const auto sampleFirst = first + (length - sampleLength) / 2;
+    const auto started = juce::Time::getMillisecondCounterHiRes();
+    analyseNotes(*audio, sampleFirst, sampleLength, rate, NoteDetection::melodic);
+    const auto took = (juce::Time::getMillisecondCounterHiRes() - started) / 1000.0;
+    const auto seconds = took * length / juce::jmax(1, sampleLength);
+    const auto total = length / rate;
+    const auto minutes = static_cast<int>(total / 60.0);
+    const auto duration = juce::String(minutes) + ":" + juce::String(juce::roundToInt(total - minutes * 60.0)).paddedLeft('0', 2);
+    const auto approx = juce::String::fromUTF8("\xe2\x89\x88 ");
+
+    return approx + (seconds < 1.0 ? TRANS("1 s") : juce::String(juce::roundToInt(seconds)) + " s")
+         + TRANS(" for ") + duration + TRANS(" of audio");
+}
+
+void SampleEditorView::startNoteAnalysis(NoteDetection detection)
+{
+    refreshClipPointer();
+
+    if (clip == nullptr || captureActive)
+        return;
+
+    int first = 0;
+    int end = 0;
+    getPlayedRegion(first, end);
+    const auto audio = clip->getSharedSamples();
+
+    if (audio == nullptr || end <= first)
+        return;
+
+    noteDetection = detection;
+    noteJob.reset();
+    std::weak_ptr<const juce::AudioBuffer<float>> readFrom = audio;
+    noteJob = std::make_unique<NoteAnalysisJob>(audio, first, end - first, clip->getClipSampleRate(), detection,
+                                                [this, readFrom] (std::unique_ptr<NoteMap> map)
+                                                { finishNoteAnalysis(std::move(map), readFrom); });
+
+    noteProgress = std::make_unique<NoteProgressOverlay>([this] { return noteJob != nullptr ? noteJob->getProgress() : 1.0; });
+    noteProgress->setTitle(TRANS("Reading notes") + dot + NoteDetections::getName(detection));
+    noteProgress->onCancel = [this] { if (noteJob != nullptr) noteJob->cancel(); };
+    addAndMakeVisible(*noteProgress);
+    noteProgress->setBounds(getLocalBounds());
+    noteProgress->toFront(true);
+
+    if (isShowing())
+        noteProgress->grabKeyboardFocus();
+
+    noteJob->start();
+}
+
+void SampleEditorView::finishNoteAnalysis(std::unique_ptr<NoteMap> map, std::weak_ptr<const juce::AudioBuffer<float>> readFrom)
+{
+    // Done with: called from the job's own handover, which has let go of it.
+    noteJob.reset();
+    noteProgress.reset();
+    refreshClipPointer();
+
+    if (map == nullptr)
+    {
+        setNotice(TRANS("Reading the notes was stopped."));
+        return;
+    }
+
+    const auto audio = clip != nullptr ? clip->getSharedSamples() : nullptr;
+
+    if (audio == nullptr || ! sameBuffer(readFrom, audio))
+    {
+        setNotice(TRANS("The audio changed while its notes were read. Press Edit notes again."));
+        return;
+    }
+
+    if (map->notes.empty())
+    {
+        setNotice(map->detection == NoteDetection::percussive
+                      ? TRANS("No hits stood out in this audio.")
+                      : TRANS("No single melody stood out. This works on one voice or one instrument at a time."));
+        return;
+    }
+
+    if (noteEditor == nullptr)
+    {
+        noteEditor = std::make_unique<NoteEditorView>();
+        noteEditor->setPlaybackCallbacks(playCallback, stopCallback, positionCallback);
+        noteEditor->onBackToWaveform = [this] { showNoteEditor(false); };
+        noteEditor->onDetectionChosen = [this] (NoteDetection detection)
+        {
+            noteDetection = detection;
+            startNoteAnalysis(detection);
+        };
+        addChildComponent(*noteEditor);
+    }
+
+    const auto count = static_cast<int>(map->notes.size());
+    const auto percussive = map->detection == NoteDetection::percussive;
+    noteEditor->setBounds(getLocalBounds());
+    noteEditor->setNoteMap(std::move(map), audio);
+    showNoteEditor(true);
+    setNotice(juce::String(count) + (percussive ? TRANS(" hits read") : TRANS(" notes read")));
+}
+
+void SampleEditorView::showNoteEditor(bool shouldShow)
+{
+    if (noteEditor == nullptr)
+        return;
+
+    noteEditor->setVisible(shouldShow);
+
+    if (shouldShow)
+    {
+        noteEditor->setBounds(getLocalBounds());
+        noteEditor->toFront(false);
+
+        // What covers it - a reading under way - stays on top.
+        for (auto* cover : std::initializer_list<juce::Component*> { noteDialog.get(), noteProgress.get() })
+            if (cover != nullptr)
+                cover->toFront(false);
+
+        if (isShowing())
+            noteEditor->grabKeyboardFocus();
+    }
+    else if (isShowing())
+    {
+        grabKeyboardFocus();
+    }
+
+    repaint();
+}
+
+void SampleEditorView::checkNoteEditorStillCurrent()
+{
+    if (noteEditor == nullptr || ! noteEditor->isVisible())
+        return;
+
+    if (clip == nullptr || ! noteEditor->isShowing(clip->getSharedSamples()))
+    {
+        showNoteEditor(false);
+        setNotice(TRANS("The audio changed, so its notes are read again next time you press Edit notes."));
+    }
 }
 
 } // namespace djr
