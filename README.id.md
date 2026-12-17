@@ -14,7 +14,7 @@
 
 <p align="center">
   <a href="https://github.com/djrecycle/DJR_Studio/actions/workflows/build-and-test.yml"><img alt="build" src="https://github.com/djrecycle/DJR_Studio/actions/workflows/build-and-test.yml/badge.svg"></a>
-  <a href="https://github.com/djrecycle/DJR_Studio/releases/latest"><img alt="release" src="https://img.shields.io/github/v/release/djrecycle/DJR_Studio"></a>
+  <a href="https://github.com/djrecycle/DJR_Studio/releases"><img alt="release" src="https://img.shields.io/github/v/release/djrecycle/DJR_Studio?include_prereleases&label=beta"></a>
   <a href="LICENSE"><img alt="license" src="https://img.shields.io/github/license/djrecycle/DJR_Studio"></a>
   <a href="https://github.com/djrecycle/DJR_Studio/releases"><img alt="downloads" src="https://img.shields.io/github/downloads/djrecycle/DJR_Studio/total"></a>
 </p>
@@ -23,9 +23,15 @@ DAW native Linux berbasis C++20, JUCE 8, dan CMake. MIDI, audio, plugin VST3/
 LV2/LADSPA, mixer, piano roll, dan step sequencer dalam satu shell panel
 mengambang ala FL Studio.
 
-> **Status: v1.5.0.** Sudah bisa dipakai membuat pattern, merekam, mixing
+> **Status: beta (v1.5.0).** Sudah bisa dipakai membuat pattern, merekam, mixing
 > dengan automation dan bus routing, serta meng-export WAV — tapi belum diuji
 > di banyak distro. Simpan pekerjaan pentingmu sesering mungkin.
+>
+> **Tolong laporkan bug!** Selama masih beta, setiap rilis DJR_Studio adalah
+> pre-release. Kalau aplikasi crash, bunyinya salah, atau tidak bekerja seperti
+> yang diharapkan, [buat laporan bug](https://github.com/djrecycle/DJR_Studio/issues/new?template=bug_report.yml)
+> — formulirnya menanyakan persis apa yang dibutuhkan untuk memperbaikinya. Lihat
+> [Coba versi beta dan bantu kami](#coba-versi-beta-dan-bantu-kami).
 
 ![DJR_Studio](docs/screenshots/overview.png)
 
@@ -124,6 +130,29 @@ mengambang ala FL Studio.
   Playlist, Editor, Mixer, Plugins, dan Insert Chain.
 - UI tidak lagi repaint saat diam, sehingga mouse tetap responsif walau
   jendela di-maximize.
+
+## Coba versi beta dan bantu kami
+
+DJR_Studio masih beta: sudah layak dipakai untuk project sungguhan, tapi sejauh
+ini baru dipakai di beberapa komputer saja. Cara tercepat membuatnya lebih baik
+adalah lebih banyak orang mencobanya dan memberi tahu apa yang rusak.
+
+1. **Coba.** Unduh `.deb` terbaru dari [Releases](https://github.com/djrecycle/DJR_Studio/releases) — selama masih beta,
+   setiap versi bertanda *Pre-release* — lalu install seperti di bawah, atau
+   [build dari sumber](#build-dari-sumber).
+2. **Pakai untuk sesuatu yang nyata**: bikin beat, rekaman, pakai plugin
+   milikmu sendiri. Bug bersembunyi di tempat yang belum dicoba orang — distro
+   lain, audio interface, MIDI controller, plugin VST3/LV2.
+3. **Laporkan kalau ada yang salah.** [Buat laporan bug](https://github.com/djrecycle/DJR_Studio/issues/new?template=bug_report.yml) — formulirnya
+   menanyakan langkah-langkahnya, versi (Help → About DJR_Studio), distro dan
+   perangkat audio, plugin yang terlibat, dan log crash kalau aplikasinya crash.
+   Satu bug per laporan, ya.
+4. **Ide dan permintaan fitur juga boleh.** [Buat issue](https://github.com/djrecycle/DJR_Studio/issues/new) dan ceritakan
+   apa yang ingin kamu lakukan.
+
+Laporan seperti "lancar di Fedora dengan Focusrite Scarlett" pun membantu —
+buat issue dan sampaikan; tahu apa yang berjalan sama pentingnya dengan tahu
+apa yang belum.
 
 ## Install dari `.deb`
 
@@ -254,6 +283,20 @@ buffer lebih besar kalau terdengar kresek, atau lebih kecil (atau
 ```bash
 rm -rf build build-debug build-release
 ```
+
+## Kontribusi
+
+Perbaikan bug, fitur baru, terjemahan, dan dokumentasi semuanya diterima.
+
+- Fork repositori ini, buat satu branch per perubahan (`fix/...`, `feat/...`),
+  lalu buka pull request ke `master`.
+- Build dan jalankan engine test sebelum mengirim (lihat
+  [Build dari sumber](#build-dari-sumber) dan [Test](#test)). Perbaikan bug
+  sebaiknya disertai test yang gagal tanpa perbaikan itu.
+- Pull request yang kecil dan fokus paling cepat direview.
+- DJR_Studio berlisensi MIT, jadi jangan menyalin kode dari project GPL.
+- Bingung mulai dari mana? Ambil salah satu [issue](https://github.com/djrecycle/DJR_Studio/issues) yang terbuka,
+  atau tanyakan dulu di issue sebelum mengerjakan sesuatu yang besar.
 
 ## Lisensi
 

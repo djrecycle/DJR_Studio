@@ -14,7 +14,7 @@
 
 <p align="center">
   <a href="https://github.com/djrecycle/DJR_Studio/actions/workflows/build-and-test.yml"><img alt="build" src="https://github.com/djrecycle/DJR_Studio/actions/workflows/build-and-test.yml/badge.svg"></a>
-  <a href="https://github.com/djrecycle/DJR_Studio/releases/latest"><img alt="release" src="https://img.shields.io/github/v/release/djrecycle/DJR_Studio"></a>
+  <a href="https://github.com/djrecycle/DJR_Studio/releases"><img alt="release" src="https://img.shields.io/github/v/release/djrecycle/DJR_Studio?include_prereleases&label=beta"></a>
   <a href="LICENSE"><img alt="license" src="https://img.shields.io/github/license/djrecycle/DJR_Studio"></a>
   <a href="https://github.com/djrecycle/DJR_Studio/releases"><img alt="downloads" src="https://img.shields.io/github/downloads/djrecycle/DJR_Studio/total"></a>
 </p>
@@ -23,9 +23,15 @@ A native Linux DAW built with C++20, JUCE 8, and CMake. MIDI, audio, VST3/LV2/
 LADSPA plugins, a mixer, a piano roll, and a step sequencer, all in one FL
 Studio-style shell of floating panels.
 
-> **Status: v1.5.0.** You can already build patterns, record, mix with
+> **Status: beta (v1.5.0).** You can already build patterns, record, mix with
 > automation and bus routing, and export to WAV — but it has not been tested
 > on many distros yet. Save your important work often.
+>
+> **Please report bugs!** Every release is a pre-release while DJR_Studio is
+> in beta. If something crashes, sounds wrong or does not do what you
+> expected, [open a bug report](https://github.com/djrecycle/DJR_Studio/issues/new?template=bug_report.yml)
+> — the form asks for exactly what is needed to fix it. See
+> [Try the beta and help out](#try-the-beta-and-help-out).
 
 ![DJR_Studio](docs/screenshots/overview.png)
 
@@ -141,6 +147,28 @@ Studio-style shell of floating panels.
   Editor, Mixer, Plugins, and Insert Chain panels.
 - The UI no longer repaints while idle, so the mouse stays responsive even
   with a maximized window.
+
+## Try the beta and help out
+
+DJR_Studio is in beta: it is good enough for real projects, but so far it has
+only been used on a handful of computers. The quickest way to make it better
+is for more people to try it and say what breaks.
+
+1. **Try it.** Download the newest `.deb` from [Releases](https://github.com/djrecycle/DJR_Studio/releases) — every
+   version is marked *Pre-release* while DJR_Studio is in beta — and install
+   it as shown below, or [build it from source](#build-from-source).
+2. **Use it on something real**: a beat, a recording, your own plugins. Bugs
+   hide where nobody has looked yet — other distros, audio interfaces, MIDI
+   controllers, VST3/LV2 plugins.
+3. **Report what goes wrong.** [Open a bug report](https://github.com/djrecycle/DJR_Studio/issues/new?template=bug_report.yml) — the form asks for
+   the steps, the version (Help → About DJR_Studio), your distro and audio
+   device, the plugins involved, and a crash log when it crashed. One bug per
+   report, please.
+4. **Ideas and wishes are welcome too.** [Open an issue](https://github.com/djrecycle/DJR_Studio/issues/new) and describe
+   what you were trying to do.
+
+Even "works fine on Fedora with a Focusrite Scarlett" helps — open an issue and
+say so; knowing what works matters as much as knowing what doesn't.
 
 ## Install from `.deb`
 
@@ -272,6 +300,20 @@ folders once:
 ```bash
 rm -rf build build-debug build-release
 ```
+
+## Contributing
+
+Bug fixes, features, translations and documentation are all welcome.
+
+- Fork the repository, make one branch per change (`fix/...`, `feat/...`) and
+  open a pull request against `master`.
+- Build and run the engine tests before sending it (see
+  [Build from source](#build-from-source) and [Tests](#tests)). A bug fix should
+  come with a test that fails without it.
+- Small, focused pull requests are the quickest to review.
+- DJR_Studio is MIT-licensed, so please do not copy in code from GPL projects.
+- Not sure where to start? Pick an open [issue](https://github.com/djrecycle/DJR_Studio/issues), or ask in one before
+  starting on something big.
 
 ## License
 

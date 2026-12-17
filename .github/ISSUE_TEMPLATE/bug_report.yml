@@ -1,0 +1,94 @@
+name: Bug report / Laporan bug
+description: Something crashed, sounds wrong or does not work as expected. / Aplikasi crash, bunyinya salah, atau tidak bekerja seperti seharusnya.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for testing the DJR_Studio beta! Write in English or Bahasa Indonesia.
+        Terima kasih sudah mencoba DJR_Studio versi beta! Boleh ditulis dalam Bahasa Indonesia atau English.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened? / Apa yang terjadi?
+      description: And what did you expect instead? / Dan apa yang seharusnya terjadi?
+      placeholder: |
+        Example: the app closed when I deleted a track.
+        Contoh: aplikasi tertutup sendiri saat saya menghapus track.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / Langkah untuk mengulanginya
+      description: Step by step, so we can make it happen again. / Langkah demi langkah, supaya bug-nya bisa kami munculkan lagi.
+      placeholder: |
+        1. Add an audio track / Tambah track audio
+        2. Drag a WAV onto it / Tarik file WAV ke track
+        3. Right-click the track → Delete track / Klik kanan track → Delete track
+    validations:
+      required: true
+
+  - type: dropdown
+    id: how-often
+    attributes:
+      label: How often? / Seberapa sering?
+      options:
+        - Every time / Setiap kali
+        - Sometimes / Kadang-kadang
+        - Only once so far / Baru sekali
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: DJR_Studio version / Versi DJR_Studio
+      description: Help → About DJR_Studio, or `apt show djr-studio`. / Help → About DJR_Studio, atau `apt show djr-studio`.
+      placeholder: 1.5.0+562af26
+    validations:
+      required: true
+
+  - type: input
+    id: distro
+    attributes:
+      label: Linux distro / Distro Linux
+      description: Name, version and desktop. / Nama, versi, dan desktop.
+      placeholder: Ubuntu Studio 24.04, KDE Plasma
+    validations:
+      required: true
+
+  - type: input
+    id: audio
+    attributes:
+      label: Audio setup / Perangkat audio
+      description: JACK, PipeWire or ALSA, and your sound card or USB interface. / JACK, PipeWire atau ALSA, dan sound card/interface USB yang dipakai.
+      placeholder: PipeWire-JACK, Behringer UMC22
+
+  - type: textarea
+    id: plugins
+    attributes:
+      label: Plugins involved / Plugin yang terlibat
+      description: Name and format (VST3 / LV2 / LADSPA / built-in), if a plugin was part of it. / Nama dan format plugin, kalau ada plugin yang terlibat.
+      placeholder: synthv1 (LV2), DJR Synth (built-in)
+
+  - type: textarea
+    id: crash-log
+    attributes:
+      label: Crash log / Log crash
+      description: |
+        If it crashed, run this in a terminal and paste the output:
+        Kalau aplikasi crash, jalankan ini di terminal lalu tempel hasilnya:
+        `coredumpctl info djr_studio | head -80`
+        Your work is not lost: on the next start DJR_Studio offers to recover it.
+        Pekerjaanmu tidak hilang: saat dibuka lagi, DJR_Studio menawarkan pemulihan.
+      render: text
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else? / Info tambahan
+      description: Screenshots, a video, or the project file (.djrs) zipped. / Screenshot, video, atau file project (.djrs) yang di-zip.
