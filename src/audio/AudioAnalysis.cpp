@@ -180,7 +180,7 @@ AudioAnalysis::Pitch AudioAnalysis::detectPitch(const juce::AudioBuffer<float>& 
     if (energy <= 1.0e-9)
         return result;
 
-    const auto minLag = juce::jmax(2, static_cast<int>(sampleRate / 2000.0));
+    const auto minLag = juce::jmax(2, static_cast<int>(sampleRate / 4400.0));
     const auto maxLag = juce::jmin(window / 2, static_cast<int>(sampleRate / 40.0));
 
     if (maxLag <= minLag)
@@ -209,17 +209,25 @@ AudioAnalysis::Pitch AudioAnalysis::detectPitch(const juce::AudioBuffer<float>& 
     // nothing about pitch and would set the bar for real peaks too high. The
     // search starts where the score first drops below zero, i.e. after the
     // first quarter period or so.
+    //
+    // That is looked for from the shortest lag, not from the highest note's.
+    // A high note - G6 is 28 samples at 44.1 kHz - can still be on its way up
+    // to its first peak at the highest note's lag, and only drop below zero
+    // after it: starting there skipped the peak and read G6 to B6 an octave
+    // low. Every lag is scored, so the highest note's lag has a neighbour to
+    // rise out of and can be a peak itself.
     auto searchFrom = 0;
 
-    for (int lag = minLag; lag <= maxLag; ++lag)
+    for (int lag = 1; lag <= maxLag; ++lag)
     {
-        scores[static_cast<size_t>(lag)] = scoreAt(lag);
+        const auto score = scoreAt(lag);
+        scores[static_cast<size_t>(lag)] = score;
 
-        if (searchFrom == 0 && scores[static_cast<size_t>(lag)] < 0.0)
+        if (searchFrom == 0 && score < 0.0)
             searchFrom = lag;
 
-        if (searchFrom > 0)
-            highest = juce::jmax(highest, scores[static_cast<size_t>(lag)]);
+        if (searchFrom > 0 && lag >= minLag)
+            highest = juce::jmax(highest, score);
     }
 
     if (searchFrom == 0)
@@ -237,9 +245,9 @@ AudioAnalysis::Pitch AudioAnalysis::detectPitch(const juce::AudioBuffer<float>& 
     auto bestScore = 0.0;
 
     // A peak has to rise out of something: the slope down from a very short
-    // lag, which every wave starts with, is not one, and the edge of the range
-    // is not a peak whatever it scores.
-    for (int lag = juce::jmax(minLag + 1, searchFrom); lag < maxLag; ++lag)
+    // lag, which every wave starts with, is not one, and the long end of the
+    // range is not a peak whatever it scores.
+    for (int lag = juce::jmax(minLag, searchFrom); lag < maxLag; ++lag)
     {
         const auto score = scores[static_cast<size_t>(lag)];
         const auto before = scores[static_cast<size_t>(lag - 1)];
@@ -261,7 +269,7 @@ AudioAnalysis::Pitch AudioAnalysis::detectPitch(const juce::AudioBuffer<float>& 
     // is placed between samples from its two neighbours.
     auto exactLag = static_cast<double>(bestLag);
 
-    if (bestLag > minLag && bestLag < maxLag)
+    if (bestLag > 1 && bestLag < maxLag)
     {
         const auto before = scoreAt(bestLag - 1);
         const auto after = scoreAt(bestLag + 1);
