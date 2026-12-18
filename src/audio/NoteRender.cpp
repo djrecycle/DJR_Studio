@@ -18,6 +18,104 @@ namespace
     /** Where the re-made audio is faded into the source. */
     constexpr double blendSeconds = 0.01;
 
+    /** The hop of the overlap-add that moves what has no pitch: short enough
+        to follow a consonant, long enough to keep its colour. */
+    constexpr double unvoicedHopSeconds = 0.005;
+
+    /** Where each moment of the edited audio comes from: the notes' new
+        places against their old, straight lines between, the same as the
+        source before the first note and after the last that moved. */
+    struct TimeMap
+    {
+        std::vector<double> placed, source;
+
+        static TimeMap build(const NoteMap& map, const std::vector<NoteEdit>& edits)
+        {
+            TimeMap result;
+            const auto readFrom = static_cast<double>(map.firstSample);
+            const auto readTo = static_cast<double>(map.firstSample + map.numSamples);
+            result.add(readFrom, readFrom);
+
+            for (size_t i = 0; i < map.notes.size(); ++i)
+            {
+                const auto& note = map.notes[i];
+                const auto edit = i < edits.size() ? edits[i] : NoteEdit {};
+                result.add(NoteRender::placedStart(note, edit), note.start);
+                result.add(NoteRender::placedEnd(note, edit), note.end());
+            }
+
+            result.add(readTo, readTo);
+            return result;
+        }
+
+        void add(double placedAt, double sourceAt)
+        {
+            // Never backwards: a note pushed past its neighbour squeezes the
+            // gap to nothing rather than folding time over.
+            if (! placed.empty())
+            {
+                placedAt = juce::jmax(placedAt, placed.back());
+                sourceAt = juce::jmax(sourceAt, source.back());
+            }
+
+            placed.push_back(placedAt);
+            source.push_back(sourceAt);
+        }
+
+        static double follow(const std::vector<double>& from, const std::vector<double>& to, double at)
+        {
+            if (from.size() < 2)
+                return at;
+
+            if (at <= from.front())
+                return to.front() + (at - from.front());
+
+            if (at >= from.back())
+                return to.back() + (at - from.back());
+
+            const auto k = static_cast<size_t>(std::upper_bound(from.begin(), from.end(), at) - from.begin()) - 1;
+            const auto width = from[k + 1] - from[k];
+
+            if (width <= 0.0)
+                return to[k + 1];
+
+            return to[k] + (at - from[k]) * (to[k + 1] - to[k]) / width;
+        }
+
+        double sourceAt(double at) const { return follow(placed, source, at); }
+        double placedAt(double at) const { return follow(source, placed, at); }
+
+        /** Source samples per placed sample at `at`: 1 where nothing is stretched. */
+        double slopeAt(double at) const
+        {
+            if (placed.size() < 2 || at < placed.front() || at >= placed.back())
+                return 1.0;
+
+            const auto k = static_cast<size_t>(std::upper_bound(placed.begin(), placed.end(), at) - placed.begin()) - 1;
+            const auto width = placed[k + 1] - placed[k];
+            return width > 0.0 ? (source[k + 1] - source[k]) / width : 1.0;
+        }
+
+        /** The placed stretches where the audio is not where it was. */
+        std::vector<std::pair<double, double>> movedStretches() const
+        {
+            std::vector<std::pair<double, double>> moved;
+
+            for (size_t k = 0; k + 1 < placed.size(); ++k)
+            {
+                if (std::abs(placed[k] - source[k]) < 0.5 && std::abs(placed[k + 1] - source[k + 1]) < 0.5)
+                    continue;
+
+                if (! moved.empty() && placed[k] <= moved.back().second)
+                    moved.back().second = juce::jmax(moved.back().second, placed[k + 1]);
+                else
+                    moved.emplace_back(placed[k], placed[k + 1]);
+            }
+
+            return moved;
+        }
+    };
+
     /** The track's pitch at a source sample, fractional MIDI, or below 0. */
     float pitchAt(const NoteMap& map, double sample)
     {
@@ -167,42 +265,79 @@ juce::AudioBuffer<float> NoteRender::render(const juce::AudioBuffer<float>& sour
     const auto ramp = rampSeconds * rate;
     const auto margin = marginSeconds * rate;
     const auto blend = blendSeconds * rate;
+    const auto hop = unvoicedHopSeconds * rate;
     const auto readFrom = static_cast<double>(map.firstSample);
     const auto readTo = static_cast<double>(map.firstSample + map.numSamples);
+    const auto times = TimeMap::build(map, edits);
+    const auto movedTimes = times.movedStretches();
 
-    // The notes that were moved, and the stretches of audio they reach.
+    // The notes whose pitch was moved, where they were sung.
     std::vector<EditedSpan> edited;
 
     for (size_t i = 0; i < map.notes.size() && i < edits.size(); ++i)
-        if (! edits[i].isNeutral() && map.notes[i].isPitched())
+        if (edits[i].changesPitch() && map.notes[i].isPitched())
             edited.push_back({ map.notes[i].start, map.notes[i].end(), edits[i].pitchShift });
 
+    // What has to be made again, in the new timing: the moved notes where they
+    // now are, and every stretch where the audio is not where it was.
     std::vector<std::pair<double, double>> stretches;
 
-    for (const auto& span : edited)
-    {
-        const auto from = juce::jmax(readFrom, span.start - margin);
-        const auto to = juce::jmin(readTo, span.end + margin);
+    for (size_t i = 0; i < map.notes.size() && i < edits.size(); ++i)
+        if (edits[i].changesPitch() && map.notes[i].isPitched())
+            stretches.emplace_back(placedStart(map.notes[i], edits[i]) - margin, placedEnd(map.notes[i], edits[i]) + margin);
 
-        if (! stretches.empty() && from <= stretches.back().second)
-            stretches.back().second = juce::jmax(stretches.back().second, to);
+    for (const auto& [from, to] : movedTimes)
+        stretches.emplace_back(from - margin, to + margin);
+
+    std::sort(stretches.begin(), stretches.end());
+    std::vector<std::pair<double, double>> merged;
+
+    for (auto [from, to] : stretches)
+    {
+        from = juce::jmax(readFrom, from);
+        to = juce::jmin(readTo, to);
+
+        if (to <= from)
+            continue;
+
+        if (! merged.empty() && from <= merged.back().second)
+            merged.back().second = juce::jmax(merged.back().second, to);
         else
-            stretches.emplace_back(from, to);
+            merged.emplace_back(from, to);
     }
+
+    // How much of the re-made audio a sample takes for its timing: all of it
+    // where the audio moved, none where it is where it was, faded between.
+    const auto timeGate = [&] (double at)
+    {
+        auto gate = 0.0;
+
+        for (const auto& [from, to] : movedTimes)
+        {
+            if (at >= from && at <= to)
+                return 1.0;
+
+            const auto distance = at < from ? from - at : at - to;
+            gate = juce::jmax(gate, 1.0 - distance / blend);
+        }
+
+        return gate;
+    };
 
     const auto channels = source.getNumChannels();
     const auto total = source.getNumSamples();
+    const auto longest = static_cast<int>(std::ceil(periodFor(20.0f, rate)));
 
-    for (const auto& [from, to] : stretches)
+    for (const auto& [spanFrom, spanTo] : merged)
     {
-        const auto first = static_cast<int>(from);
-        const auto marks = findPitchMarks(source, map, first, static_cast<int>(to) - first);
+        const auto sourceFrom = juce::jmax(0, static_cast<int>(times.sourceAt(spanFrom) - margin));
+        const auto sourceTo = juce::jmin(total, static_cast<int>(times.sourceAt(spanTo) + margin) + 1);
+        const auto marks = findPitchMarks(source, map, sourceFrom, sourceTo - sourceFrom);
 
-        // Runs of marks a period apart: a gap - a breath, a consonant -
-        // ends one, and what lies between two runs stays as it was.
-        size_t runStart = 0;
+        // Runs of marks a period apart: a gap - a breath, a consonant - ends one.
+        std::vector<std::pair<size_t, size_t>> runs;
 
-        while (runStart + 2 < marks.size())
+        for (size_t runStart = 0; runStart + 2 < marks.size();)
         {
             auto runEnd = runStart + 1;
 
@@ -217,98 +352,148 @@ juce::AudioBuffer<float> NoteRender::render(const juce::AudioBuffer<float>& sour
                 ++runEnd;
             }
 
-            // [runStart, runEnd) are one run.
             if (runEnd - runStart >= 3)
-            {
-                const auto runFirst = marks[runStart];
-                const auto runLast = marks[runEnd - 1];
-                const auto longest = static_cast<int>(std::ceil(periodFor(20.0f, rate)));
-                const auto bufferStart = juce::jmax(0, static_cast<int>(runFirst) - longest);
-                const auto bufferEnd = juce::jmin(total, static_cast<int>(runLast) + longest);
-                const auto bufferLength = bufferEnd - bufferStart;
-
-                juce::AudioBuffer<float> made(channels, bufferLength);
-                made.clear();
-                std::vector<float> weight(static_cast<size_t>(bufferLength), 0.0f);
-
-                const auto periodAt = [&] (size_t k)
-                {
-                    if (k > runStart && k + 1 < runEnd)
-                        return (marks[k + 1] - marks[k - 1]) * 0.5;
-
-                    return k + 1 < runEnd ? marks[k + 1] - marks[k] : marks[k] - marks[k - 1];
-                };
-
-                // The grains, laid down at the new spacing. Each output mark
-                // takes the grain whose mark is nearest in time, so the note
-                // keeps its length; a higher note repeats grains, a lower one
-                // skips some.
-                auto placed = runFirst;
-                auto nearest = runStart;
-
-                while (placed <= runLast)
-                {
-                    while (nearest + 1 < runEnd && std::abs(marks[nearest + 1] - placed) < std::abs(marks[nearest] - placed))
-                        ++nearest;
-
-                    const auto period = periodAt(nearest);
-                    const auto half = juce::jmax(2, static_cast<int>(std::round(period)));
-                    const auto ratio = std::pow(2.0, shiftAt(edited, placed, ramp) / 12.0);
-                    const auto grainCentre = static_cast<int>(marks[nearest]);
-                    const auto placeCentre = static_cast<int>(std::round(placed));
-
-                    for (int j = -half; j <= half; ++j)
-                    {
-                        const auto read = grainCentre + j;
-                        const auto write = placeCentre + j - bufferStart;
-
-                        if (read < 0 || read >= total || write < 0 || write >= bufferLength)
-                            continue;
-
-                        const auto window = 0.5f * (1.0f + std::cos(juce::MathConstants<float>::pi * static_cast<float>(j) / static_cast<float>(half)));
-
-                        for (int channel = 0; channel < channels; ++channel)
-                            made.addSample(channel, write, source.getSample(channel, read) * window);
-
-                        weight[static_cast<size_t>(write)] += window;
-                    }
-
-                    placed += period / ratio;
-                }
-
-                // Into the output: evened out where the grains overlap more or
-                // less than they did, and faded in and out against the source
-                // - at the run's ends, and wherever the note was not moved.
-                for (int i = 0; i < bufferLength; ++i)
-                {
-                    const auto at = bufferStart + i;
-
-                    if (at < runFirst || at > runLast)
-                        continue;
-
-                    const auto edgeFade = juce::jmin(1.0, (at - runFirst) / blend, (runLast - at) / blend);
-                    const auto moved = juce::jmin(1.0, std::abs(shiftAt(edited, at, ramp)) / 0.05);
-                    const auto mix = static_cast<float>(juce::jlimit(0.0, 1.0, edgeFade) * moved);
-
-                    if (mix <= 0.0f)
-                        continue;
-
-                    const auto even = 1.0f / juce::jmax(0.5f, weight[static_cast<size_t>(i)]);
-
-                    for (int channel = 0; channel < channels; ++channel)
-                    {
-                        const auto original = source.getSample(channel, at);
-                        const auto remade = made.getSample(channel, i) * even;
-                        out.setSample(channel, at, original + (remade - original) * mix);
-                    }
-                }
-            }
+                runs.emplace_back(runStart, runEnd);
 
             runStart = runEnd;
+        }
+
+        const auto bufferStart = juce::jmax(0, static_cast<int>(spanFrom) - longest);
+        const auto bufferEnd = juce::jmin(total, static_cast<int>(spanTo) + longest + 1);
+        const auto bufferLength = bufferEnd - bufferStart;
+
+        if (bufferLength <= 0)
+            continue;
+
+        juce::AudioBuffer<float> made(channels, bufferLength);
+        made.clear();
+        std::vector<float> weight(static_cast<size_t>(bufferLength), 0.0f);
+
+        const auto addGrain = [&] (int readCentre, int placeCentre, int half)
+        {
+            for (int j = -half; j <= half; ++j)
+            {
+                const auto read = readCentre + j;
+                const auto write = placeCentre + j - bufferStart;
+
+                if (read < 0 || read >= total || write < 0 || write >= bufferLength)
+                    continue;
+
+                const auto window = 0.5f * (1.0f + std::cos(juce::MathConstants<float>::pi * static_cast<float>(j) / static_cast<float>(half)));
+
+                for (int channel = 0; channel < channels; ++channel)
+                    made.addSample(channel, write, source.getSample(channel, read) * window);
+
+                weight[static_cast<size_t>(write)] += window;
+            }
+        };
+
+        // The pitched runs: a grain a period long round each mark, laid down
+        // at the new spacing where the new timing puts it. Each place takes
+        // the grain whose mark is nearest to where that place came from, so a
+        // stretched note repeats some and a squeezed one skips some.
+        for (const auto& [runStart, runEnd] : runs)
+        {
+            const auto periodAt = [&] (size_t k)
+            {
+                if (k > runStart && k + 1 < runEnd)
+                    return (marks[k + 1] - marks[k - 1]) * 0.5;
+
+                return k + 1 < runEnd ? marks[k + 1] - marks[k] : marks[k] - marks[k - 1];
+            };
+
+            auto placed = times.placedAt(marks[runStart]);
+            const auto lastPlace = times.placedAt(marks[runEnd - 1]);
+            auto nearest = runStart;
+
+            if (lastPlace < bufferStart - longest || placed > bufferEnd + longest)
+                continue;
+
+            while (placed <= lastPlace)
+            {
+                const auto from = times.sourceAt(placed);
+
+                while (nearest + 1 < runEnd && std::abs(marks[nearest + 1] - from) < std::abs(marks[nearest] - from))
+                    ++nearest;
+
+                const auto period = periodAt(nearest);
+                addGrain(static_cast<int>(std::round(marks[nearest])), static_cast<int>(std::round(placed)),
+                         juce::jmax(2, static_cast<int>(std::round(period))));
+
+                const auto shift = shiftAt(edited, from, ramp);
+
+                // Unchanged here but for where it sits: the marks themselves,
+                // carried, so the grains meet as they did in the source.
+                if (std::abs(shift) < 1.0e-6 && std::abs(times.slopeAt(placed) - 1.0) < 1.0e-9 && nearest + 1 < runEnd)
+                    placed = juce::jmax(placed + 1.0, times.placedAt(marks[nearest + 1]));
+                else
+                    placed += period / std::pow(2.0, shift / 12.0);
+            }
+        }
+
+        // The rest - no pitch to follow - by plain overlap-add: windows a hop
+        // apart that sum to one, each from where its place came from.
+        const auto halfHop = juce::jmax(2, static_cast<int>(std::round(hop)));
+        const auto insideRun = [&] (double at)
+        {
+            for (const auto& [runStart, runEnd] : runs)
+                if (at > marks[runStart] && at < marks[runEnd - 1])
+                    return true;
+
+            return false;
+        };
+
+        for (auto placed = static_cast<double>(bufferStart); placed <= bufferEnd; placed += halfHop)
+        {
+            const auto from = times.sourceAt(placed);
+
+            if (! insideRun(from))
+                addGrain(static_cast<int>(std::round(from)), static_cast<int>(std::round(placed)), halfHop);
+        }
+
+        // Into the output: evened out where the grains overlap more or less
+        // than one, and faded against the source wherever nothing moved.
+        for (int at = static_cast<int>(std::ceil(spanFrom)); at <= static_cast<int>(spanTo) && at < total; ++at)
+        {
+            const auto i = at - bufferStart;
+
+            if (i < 0 || i >= bufferLength)
+                continue;
+
+            const auto moved = juce::jmin(1.0, std::abs(shiftAt(edited, times.sourceAt(at), ramp)) / 0.05);
+            const auto edge = juce::jmin(1.0, (at - spanFrom) / blend, (spanTo - at) / blend);
+            const auto mix = static_cast<float>(juce::jlimit(0.0, 1.0, juce::jmax(moved, timeGate(at)) * edge));
+
+            if (mix <= 0.0f)
+                continue;
+
+            const auto even = 1.0f / juce::jmax(0.5f, weight[static_cast<size_t>(i)]);
+
+            for (int channel = 0; channel < channels; ++channel)
+            {
+                const auto original = source.getSample(channel, at);
+                const auto remade = made.getSample(channel, i) * even;
+                out.setSample(channel, at, original + (remade - original) * mix);
+            }
         }
     }
 
     return out;
+}
+
+double NoteRender::placedStart(const NoteMap::Note& note, const NoteEdit& edit)
+{
+    return note.start + edit.timeShift;
+}
+
+double NoteRender::placedEnd(const NoteMap::Note& note, const NoteEdit& edit)
+{
+    return note.start + edit.timeShift + note.length * edit.stretch;
+}
+
+double NoteRender::sourceTimeAt(const NoteMap& map, const std::vector<NoteEdit>& edits, double placed)
+{
+    return TimeMap::build(map, edits).sourceAt(placed);
 }
 
 //==============================================================================
@@ -317,7 +502,12 @@ bool NoteSession::hasEdits() const
     if (! isActive())
         return false;
 
-    return map != nullptr ? NoteRender::changesAnything(edits) : ! savedEdits.empty();
+    return map != nullptr ? NoteRender::changesAnything(edits) : hasSavedEdits();
+}
+
+bool NoteSession::hasSavedEdits() const
+{
+    return NoteRender::changesAnything(savedNoteEdits) || ! savedEdits.empty();
 }
 
 bool NoteSession::belongsTo(const std::shared_ptr<const juce::AudioBuffer<float>>& clipAudio) const
@@ -337,6 +527,8 @@ void NoteSession::clear()
     firstSample = 0;
     numSamples = 0;
     edits.clear();
+    savedNotes.clear();
+    savedNoteEdits.clear();
     savedEdits.clear();
     rendered.reset();
 }
@@ -376,23 +568,46 @@ std::unique_ptr<juce::XmlElement> NoteSession::toXml() const
     xml->setAttribute("first", firstSample);
     xml->setAttribute("length", numSamples);
 
-    const auto addEdit = [&xml] (double start, const NoteEdit& edit)
+    // Every note as it was left, so a split or a join survives: the pitch
+    // track is read again from the audio, the notes are not.
+    const auto addNote = [&xml] (const NoteMap::Note& note, const NoteEdit& edit)
     {
-        auto* child = xml->createNewChildElement("Edit");
-        child->setAttribute("start", start);
-        child->setAttribute("pitch", edit.pitchShift);
+        auto* child = xml->createNewChildElement("Note");
+        child->setAttribute("start", note.start);
+        child->setAttribute("length", note.length);
+        child->setAttribute("pitch", note.pitch);
+        child->setAttribute("level", note.level);
+        child->setAttribute("firstFrame", note.firstFrame);
+        child->setAttribute("frames", note.numFrames);
+
+        if (edit.changesPitch())
+            child->setAttribute("pitchShift", edit.pitchShift);
+
+        if (edit.changesTime())
+        {
+            child->setAttribute("timeShift", edit.timeShift);
+            child->setAttribute("stretch", edit.stretch);
+        }
     };
 
     if (map != nullptr)
     {
-        for (size_t i = 0; i < map->notes.size() && i < edits.size(); ++i)
-            if (! edits[i].isNeutral())
-                addEdit(map->notes[i].start, edits[i]);
+        for (size_t i = 0; i < map->notes.size(); ++i)
+            addNote(map->notes[i], i < edits.size() ? edits[i] : NoteEdit {});
+    }
+    else if (! savedNotes.empty())
+    {
+        for (size_t i = 0; i < savedNotes.size(); ++i)
+            addNote(savedNotes[i], i < savedNoteEdits.size() ? savedNoteEdits[i] : NoteEdit {});
     }
     else
     {
         for (const auto& [start, edit] : savedEdits)
-            addEdit(start, edit);
+        {
+            auto* child = xml->createNewChildElement("Edit");
+            child->setAttribute("start", start);
+            child->setAttribute("pitch", edit.pitchShift);
+        }
     }
 
     return xml;
@@ -405,8 +620,30 @@ void NoteSession::restoreFromXml(const juce::XmlElement& xml)
     numSamples = juce::jmax(0, xml.getIntAttribute("length"));
     map.reset();
     edits.clear();
+    savedNotes.clear();
+    savedNoteEdits.clear();
     savedEdits.clear();
 
+    for (const auto* child : xml.getChildWithTagNameIterator("Note"))
+    {
+        NoteMap::Note note;
+        note.start = child->getDoubleAttribute("start");
+        note.length = juce::jmax(1.0, child->getDoubleAttribute("length"));
+        note.pitch = static_cast<float>(child->getDoubleAttribute("pitch", -1.0));
+        note.level = static_cast<float>(child->getDoubleAttribute("level"));
+        note.firstFrame = juce::jmax(0, child->getIntAttribute("firstFrame"));
+        note.numFrames = juce::jmax(1, child->getIntAttribute("frames", 1));
+
+        NoteEdit edit;
+        edit.pitchShift = child->getDoubleAttribute("pitchShift");
+        edit.timeShift = child->getDoubleAttribute("timeShift");
+        edit.stretch = juce::jlimit(0.05, 20.0, child->getDoubleAttribute("stretch", 1.0));
+
+        savedNotes.push_back(note);
+        savedNoteEdits.push_back(edit);
+    }
+
+    // Older projects: edits by where their note started.
     for (const auto* child : xml.getChildWithTagNameIterator("Edit"))
     {
         NoteEdit edit;

@@ -98,6 +98,36 @@ public:
     Snap getSnap() const noexcept { return snap; }
     void setSnap(Snap newSnap);
 
+    /** Main moves pitch up and down and time sideways, Timing only time,
+        Separation splits a note where it is clicked and joins two at a
+        double-click between them. */
+    enum class Tool { main, timing, separation };
+    Tool getTool() const noexcept { return tool; }
+    void setTool(Tool newTool);
+
+    /** The time grid, in beats - 0.25 is sixteenths - or 0 for none. Counted
+        from the start of the audio, at the tempo `tempo` says. */
+    void setGrid(double beats);
+    double getGrid() const noexcept { return gridBeats; }
+    void setTempoSource(std::function<double()> tempo);
+    /** `sample` onto the nearest grid line, or as it is with no grid. */
+    double snapToGrid(double sample) const;
+
+    // Time -------------------------------------------------------------------
+    /** Where a note now starts and ends, its edit applied, in source samples. */
+    double getPlacedStart(int index) const;
+    double getPlacedEnd(int index) const;
+    /** Moves the notes by `samples`, as one step, as far as their neighbours
+        let them. */
+    void moveNotes(const std::vector<int>& notes, double samples);
+    /** Gives a note a new end, as one step, keeping its start. */
+    void setNoteEnd(int index, double placedEnd);
+    /** Splits a note at `placedSample`, as one step; false if either part
+        would be too short to be a note. */
+    bool splitNote(int index, double placedSample);
+    /** Joins a note with the next, as one step. */
+    bool joinNotes(int index);
+
     // Selection --------------------------------------------------------------
     const std::vector<int>& getSelection() const noexcept { return selection; }
     void setSelection(std::vector<int> notes);
@@ -173,13 +203,42 @@ private:
     void drawInspector(juce::Graphics& g) const;
     void drawFooter(juce::Graphics& g) const;
     void drawPlayhead(juce::Graphics& g) const;
+    void drawTimeGrid(juce::Graphics& g) const;
 
     /** The outline of a note and the pitch curve inside it, moved by `shift`
         semitones from where it was sung. */
-    void buildNoteShape(int index, double shift, juce::Path& outline, juce::Path& curve) const;
+    void buildNoteShape(int index, const NoteEdit& edit, juce::Path& outline, juce::Path& curve) const;
     double shiftOf(int index) const;
-    /** Makes `next` the edits, as a step that can be undone, and says so. */
+    NoteEdit editOf(int index) const;
+    /** What can be undone: the notes - a split changes them - and their edits. */
+    struct Snapshot
+    {
+        std::vector<NoteMap::Note> notes;
+        std::vector<NoteEdit> edits;
+    };
+    Snapshot snapshot() const;
+    /** Makes the edits as they are now a step that can be undone back to
+        `before`, and says so - if anything changed. */
     void commitEdits(std::vector<NoteEdit> before, const juce::String& name);
+    void commitSnapshot(Snapshot before, const juce::String& name);
+    void restoreSnapshot(Snapshot state);
+    /** How far `notes` may move, earlier and later, before one of them
+        meets a neighbour that is not moving with it, or the edge of what was
+        read. */
+    juce::Range<double> movableRange(const std::vector<int>& notes, const std::vector<NoteEdit>& from) const;
+    /** The shortest a note can be made, and the most it is stretched or squeezed. */
+    double shortestNote() const;
+    /** A note's edit with its end, or its start, moved to `placed` - as far
+        as its neighbours, and how far it can be stretched, let it. */
+    NoteEdit withEnd(int index, const std::vector<NoteEdit>& from, double placed) const;
+    NoteEdit withStart(int index, const std::vector<NoteEdit>& from, double placed) const;
+    /** The note boundary under a point, as the index of the note before it, or -1. */
+    int getSeparationAt(juce::Point<int> position) const;
+    /** Which part of a note a point is on. */
+    enum class Grip { none, body, start, end };
+    Grip getGripAt(int index, juce::Point<int> position) const;
+    void showGridMenu();
+    double gridSamples() const;
     /** "+2 st", "−35 c". */
     static juce::String shiftText(double semitones);
     /** Seconds per ruler step that keeps the labels apart. */
@@ -199,7 +258,7 @@ private:
     std::unique_ptr<NoteMap> noteMap;
     std::weak_ptr<const juce::AudioBuffer<float>> noteMapFor;
     std::vector<NoteEdit> edits;
-    struct Step { std::vector<NoteEdit> edits; juce::String name; };
+    struct Step { Snapshot state; juce::String name; };
     std::vector<Step> undoStack, redoStack;
     /** How many channels the audio read had, for the info strip. */
     int channels = 0;
@@ -210,6 +269,11 @@ private:
     int keyTonic = -1;
     bool keyMinor = false;
     Snap snap = Snap::scale;
+    Tool tool = Tool::main;
+    double gridBeats = 0.0;
+    std::function<double()> tempoSource;
+    /** Where the pointer is over the grid, for the separation tool's line. */
+    juce::Point<int> pointer { -1, -1 };
     NoteKeepChoice keepChoice = NoteKeepChoice::ask;
 
     double viewStart = 0.0;
@@ -217,12 +281,15 @@ private:
     float topPitch = 84.0f;
     double shownPlayhead = -1.0;
 
-    enum class Drag { none, overview, pitch };
+    /** `undecided`: a Main tool drag that has not moved far enough yet to say
+        whether it is up and down (pitch) or sideways (time). */
+    enum class Drag { none, overview, undecided, pitch, time, start, end };
     Drag drag = Drag::none;
     double overviewGrabOffset = 0.0;
     /** A pitch drag: the note taken hold of, where, the edits from before it,
         and how far it has moved them. */
     int dragNote = -1;
+    int dragStartX = 0;
     int dragStartY = 0;
     bool dragMoved = false;
     /** A click on a note already among several selected: the selection is

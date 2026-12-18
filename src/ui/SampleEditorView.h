@@ -212,6 +212,8 @@ public:
         window. Until one is given the view keeps its own. */
     void setNoteSession(std::shared_ptr<NoteSession> session);
     const std::shared_ptr<NoteSession>& getNoteSession() const noexcept { return noteSession; }
+    /** The tempo the note editor's time grid follows. */
+    void setNoteTempoSource(std::function<double()> tempo);
 
     // FileDragAndDropTarget
     bool isInterestedInFileDrag(const juce::StringArray& files) override;
@@ -575,6 +577,7 @@ private:
     NoteDetection noteDetection = NoteDetection::melodic;
     bool noteDetectionRemembered = false;
     std::shared_ptr<NoteSession> noteSession = std::make_shared<NoteSession>();
+    std::function<double()> noteTempoSource;
     /** Set while a render of the note edits is being put into the clip: the
         clip changes, and the note editor is not to take that as someone
         else's edit. */

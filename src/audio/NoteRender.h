@@ -17,13 +17,25 @@ struct NoteEdit
     /** Semitones up (or, below 0, down), fractional: 0.26 moves a note 26
         cents. */
     double pitchShift = 0.0;
+    /** Samples the note starts later by (or, below 0, earlier). */
+    double timeShift = 0.0;
+    /** Its new length over the length it was sung with. */
+    double stretch = 1.0;
 
-    bool isNeutral() const noexcept { return std::abs(pitchShift) < 1.0e-6; }
+    bool changesPitch() const noexcept { return std::abs(pitchShift) >= 1.0e-6; }
+    bool changesTime() const noexcept { return std::abs(timeShift) >= 0.5 || std::abs(stretch - 1.0) >= 1.0e-6; }
+    bool isNeutral() const noexcept { return ! changesPitch() && ! changesTime(); }
+    bool operator== (const NoteEdit& other) const noexcept
+    {
+        return std::abs(pitchShift - other.pitchShift) < 1.0e-6 && std::abs(timeShift - other.timeShift) < 0.5
+            && std::abs(stretch - other.stretch) < 1.0e-6;
+    }
+    bool operator!= (const NoteEdit& other) const noexcept { return ! operator== (other); }
 };
 
 /** Plays the audio again with each note's edit applied.
 
-    The pitch is moved by TD-PSOLA: the audio is cut into grains one period
+    The pitch is moved, and a note moved or stretched in time, by TD-PSOLA: the audio is cut into grains one period
     long, each centred on a pitch mark, and laid back down closer together for
     a higher note or further apart for a lower one. Each grain keeps its own
     shape, so the voice keeps its colour - its formants - instead of turning
@@ -31,8 +43,14 @@ struct NoteEdit
     Written out here rather than pulled in: the libraries that do this are GPL
     and this project is MIT.
 
-    Only the notes that were edited are touched, a little either side of them;
-    everything else is the source, sample for sample.
+    Time follows a map from the notes' new places to their old: a moved note
+    is the same grains laid down later, a stretched one has some repeated,
+    and the gap beside it takes up the difference. What has no pitch - a
+    consonant, a breath, silence - is moved by plain overlap-add.
+
+    Only the notes that were edited are touched, a little either side of them
+    and the gaps they moved into; everything else is the source, sample for
+    sample.
 */
 namespace NoteRender
 {
@@ -48,6 +66,15 @@ namespace NoteRender
 
     /** Whether any of `edits` changes anything. */
     bool changesAnything(const std::vector<NoteEdit>& edits);
+
+    /** Where a note starts and ends once `edit` has moved it, in samples. */
+    double placedStart(const NoteMap::Note& note, const NoteEdit& edit);
+    double placedEnd(const NoteMap::Note& note, const NoteEdit& edit);
+
+    /** Where the audio now at `placed` came from, with `edits` applied to
+        `map`'s notes: the notes' new places against their old, the gaps
+        between them taking up the difference. */
+    double sourceTimeAt(const NoteMap& map, const std::vector<NoteEdit>& edits, double placed);
 }
 
 /** What becomes of a session's note edits when the project is closed. */
@@ -84,8 +111,13 @@ struct NoteSession
     int numSamples = 0;
     /** One for each of `map`'s notes. */
     std::vector<NoteEdit> edits;
-    /** A brought-back session's edits until its notes are read again: where
-        each edited note started, in samples, and its edit. */
+    /** A brought-back session's notes and their edits, until the audio is
+        read again for its pitch: the notes as they were left - split, joined
+        - one edit each. */
+    std::vector<NoteMap::Note> savedNotes;
+    std::vector<NoteEdit> savedNoteEdits;
+    /** The same from a project saved before notes could be split: where each
+        edited note started, in samples, and its pitch edit. */
     std::vector<std::pair<double, NoteEdit>> savedEdits;
     /** The clip audio the edits were rendered into. The session belongs to
         the clip while the clip still plays exactly that. */
@@ -95,6 +127,8 @@ struct NoteSession
     NoteKeepChoice keepChoice = NoteKeepChoice::ask;
 
     bool isActive() const noexcept { return original != nullptr; }
+    /** Whether a brought-back session has edits waiting for its notes. */
+    bool hasSavedEdits() const;
     /** Whether any note has been changed. */
     bool hasEdits() const;
     /** Whether this session's audio is what `clipAudio` is: the original, or
@@ -109,8 +143,8 @@ struct NoteSession
     static std::vector<NoteEdit> matchSavedEdits(const NoteMap& map, const std::vector<std::pair<double, NoteEdit>>& saved,
                                                  double toleranceSamples);
 
-    /** <NoteSession> with how it was read and the edits, by note start. The
-        audio is not in it: that goes in a file the caller names. */
+    /** <NoteSession> with how it was read, every note and its edit. The audio
+        is not in it: that goes in a file the caller names. */
     std::unique_ptr<juce::XmlElement> toXml() const;
     /** Reads back what toXml() wrote, the audio aside. */
     void restoreFromXml(const juce::XmlElement& xml);

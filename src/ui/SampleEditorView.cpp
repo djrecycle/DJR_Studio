@@ -4973,6 +4973,14 @@ void SampleEditorView::setNoteSession(std::shared_ptr<NoteSession> session)
     noteSession = session != nullptr ? std::move(session) : std::make_shared<NoteSession>();
 }
 
+void SampleEditorView::setNoteTempoSource(std::function<double()> tempo)
+{
+    noteTempoSource = std::move(tempo);
+
+    if (noteEditor != nullptr)
+        noteEditor->setTempoSource(noteTempoSource);
+}
+
 void SampleEditorView::openNoteEditor()
 {
     refreshClipPointer();
@@ -5163,7 +5171,22 @@ void SampleEditorView::finishNoteAnalysis(std::unique_ptr<NoteMap> map, std::wea
     const auto restoring = fromSession && noteSession->map == nullptr && map->detection == noteSession->detection;
 
     if (restoring)
-        edits = NoteSession::matchSavedEdits(*map, noteSession->savedEdits, 0.02 * map->sampleRate);
+    {
+        // The notes as they were left - split, joined - over the pitch just
+        // read; any that no longer fit the reading drop the lot back to it.
+        const auto fits = std::all_of(noteSession->savedNotes.begin(), noteSession->savedNotes.end(), [&map] (const NoteMap::Note& note)
+                                      { return note.firstFrame + note.numFrames <= map->track.size(); });
+
+        if (! noteSession->savedNotes.empty() && fits)
+        {
+            map->notes = noteSession->savedNotes;
+            edits = noteSession->savedNoteEdits;
+        }
+        else
+        {
+            edits = NoteSession::matchSavedEdits(*map, noteSession->savedEdits, 0.02 * map->sampleRate);
+        }
+    }
 
     const auto needsRender = audio != source && ! restoring;
 
@@ -5172,6 +5195,8 @@ void SampleEditorView::finishNoteAnalysis(std::unique_ptr<NoteMap> map, std::wea
     noteSession->detection = map->detection;
     noteSession->firstSample = map->firstSample;
     noteSession->numSamples = map->numSamples;
+    noteSession->savedNotes.clear();
+    noteSession->savedNoteEdits.clear();
     noteSession->savedEdits.clear();
     noteSession->rendered = audio;
     edits.resize(map->notes.size());
@@ -5209,6 +5234,7 @@ NoteEditorView& SampleEditorView::getOrMakeNoteEditor()
         noteEditor->onApplyNow = [this] { applyNoteEditsNow(); };
         noteEditor->onSendToPianoRoll = [this] { sendNotesToPianoRoll(); };
         noteEditor->setCanSendToPianoRoll(notesCallback != nullptr);
+        noteEditor->setTempoSource(noteTempoSource);
         addChildComponent(*noteEditor);
     }
 
@@ -5249,6 +5275,8 @@ bool SampleEditorView::renderNoteEdits()
 
     // From the audio as it was sung every time, with every edit: moving a note
     // twice never renders the first move's result again.
+    // The notes too: a split or a join changes them.
+    noteSession->map = std::make_shared<const NoteMap>(*noteEditor->getNoteMap());
     noteSession->edits = noteEditor->getEdits();
     const auto first = noteSession->firstSample;
     const auto length = noteSession->numSamples;
