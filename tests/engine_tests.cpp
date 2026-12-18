@@ -2930,6 +2930,83 @@ int main()
         check(prompt.getChoice(0) == djr::NoteKeepChoice::keepEditable && prompt.getChoice(1) == djr::NoteKeepChoice::applyEdits
                   && prompt.shouldRemember(),
               "note keep prompt: an answer per track, and Remember");
+
+        // Time: moved, stretched, split and joined.
+        editor.setEdits(std::vector<djr::NoteEdit>(1));
+        editor.setSelection({ 0 });
+        editor.setSnap(djr::NoteEditorView::Snap::chromatic);
+        const auto dragAcross = [&] (juce::Point<int> from, int dx, int dy, juce::ModifierKeys mods)
+        {
+            editor.mouseDown(mouse(from, mods));
+            editor.mouseDrag(mouse(from.translated(dx / 2, dy / 2), mods));
+            editor.mouseDrag(mouse(from.translated(dx, dy), mods));
+            editor.mouseUp(mouse(from.translated(dx, dy), mods));
+        };
+        const auto middleOf = [&] { return editor.getNoteArea(0).getCentre().roundToInt(); };
+
+        auto leftBefore = editor.getNoteArea(0).getX();
+        auto toldBeforeTime = editsTold;
+        dragAcross(middleOf(), 40, 6, {});
+        check(std::abs(editor.getNoteArea(0).getX() - leftBefore - 40.0f) <= 1.0f && editor.getEdits()[0].pitchShift == 0.0
+                  && editsTold == toldBeforeTime + 1,
+              "note time: a mostly sideways drag with the Main tool moves the note in time and leaves its pitch");
+
+        editor.setTool(djr::NoteEditorView::Tool::timing);
+        leftBefore = editor.getNoteArea(0).getX();
+        dragAcross(middleOf(), 6, 40, {});
+        check(std::abs(shown() - 69.1f) < 0.001f && std::abs(editor.getNoteArea(0).getX() - leftBefore - 6.0f) <= 1.0f,
+              "note time: the Timing tool only ever moves time, however the drag goes");
+
+        editor.setTempoSource([] { return 120.0; });
+        editor.setGrid(0.25);
+        dragAcross(middleOf(), 30, 0, {});
+        const auto onGrid = std::fmod(editor.getPlacedStart(0), 6000.0);
+        check(onGrid < 1.0 || onGrid > 5999.0, "note time: with a 1/16 grid at 120 BPM the note's start lands on an eighth of a second (off by "
+                                                   + juce::String(onGrid, 1) + " samples)");
+        leftBefore = editor.getNoteArea(0).getX();
+        dragAcross(middleOf(), 17, 0, juce::ModifierKeys::altModifier);
+        check(std::abs(editor.getNoteArea(0).getX() - leftBefore - 17.0f) <= 1.0f, "note time: Alt moves it off the grid");
+
+        editor.setGrid(0.0);
+
+        const auto startBefore = editor.getPlacedStart(0);
+        const auto endGrip = juce::Point<int>(juce::roundToInt(editor.getNoteArea(0).getRight()) - 2, middleOf().y);
+        dragAcross(endGrip, 40, 0, {});
+        check(editor.getEdits()[0].stretch > 1.15 && std::abs(editor.getPlacedStart(0) - startBefore) < 1.0,
+              "note time: its end dragged out makes it longer, its start where it was (stretch "
+                  + juce::String(editor.getEdits()[0].stretch, 2) + ")");
+
+        editor.moveNotes({ 0 }, -10.0 * rate);
+        check(std::abs(editor.getPlacedStart(0)) < 1.0, "note time: moved far back, it stops at the start of what was read");
+
+        editor.setTool(djr::NoteEditorView::Tool::separation);
+        const auto wholeStart = editor.getPlacedStart(0);
+        const auto wholeEnd = editor.getPlacedEnd(0);
+        click(middleOf(), {});
+        const auto parts = editor.getNoteMap()->notes.size();
+        check(parts == 2 && editor.getEdits().size() == 2 && std::abs(editor.getShownPitch(0) - 69.1f) < 0.05f
+                  && std::abs(editor.getShownPitch(1) - 69.1f) < 0.05f && std::abs(editor.getPlacedEnd(0) - editor.getPlacedStart(1)) < 1.5
+                  && std::abs(editor.getPlacedStart(0) - wholeStart) < 1.0 && std::abs(editor.getPlacedEnd(1) - wholeEnd) < 1.5,
+              "note separation: a click splits the note where it was clicked, the two halves where the whole was, at its pitch");
+
+        if (parts == 2)
+        {
+            const auto boundary = juce::Point<int>(juce::roundToInt(editor.getNoteArea(1).getX()), middleOf().y);
+            editor.mouseDown(mouse(boundary, {}));
+            editor.mouseUp(mouse(boundary, {}));
+            check(editor.getNoteMap()->notes.size() == 2, "note separation: a click on the boundary itself does not split again");
+            editor.mouseDoubleClick(mouse(boundary, {}));
+            check(editor.getNoteMap()->notes.size() == 1 && std::abs(editor.getPlacedStart(0) - wholeStart) < 1.0
+                      && std::abs(editor.getPlacedEnd(0) - wholeEnd) < 2.0,
+                  "note separation: a double-click on the boundary joins the two again, where the whole was");
+            editor.undo();
+            check(editor.getNoteMap()->notes.size() == 2 && editor.getEdits().size() == 2, "note separation: undo brings the split back");
+            editor.undo();
+            check(editor.getNoteMap()->notes.size() == 1 && std::abs(editor.getPlacedEnd(0) - wholeEnd) < 1.0,
+                  "note separation: and undo again takes it away");
+        }
+
+        editor.setTool(djr::NoteEditorView::Tool::main);
     }
 
     // --- Note editor: a drum part read as hits, no pitch ----------------------
@@ -3078,6 +3155,41 @@ int main()
                       + juce::String(spread, 2) + ")");
             check(identical(lowered, voice, 0.0, 1.9), "note render: and the first note is untouched");
 
+            // Time: a note moved, one stretched, one moved and raised at once.
+            std::vector<djr::NoteEdit> later(2);
+            later[0].timeShift = std::round(0.2 * rate);
+            const auto moved = djr::NoteRender::render(voice, *map, later);
+            const auto movedNotes = heardIn(moved);
+            const auto movedLevel = juce::Decibels::gainToDecibels(rms(moved, 0.9, 1.5) / rms(voice, 0.7, 1.3));
+            check(movedNotes.size() == 2 && std::abs(movedNotes[0].start - map->notes[0].start - 0.2 * rate) < 0.03 * rate
+                      && std::abs(movedNotes[0].length - map->notes[0].length) < 0.05 * rate
+                      && std::abs(movedNotes[0].pitch - map->notes[0].pitch) < 0.1f
+                      && std::abs(movedNotes[1].start - map->notes[1].start) < 0.02 * rate,
+                  "note render: the first note moved 0.2 s later is heard there, as long and at its pitch, and the second where it was (heard at "
+                      + (movedNotes.empty() ? juce::String("nothing") : juce::String(movedNotes[0].start / rate, 3)) + " s)");
+            check(std::abs(movedLevel) < 1.5f, "note render: and as loud (" + juce::String(movedLevel, 2) + " dB)");
+            check(identical(moved, voice, 0.0, 0.4) && identical(moved, voice, 2.1, 4.0),
+                  "note render: before it, and past the gap it moved into, the source sample for sample");
+
+            std::vector<djr::NoteEdit> longer(2);
+            longer[1].stretch = 1.25;
+            const auto stretched = djr::NoteRender::render(voice, *map, longer);
+            const auto stretchedNotes = heardIn(stretched);
+            check(stretchedNotes.size() == 2 && std::abs(stretchedNotes[1].length - map->notes[1].length * 1.25) < 0.06 * rate
+                      && std::abs(stretchedNotes[1].pitch - map->notes[1].pitch) < 0.15f
+                      && std::abs(stretchedNotes[1].start - map->notes[1].start) < 0.02 * rate,
+                  "note render: the second note made a quarter longer is heard that long, from where it started, at its pitch (heard "
+                      + (stretchedNotes.size() < 2 ? juce::String("-") : juce::String(stretchedNotes[1].length / rate, 3)) + " s)");
+            check(identical(stretched, voice, 0.0, 1.9), "note render: and the first note is untouched");
+
+            std::vector<djr::NoteEdit> both(2);
+            both[0].pitchShift = 2.0;
+            both[0].timeShift = std::round(-0.1 * rate);
+            const auto bothNotes = heardIn(djr::NoteRender::render(voice, *map, both));
+            check(bothNotes.size() == 2 && std::abs(bothNotes[0].start - map->notes[0].start + 0.1 * rate) < 0.03 * rate
+                      && std::abs(bothNotes[0].pitch - 59.0f) < 0.1f,
+                  "note render: moved earlier and raised at once, the note is heard earlier, as B3");
+
             // The whole way: the Audio Editor's note editor, a note moved, the
             // clip, a window closed, a project saved and opened again.
             const auto waitForNotes = [] (djr::SampleEditorView& view)
@@ -3145,6 +3257,12 @@ int main()
                     check(sent.size() == 2 && sent[0].midi == 59 && sent[1].midi == 60
                               && std::abs(sent[0].startSamples - notes->getNoteMap()->notes[0].start) < 1.0,
                           "note session: To piano roll sends the notes with the edit in them - B3, then C4");
+
+                    // A split, kept with the session.
+                    const auto middle = (notes->getPlacedStart(1) + notes->getPlacedEnd(1)) * 0.5;
+                    check(notes->splitNote(1, middle) && notes->getNoteMap()->notes.size() == 3
+                              && std::abs(pitchOfFirst(processor) - 59.0f) < 0.1f,
+                          "note session: the second note split in two, nothing heard changes");
                 }
             }
 
@@ -3168,7 +3286,9 @@ int main()
                 reopened.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
                 const auto edited = reopened.getEditedClip() != nullptr ? reopened.getEditedClip()->getSharedSamples() : nullptr;
                 check(reopened.hasEditableNotes() && reopened.getNoteSession()->map == nullptr
-                          && reopened.getNoteSession()->savedEdits.size() == 1 && std::abs(pitchOfFirst(reopened) - 59.0f) < 0.1f,
+                          && reopened.getNoteSession()->savedNotes.size() == 3 && reopened.getNoteSession()->savedNoteEdits.size() == 3
+                          && std::abs(reopened.getNoteSession()->savedNoteEdits[0].pitchShift - 2.0) < 1.0e-6
+                          && std::abs(pitchOfFirst(reopened) - 59.0f) < 0.1f,
                       "note session: opened again, the edited audio plays and its edits are still editable");
 
                 djr::SampleEditorView view;
@@ -3178,8 +3298,9 @@ int main()
                 check(view.isNoteEditorShown() && view.getNoteEditor() != nullptr
                           && std::abs(view.getNoteEditor()->getEdits()[0].pitchShift - 2.0) < 1.0e-6
                           && view.getNoteEditor()->getEdits()[1].isNeutral()
+                          && view.getNoteEditor()->getNoteMap()->notes.size() == 3
                           && reopened.getEditedClip()->getSharedSamples() == edited,
-                      "note session: Edit notes reads the audio as sung again and finds each edit its note, the clip left as it was");
+                      "note session: Edit notes reads the audio as sung again and brings back the notes as they were left - split and all - with their edits, the clip left as it was");
 
                 if (view.getNoteEditor() != nullptr && view.getNoteEditor()->getNoteMap() != nullptr)
                 {

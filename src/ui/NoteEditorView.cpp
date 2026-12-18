@@ -124,12 +124,12 @@ NoteEditorView::NoteEditorView()
     tip(stopButton, TRANS("Stop"));
     tip(loopButton, TRANS("Loop the selected notes"));
     tip(backButton, TRANS("Back to the waveform"));
-    tip(mainToolButton, TRANS("Main tool: click a note to select it, drag it up or down to move its pitch, double-click to snap it onto its note"), "1");
+    tip(mainToolButton, TRANS("Main tool: drag a note up or down for its pitch, sideways for its time, its ends for its length; double-click snaps it onto its note"), "1");
     tip(pitchToolButton, TRANS("Pitch tool") + later, "2");
     tip(formantToolButton, TRANS("Formant tool") + later, "3");
     tip(amplitudeToolButton, TRANS("Amplitude tool") + later, "4");
-    tip(timingToolButton, TRANS("Timing tool") + later, "5");
-    tip(separationToolButton, TRANS("Note separation tool") + later, "6");
+    tip(timingToolButton, TRANS("Timing tool: drag a note sideways to move it in time, or its ends to make it longer or shorter"), "5");
+    tip(separationToolButton, TRANS("Note separation tool: click a note to split it there, double-click between two notes to join them"), "6");
     tip(sibilantToolButton, TRANS("Sibilant tool") + later, "7");
     tip(correctPitchButton, TRANS("Correct pitch") + later);
     tip(quantizeButton, TRANS("Quantize time") + later);
@@ -140,7 +140,7 @@ NoteEditorView::NoteEditorView()
     tip(snapChordButton, TRANS("Snap to the chord") + later);
     tip(keyButton, TRANS("The key: which lanes are in the scale, and what Scale snaps to"));
     tip(detectButton, TRANS("How the audio is read: changing it reads the notes again"));
-    tip(gridButton, TRANS("Grid") + later);
+    tip(gridButton, TRANS("The time grid notes snap to when moved: at the project tempo, from the start of the audio. Alt moves freely"));
     tip(undoButton, TRANS("Undo the last note edit"), "Ctrl+Z");
     tip(redoButton, TRANS("Redo"), "Ctrl+Y");
     tip(pianoRollButton, TRANS("The notes, as edited here, into a new piano roll track"));
@@ -158,6 +158,7 @@ NoteEditorView::NoteEditorView()
     mainToolButton.setOn(true);
     pianoRollButton.setVisible(false);
     gridButton.setMinimumWidth(70);
+    gridButton.setButtonText(TRANS("Off"));
     detectButton.setMinimumWidth(120);
     keyButton.setMinimumWidth(100);
     keepButton.setMinimumWidth(110);
@@ -166,7 +167,7 @@ NoteEditorView::NoteEditorView()
     // There, as the design has them, but not offered until they do something.
     for (auto* button : { &pitchToolButton, &formantToolButton, &amplitudeToolButton, &timingToolButton,
                           &separationToolButton, &sibilantToolButton, &correctPitchButton, &quantizeButton,
-                          &levelingButton, &snapChordButton, &gridButton })
+                          &levelingButton, &snapChordButton })
         button->setEnabled(false);
 
     setWantsKeyboardFocus(true);
@@ -262,15 +263,63 @@ void NoteEditorView::setEdits(std::vector<NoteEdit> newEdits)
     repaint();
 }
 
+NoteEdit NoteEditorView::editOf(int index) const
+{
+    return index >= 0 && index < static_cast<int>(edits.size()) ? edits[static_cast<size_t>(index)] : NoteEdit {};
+}
+
+NoteEditorView::Snapshot NoteEditorView::snapshot() const
+{
+    return { noteMap != nullptr ? noteMap->notes : std::vector<NoteMap::Note> {}, edits };
+}
+
+void NoteEditorView::restoreSnapshot(Snapshot state)
+{
+    if (noteMap != nullptr)
+        noteMap->notes = std::move(state.notes);
+
+    edits = std::move(state.edits);
+    edits.resize(noteMap != nullptr ? noteMap->notes.size() : 0);
+    selection.erase(std::remove_if(selection.begin(), selection.end(),
+                                   [this] (int index) { return index >= static_cast<int>(edits.size()); }),
+                    selection.end());
+    hoveredNote = -1;
+}
+
+double NoteEditorView::getPlacedStart(int index) const
+{
+    if (noteMap == nullptr || index < 0 || index >= static_cast<int>(noteMap->notes.size()))
+        return 0.0;
+
+    return NoteRender::placedStart(noteMap->notes[static_cast<size_t>(index)], editOf(index));
+}
+
+double NoteEditorView::getPlacedEnd(int index) const
+{
+    if (noteMap == nullptr || index < 0 || index >= static_cast<int>(noteMap->notes.size()))
+        return 0.0;
+
+    return NoteRender::placedEnd(noteMap->notes[static_cast<size_t>(index)], editOf(index));
+}
+
 void NoteEditorView::commitEdits(std::vector<NoteEdit> before, const juce::String& name)
 {
-    if (before.size() == edits.size()
-        && std::equal(before.begin(), before.end(), edits.begin(),
-                      [] (const NoteEdit& a, const NoteEdit& b) { return std::abs(a.pitchShift - b.pitchShift) < 1.0e-6; }))
+    commitSnapshot({ noteMap != nullptr ? noteMap->notes : std::vector<NoteMap::Note> {}, std::move(before) }, name);
+}
+
+void NoteEditorView::commitSnapshot(Snapshot before, const juce::String& name)
+{
+    const auto sameNotes = noteMap != nullptr && before.notes.size() == noteMap->notes.size()
+                        && std::equal(before.notes.begin(), before.notes.end(), noteMap->notes.begin(),
+                                      [] (const NoteMap::Note& a, const NoteMap::Note& b)
+                                      { return a.firstFrame == b.firstFrame && a.numFrames == b.numFrames
+                                            && std::abs(a.start - b.start) < 0.5 && std::abs(a.length - b.length) < 0.5; });
+
+    if (sameNotes && before.edits == edits)
         return;
 
-    // Enough to undo an evening of tuning, and no more than a few kilobytes
-    // a step even on a long take.
+    // Enough to undo an evening of tuning, and no more than a few hundred
+    // kilobytes even on a long take.
     undoStack.push_back({ std::move(before), name });
 
     if (undoStack.size() > 200)
@@ -283,7 +332,6 @@ void NoteEditorView::commitEdits(std::vector<NoteEdit> before, const juce::Strin
     if (onEditsChanged)
         onEditsChanged();
 }
-
 void NoteEditorView::shiftNotes(const std::vector<int>& notes, double semitones)
 {
     if (noteMap == nullptr || std::abs(semitones) < 1.0e-6)
@@ -365,31 +413,279 @@ void NoteEditorView::undo()
     if (undoStack.empty())
         return;
 
-    redoStack.push_back({ edits, undoStack.back().name });
-    edits = std::move(undoStack.back().edits);
+    redoStack.push_back({ snapshot(), undoStack.back().name });
+    restoreSnapshot(std::move(undoStack.back().state));
     undoStack.pop_back();
-    edits.resize(noteMap != nullptr ? noteMap->notes.size() : 0);
     refreshButtons();
     repaint();
 
     if (onEditsChanged)
         onEditsChanged();
 }
-
 void NoteEditorView::redo()
 {
     if (redoStack.empty())
         return;
 
-    undoStack.push_back({ edits, redoStack.back().name });
-    edits = std::move(redoStack.back().edits);
+    undoStack.push_back({ snapshot(), redoStack.back().name });
+    restoreSnapshot(std::move(redoStack.back().state));
     redoStack.pop_back();
-    edits.resize(noteMap != nullptr ? noteMap->notes.size() : 0);
     refreshButtons();
     repaint();
 
     if (onEditsChanged)
         onEditsChanged();
+}
+double NoteEditorView::shortestNote() const
+{
+    return noteMap != nullptr ? 0.03 * noteMap->sampleRate : 1.0;
+}
+
+juce::Range<double> NoteEditorView::movableRange(const std::vector<int>& notes, const std::vector<NoteEdit>& from) const
+{
+    if (noteMap == nullptr || notes.empty())
+        return {};
+
+    const auto count = static_cast<int>(noteMap->notes.size());
+    const auto placedStartOf = [&] (int i) { return NoteRender::placedStart(noteMap->notes[static_cast<size_t>(i)], from[static_cast<size_t>(i)]); };
+    const auto placedEndOf = [&] (int i) { return NoteRender::placedEnd(noteMap->notes[static_cast<size_t>(i)], from[static_cast<size_t>(i)]); };
+    const auto moving = [&] (int i) { return std::find(notes.begin(), notes.end(), i) != notes.end(); };
+    auto earliest = -std::numeric_limits<double>::max();
+    auto latest = std::numeric_limits<double>::max();
+
+    // Up to a neighbour that stays where it is, or the edge of what was read:
+    // never over one, which would fold time back on itself.
+    for (const auto i : notes)
+    {
+        if (i < 0 || i >= count)
+            continue;
+
+        const auto before = i == 0 ? static_cast<double>(noteMap->firstSample) : moving(i - 1) ? -std::numeric_limits<double>::max() : placedEndOf(i - 1);
+        const auto after = i == count - 1 ? static_cast<double>(noteMap->firstSample + noteMap->numSamples)
+                                          : moving(i + 1) ? std::numeric_limits<double>::max() : placedStartOf(i + 1);
+        earliest = juce::jmax(earliest, before - placedStartOf(i));
+        latest = juce::jmin(latest, after - placedEndOf(i));
+    }
+
+    if (earliest > latest)
+        return {};
+
+    return { juce::jmin(0.0, earliest), juce::jmax(0.0, latest) };
+}
+
+void NoteEditorView::moveNotes(const std::vector<int>& notes, double samples)
+{
+    if (noteMap == nullptr || notes.empty())
+        return;
+
+    auto before = edits;
+    const auto delta = std::round(movableRange(notes, edits).clipValue(samples));
+
+    for (const auto index : notes)
+        if (index >= 0 && index < static_cast<int>(edits.size()))
+            edits[static_cast<size_t>(index)].timeShift += delta;
+
+    commitEdits(std::move(before), TRANS("Move time"));
+}
+
+NoteEdit NoteEditorView::withEnd(int index, const std::vector<NoteEdit>& from, double placed) const
+{
+    const auto& note = noteMap->notes[static_cast<size_t>(index)];
+    auto edit = from[static_cast<size_t>(index)];
+    const auto start = NoteRender::placedStart(note, edit);
+    const auto count = static_cast<int>(noteMap->notes.size());
+    const auto limit = index + 1 < count ? NoteRender::placedStart(noteMap->notes[static_cast<size_t>(index + 1)], from[static_cast<size_t>(index + 1)])
+                                         : static_cast<double>(noteMap->firstSample + noteMap->numSamples);
+    // A quarter of its length to four times it: past that a voice stops
+    // sounding like the one that sang it.
+    const auto shortest = start + juce::jmax(shortestNote(), note.length * 0.25);
+    const auto longest = juce::jmax(shortest, juce::jmin(limit, start + note.length * 4.0));
+    edit.stretch = (juce::jlimit(shortest, longest, placed) - start) / note.length;
+    return edit;
+}
+
+NoteEdit NoteEditorView::withStart(int index, const std::vector<NoteEdit>& from, double placed) const
+{
+    const auto& note = noteMap->notes[static_cast<size_t>(index)];
+    auto edit = from[static_cast<size_t>(index)];
+    const auto end = NoteRender::placedEnd(note, edit);
+    const auto limit = index > 0 ? NoteRender::placedEnd(noteMap->notes[static_cast<size_t>(index - 1)], from[static_cast<size_t>(index - 1)])
+                                 : static_cast<double>(noteMap->firstSample);
+    const auto latest = end - juce::jmax(shortestNote(), note.length * 0.25);
+    const auto earliest = juce::jmin(latest, juce::jmax(limit, end - note.length * 4.0));
+    const auto start = std::round(juce::jlimit(earliest, latest, placed));
+    edit.timeShift = start - note.start;
+    edit.stretch = (end - start) / note.length;
+    return edit;
+}
+
+void NoteEditorView::setNoteEnd(int index, double placedEnd)
+{
+    if (noteMap == nullptr || index < 0 || index >= static_cast<int>(noteMap->notes.size()))
+        return;
+
+    auto before = edits;
+    edits[static_cast<size_t>(index)] = withEnd(index, edits, placedEnd);
+    commitEdits(std::move(before), TRANS("Note length"));
+}
+namespace
+{
+    /** The middle pitch of the pitched frames [first, first + count), or below 0. */
+    float pitchOverFrames(const NoteMap& map, int first, int count)
+    {
+        std::vector<float> pitches;
+
+        for (int f = juce::jmax(0, first); f < juce::jmin(map.track.size(), first + count); ++f)
+            if (map.track.pitch[static_cast<size_t>(f)] >= 0.0f)
+                pitches.push_back(map.track.pitch[static_cast<size_t>(f)]);
+
+        if (pitches.empty())
+            return -1.0f;
+
+        std::nth_element(pitches.begin(), pitches.begin() + static_cast<std::ptrdiff_t>(pitches.size() / 2), pitches.end());
+        return pitches[pitches.size() / 2];
+    }
+
+    float levelOverFrames(const NoteMap& map, int first, int count)
+    {
+        auto loudest = 0.0f;
+
+        for (int f = juce::jmax(0, first); f < juce::jmin(map.track.size(), first + count); ++f)
+            loudest = juce::jmax(loudest, map.track.level[static_cast<size_t>(f)]);
+
+        return juce::jlimit(0.0f, 1.0f, loudest / juce::jmax(1.0e-6f, map.track.loudest));
+    }
+}
+
+bool NoteEditorView::splitNote(int index, double placedSample)
+{
+    if (noteMap == nullptr || index < 0 || index >= static_cast<int>(noteMap->notes.size()))
+        return false;
+
+    const auto note = noteMap->notes[static_cast<size_t>(index)];
+    const auto edit = editOf(index);
+    const auto& track = noteMap->track;
+
+    // Where in the note as sung that is: the edit's stretch undone.
+    const auto at = std::round(note.start + (placedSample - NoteRender::placedStart(note, edit)) / edit.stretch);
+
+    if (at - note.start < shortestNote() || note.end() - at < shortestNote() || track.frameSamples <= 0.0)
+        return false;
+
+    const auto frame = juce::jlimit(note.firstFrame + 1, note.firstFrame + note.numFrames - 1,
+                                    juce::roundToInt((at - noteMap->firstSample - track.firstFrameSamples) / track.frameSamples));
+
+    if (note.numFrames < 2)
+        return false;
+
+    const auto before = snapshot();
+    auto left = note;
+    auto right = note;
+    left.length = at - note.start;
+    left.numFrames = frame - note.firstFrame;
+    right.start = at;
+    right.length = note.end() - at;
+    right.firstFrame = frame;
+    right.numFrames = note.firstFrame + note.numFrames - frame;
+
+    // Each half named for its own pitch and loudness - one half of a slide
+    // is not the other.
+    for (auto* part : { &left, &right })
+    {
+        if (note.isPitched())
+        {
+            const auto pitch = pitchOverFrames(*noteMap, part->firstFrame, part->numFrames);
+            part->pitch = pitch >= 0.0f ? pitch : note.pitch;
+        }
+
+        part->level = levelOverFrames(*noteMap, part->firstFrame, part->numFrames);
+    }
+
+    auto rightEdit = edit;
+    rightEdit.timeShift = NoteRender::placedStart(note, edit) + left.length * edit.stretch - right.start;
+
+    noteMap->notes[static_cast<size_t>(index)] = left;
+    noteMap->notes.insert(noteMap->notes.begin() + index + 1, right);
+    edits.insert(edits.begin() + index + 1, rightEdit);
+    selection = { index + 1 };
+    commitSnapshot(before, TRANS("Split note"));
+    return true;
+}
+
+bool NoteEditorView::joinNotes(int index)
+{
+    if (noteMap == nullptr || index < 0 || index + 1 >= static_cast<int>(noteMap->notes.size()))
+        return false;
+
+    const auto before = snapshot();
+    const auto a = noteMap->notes[static_cast<size_t>(index)];
+    const auto b = noteMap->notes[static_cast<size_t>(index + 1)];
+    const auto editA = editOf(index);
+    const auto editB = editOf(index + 1);
+    const auto placedFrom = NoteRender::placedStart(a, editA);
+    const auto placedTo = NoteRender::placedEnd(b, editB);
+
+    auto joined = a;
+    joined.length = b.end() - a.start;
+    joined.numFrames = b.firstFrame + b.numFrames - a.firstFrame;
+
+    if (a.isPitched() || b.isPitched())
+    {
+        const auto pitch = pitchOverFrames(*noteMap, joined.firstFrame, joined.numFrames);
+        joined.pitch = pitch >= 0.0f ? pitch : (a.isPitched() ? a.pitch : b.pitch);
+    }
+
+    joined.level = levelOverFrames(*noteMap, joined.firstFrame, joined.numFrames);
+
+    // Where the two were put, kept; the pitch of the longer of them.
+    NoteEdit edit;
+    edit.pitchShift = a.length >= b.length ? editA.pitchShift : editB.pitchShift;
+    edit.timeShift = placedFrom - joined.start;
+    edit.stretch = (placedTo - placedFrom) / joined.length;
+
+    noteMap->notes[static_cast<size_t>(index)] = joined;
+    noteMap->notes.erase(noteMap->notes.begin() + index + 1);
+    edits[static_cast<size_t>(index)] = edit;
+    edits.erase(edits.begin() + index + 1);
+    selection = { index };
+    commitSnapshot(before, TRANS("Join notes"));
+    return true;
+}
+
+void NoteEditorView::setTool(Tool newTool)
+{
+    tool = newTool;
+    refreshButtons();
+    repaint();
+}
+
+void NoteEditorView::setGrid(double beats)
+{
+    gridBeats = juce::jmax(0.0, beats);
+    gridButton.setButtonText(gridBeats <= 0.0 ? TRANS("Off") : "1/" + juce::String(juce::roundToInt(4.0 / gridBeats)));
+    resized();
+    repaint();
+}
+
+void NoteEditorView::setTempoSource(std::function<double()> tempo)
+{
+    tempoSource = std::move(tempo);
+    repaint();
+}
+
+double NoteEditorView::gridSamples() const
+{
+    if (gridBeats <= 0.0 || noteMap == nullptr)
+        return 0.0;
+
+    const auto bpm = tempoSource ? tempoSource() : 120.0;
+    return gridBeats * 60.0 / juce::jlimit(20.0, 999.0, bpm > 0.0 ? bpm : 120.0) * noteMap->sampleRate;
+}
+
+double NoteEditorView::snapToGrid(double sample) const
+{
+    const auto step = gridSamples();
+    return step > 0.0 ? std::round(sample / step) * step : sample;
 }
 
 juce::String NoteEditorView::shiftText(double semitones)
@@ -475,6 +771,9 @@ void NoteEditorView::refreshButtons()
                                                                  [] (const NoteMap::Note& note) { return note.isPitched(); }));
     undoButton.setEnabled(canUndo());
     redoButton.setEnabled(canRedo());
+    mainToolButton.setOn(tool == Tool::main);
+    timingToolButton.setOn(tool == Tool::timing);
+    separationToolButton.setOn(tool == Tool::separation);
 
     auto pitchedSelected = false;
 
@@ -852,9 +1151,7 @@ void NoteEditorView::paint(juce::Graphics& g)
 
             for (int i = 0; i < static_cast<int>(noteMap->notes.size()); ++i)
             {
-                const auto& note = noteMap->notes[static_cast<size_t>(i)];
-
-                if (xAtSample(note.end()) >= grid.getX() - 2 && xAtSample(note.start) <= grid.getRight() + 2)
+                if (xAtSample(getPlacedEnd(i)) >= grid.getX() - 2 && xAtSample(getPlacedStart(i)) <= grid.getRight() + 2)
                     drawNote(g, i);
             }
         }
@@ -1032,7 +1329,14 @@ void NoteEditorView::drawGrid(juce::Graphics& g) const
     if (noteMap == nullptr)
         return;
 
-    // Time lines, on the ruler's steps.
+    // Time lines: the grid's when there is one and its lines are far enough
+    // apart to see, the ruler's steps otherwise.
+    if (gridSamples() > 0.0 && gridSamples() / samplesPerPixel >= 5.0)
+    {
+        drawTimeGrid(g);
+    }
+    else
+    {
     const auto rate = noteMap->sampleRate;
     const auto step = rulerStepSeconds();
     const auto minor = step / 4.0;
@@ -1043,6 +1347,7 @@ void NoteEditorView::drawGrid(juce::Graphics& g) const
         const auto major = std::abs(std::remainder(seconds, step)) < minor * 0.01;
         g.setColour(major ? gridMajor : gridMinor);
         g.fillRect(static_cast<float>(xAtSample(seconds * rate)), static_cast<float>(grid.getY()), 1.0f, static_cast<float>(grid.getHeight()));
+    }
     }
 
     // Outside the part that was read, dimmed.
@@ -1057,15 +1362,34 @@ void NoteEditorView::drawGrid(juce::Graphics& g) const
         g.fillRect(juce::Rectangle<double>(readTo, grid.getY(), grid.getRight() - readTo, grid.getHeight()).toFloat());
 }
 
-void NoteEditorView::buildNoteShape(int index, double shift, juce::Path& outline, juce::Path& curve) const
+void NoteEditorView::drawTimeGrid(juce::Graphics& g) const
+{
+    const auto grid = getGridArea();
+    const auto step = gridSamples();
+    const auto perBeat = juce::jmax(1, juce::roundToInt(1.0 / juce::jmin(1.0, gridBeats)));
+    const auto end = viewStart + getVisibleLength();
+
+    for (auto line = static_cast<juce::int64>(std::floor(viewStart / step)); line * step <= end + step; ++line)
+    {
+        // Every beat stronger than the lines between, every bar (of four) strongest.
+        const auto beat = line % perBeat == 0;
+        const auto bar = beat && (line / perBeat) % 4 == 0;
+        g.setColour(bar ? laneLineC.brighter(0.2f) : beat ? gridMajor : gridMinor);
+        g.fillRect(static_cast<float>(xAtSample(static_cast<double>(line) * step)), static_cast<float>(grid.getY()), 1.0f,
+                   static_cast<float>(grid.getHeight()));
+    }
+}
+
+void NoteEditorView::buildNoteShape(int index, const NoteEdit& edit, juce::Path& outline, juce::Path& curve) const
 {
     const auto& note = noteMap->notes[static_cast<size_t>(index)];
     const auto& track = noteMap->track;
-    const auto moved = static_cast<float>(shift);
+    const auto moved = static_cast<float>(edit.pitchShift);
     const auto centre = yAtPitch(note.isPitched() ? note.pitch + moved : percussionPitch());
     const auto height = 13.0f + 5.0f * note.level;
-    const auto left = static_cast<float>(xAtSample(note.start));
-    const auto right = juce::jmax(left + 3.0f, static_cast<float>(xAtSample(note.end())) - 2.0f);
+    const auto placedStart = NoteRender::placedStart(note, edit);
+    const auto left = static_cast<float>(xAtSample(placedStart));
+    const auto right = juce::jmax(left + 3.0f, static_cast<float>(xAtSample(NoteRender::placedEnd(note, edit))) - 2.0f);
     const auto width = right - left;
     const auto lastFrame = juce::jmin(track.size(), note.firstFrame + note.numFrames) - 1;
 
@@ -1109,7 +1433,7 @@ void NoteEditorView::buildNoteShape(int index, double shift, juce::Path& outline
     // The pitch as sung, frame by frame, broken where nothing was pitched:
     // inside the blob, as the design draws it, so a deep vibrato or one wild
     // frame never runs across the lanes around it.
-    const auto pixelsPerFrame = track.frameSamples / samplesPerPixel;
+    const auto pixelsPerFrame = track.frameSamples * edit.stretch / samplesPerPixel;
     const auto stride = juce::jmax(1, static_cast<int>(1.0 / juce::jmax(1.0e-6, pixelsPerFrame)));
     auto drawing = false;
     const auto reach = height * 0.5f - 1.5f;
@@ -1124,7 +1448,7 @@ void NoteEditorView::buildNoteShape(int index, double shift, juce::Path& outline
             continue;
         }
 
-        const auto x = juce::jlimit(left, right, static_cast<float>(xAtSample(noteMap->timeOfFrame(f) + track.frameSamples * 0.5)));
+        const auto x = juce::jlimit(left, right, static_cast<float>(xAtSample(placedStart + (noteMap->timeOfFrame(f) + track.frameSamples * 0.5 - note.start) * edit.stretch)));
         const auto y = juce::jlimit(centre - reach, centre + reach, yAtPitch(pitch + moved));
 
         if (! drawing)
@@ -1144,8 +1468,8 @@ juce::Rectangle<float> NoteEditorView::getNoteArea(int index) const
     const auto& note = noteMap->notes[static_cast<size_t>(index)];
     const auto centre = yAtPitch(note.isPitched() ? getShownPitch(index) : percussionPitch());
     const auto height = 13.0f + 5.0f * note.level;
-    const auto left = static_cast<float>(xAtSample(note.start));
-    const auto right = juce::jmax(left + 3.0f, static_cast<float>(xAtSample(note.end())) - 2.0f);
+    const auto left = static_cast<float>(xAtSample(getPlacedStart(index)));
+    const auto right = juce::jmax(left + 3.0f, static_cast<float>(xAtSample(getPlacedEnd(index))) - 2.0f);
     return { left, centre - height * 0.5f, right - left, height };
 }
 
@@ -1161,7 +1485,7 @@ int NoteEditorView::getNoteAt(juce::Point<int> position) const
 
     for (int i = 0; i < static_cast<int>(noteMap->notes.size()); ++i)
     {
-        const auto area = getNoteArea(i).expanded(2.0f, 3.0f);
+        const auto area = getNoteArea(i).expanded(6.0f, 3.0f);
 
         if (! area.contains(position.toFloat()))
             continue;
@@ -1185,14 +1509,15 @@ void NoteEditorView::drawNote(juce::Graphics& g, int index) const
     const auto hovered = index == hoveredNote;
     const auto area = getNoteArea(index);
     juce::Path outline, curve;
-    buildNoteShape(index, shiftOf(index), outline, curve);
-    const auto dragging = drag == Drag::pitch && dragMoved && selected;
+    buildNoteShape(index, editOf(index), outline, curve);
+    const auto carrying = (drag == Drag::pitch || drag == Drag::time || drag == Drag::start || drag == Drag::end) && dragMoved;
+    const auto dragging = carrying && (selected || index == dragNote);
 
     // Where it was before this drag, as an outline: what letting go leaves behind.
-    if (dragging && index < static_cast<int>(editsBeforeDrag.size()))
+    if (dragging && index < static_cast<int>(editsBeforeDrag.size()) && editsBeforeDrag[static_cast<size_t>(index)] != editOf(index))
     {
         juce::Path ghost, ghostCurve;
-        buildNoteShape(index, editsBeforeDrag[static_cast<size_t>(index)].pitchShift, ghost, ghostCurve);
+        buildNoteShape(index, editsBeforeDrag[static_cast<size_t>(index)], ghost, ghostCurve);
         const float dashes[] { 3.0f, 3.0f };
         juce::Path dashed;
         juce::PathStrokeType(1.0f).createDashedStroke(dashed, ghost, dashes, 2);
@@ -1215,18 +1540,8 @@ void NoteEditorView::drawNote(juce::Graphics& g, int index) const
     g.setColour(selected ? Style::accent().withMultipliedBrightness(0.35f) : blobCurve);
     g.strokePath(curve, juce::PathStrokeType(1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-    if (! note.isPitched())
-        return;
-
-    const auto pitch = getShownPitch(index);
-    const auto cents = (pitch - std::round(pitch)) * 100.0f;
-
-    if (dragging && index == dragNote)
+    const auto drawTip = [&] (const juce::String& text)
     {
-        // From where to where, while it is carried.
-        const auto from = note.pitch + static_cast<float>(editsBeforeDrag[static_cast<size_t>(index)].pitchShift);
-        const auto arrow = juce::String::fromUTF8(" \xe2\x86\x92 ");
-        const auto text = noteName(juce::roundToInt(from)) + arrow + noteName(juce::roundToInt(pitch)) + dot + shiftText(dragShift);
         const auto font = Style::mono(10.0f, 500);
         const auto width = juce::GlyphArrangement::getStringWidth(font, text) + 14.0f;
         const auto tip = juce::Rectangle<float>(area.getX(), area.getY() - 23.0f, width, 19.0f);
@@ -1237,10 +1552,51 @@ void NoteEditorView::drawNote(juce::Graphics& g, int index) const
         g.setColour(Style::text());
         g.setFont(font);
         g.drawText(text, tip, juce::Justification::centred, false);
-    }
-    else if (selected)
+    };
+
+    // Where the separation tool would cut it.
+    if (tool == Tool::separation && hovered && area.expanded(0.0f, 4.0f).contains(pointer.toFloat())
+        && getSeparationAt(pointer) < 0)
     {
-        // Its name and how far off, above it.
+        g.setColour(Style::accent());
+        g.fillRect(static_cast<float>(pointer.x), area.getY() - 4.0f, 1.5f, area.getHeight() + 8.0f);
+    }
+
+    // How far in time, while it is carried.
+    if (dragging && index == dragNote && drag != Drag::pitch && index < static_cast<int>(editsBeforeDrag.size()))
+    {
+        const auto rate = noteMap->sampleRate;
+        const auto& was = editsBeforeDrag[static_cast<size_t>(index)];
+
+        if (drag == Drag::time)
+        {
+            const auto moved = (editOf(index).timeShift - was.timeShift) / rate;
+            drawTip((moved >= 0.0 ? juce::String("+") : minus) + juce::String(std::abs(moved), 3) + " s");
+        }
+        else
+        {
+            const auto length = (getPlacedEnd(index) - getPlacedStart(index)) / rate;
+            drawTip(juce::String(length, 2) + " s" + dot + juce::String::fromUTF8("\xc3\x97") + juce::String(editOf(index).stretch, 2));
+        }
+    }
+
+    if (! note.isPitched())
+        return;
+
+    const auto pitch = getShownPitch(index);
+    const auto cents = (pitch - std::round(pitch)) * 100.0f;
+
+    if (dragging && index == dragNote && drag == Drag::pitch)
+    {
+        // From where to where, while it is carried.
+        const auto from = note.pitch + static_cast<float>(editsBeforeDrag[static_cast<size_t>(index)].pitchShift);
+        const auto arrow = juce::String::fromUTF8(" \xe2\x86\x92 ");
+        drawTip(noteName(juce::roundToInt(from)) + arrow + noteName(juce::roundToInt(pitch)) + dot + shiftText(dragShift));
+    }
+    else if (selected && ! (dragging && index == dragNote))
+    {
+        // Its name and how far off, above it - not while a time drag's own
+        // tip is there.
         const auto text = noteName(juce::roundToInt(pitch)) + " " + centsText(pitch);
         const auto font = Style::mono(10.0f, 500);
         const auto width = juce::GlyphArrangement::getStringWidth(font, text) + 12.0f;
@@ -1465,8 +1821,10 @@ void NoteEditorView::drawInspector(juce::Graphics& g) const
 
         if (note != nullptr)
         {
-            g.drawText(formatTime(note->start / noteMap->sampleRate), start.withTrimmedTop(3), juce::Justification::centredLeft, false);
-            g.drawText(juce::String(note->length / noteMap->sampleRate, 2) + " s", row.withTrimmedTop(3), juce::Justification::centredLeft, false);
+            const auto index = selection.front();
+            g.drawText(formatTime(getPlacedStart(index) / noteMap->sampleRate), start.withTrimmedTop(3), juce::Justification::centredLeft, false);
+            g.drawText(juce::String((getPlacedEnd(index) - getPlacedStart(index)) / noteMap->sampleRate, 2) + " s", row.withTrimmedTop(3),
+                       juce::Justification::centredLeft, false);
         }
         else
         {
@@ -1486,25 +1844,100 @@ void NoteEditorView::drawFooter(juce::Graphics& g) const
     bar = bar.reduced(16, 0);
     g.setColour(keyLabel);
     g.setFont(Style::sans(10.0f));
-    const auto hints = TRANS("Drag pitch") + dot + TRANS("Alt free") + dot + TRANS("Double-click snap") + dot + TRANS("Ctrl+wheel zoom")
-                     + dot + TRANS("Space play");
+    const auto hints = tool == Tool::separation ? TRANS("Click split") + dot + TRANS("Double-click between notes join") + dot + TRANS("Space play")
+                     : tool == Tool::timing ? TRANS("Drag time") + dot + TRANS("Drag ends length") + dot + TRANS("Alt free") + dot + TRANS("Space play")
+                     : TRANS("Drag pitch or time") + dot + TRANS("Ends length") + dot + TRANS("Alt free") + dot + TRANS("Double-click snap")
+                           + dot + TRANS("Space play");
     const auto hintsWidth = juce::roundToInt(juce::GlyphArrangement::getStringWidth(Style::sans(10.0f), hints)) + 4;
     g.drawText(hints, bar.removeFromRight(hintsWidth), juce::Justification::centredRight, false);
     g.drawText(getStatusText(), bar, juce::Justification::centredLeft, true);
 }
 
 //==============================================================================
+NoteEditorView::Grip NoteEditorView::getGripAt(int index, juce::Point<int> position) const
+{
+    const auto area = getNoteArea(index);
+
+    if (area.isEmpty() || ! area.expanded(6.0f, 3.0f).contains(position.toFloat()))
+        return Grip::none;
+
+    // Its ends, where its length is taken hold of - only on a note wide
+    // enough to have a middle left to drag by.
+    if (area.getWidth() >= 16.0f)
+    {
+        if (static_cast<float>(position.x) <= area.getX() + 4.0f)
+            return Grip::start;
+
+        if (static_cast<float>(position.x) >= area.getRight() - 4.0f)
+            return Grip::end;
+    }
+
+    return Grip::body;
+}
+
+int NoteEditorView::getSeparationAt(juce::Point<int> position) const
+{
+    if (noteMap == nullptr || ! getGridArea().contains(position))
+        return -1;
+
+    // Two notes close enough to be one: no more than a short consonant apart.
+    const auto widest = 0.15 * noteMap->sampleRate;
+
+    for (int i = 0; i + 1 < static_cast<int>(noteMap->notes.size()); ++i)
+    {
+        const auto end = getPlacedEnd(i);
+        const auto next = getPlacedStart(i + 1);
+
+        if (next - end > widest)
+            continue;
+
+        if (position.x < xAtSample(end) - 5.0 || position.x > xAtSample(next) + 5.0)
+            continue;
+
+        const auto a = getNoteArea(i);
+        const auto b = getNoteArea(i + 1);
+
+        if (position.y >= juce::jmin(a.getY(), b.getY()) - 4.0f && position.y <= juce::jmax(a.getBottom(), b.getBottom()) + 4.0f)
+            return i;
+    }
+
+    return -1;
+}
+
 void NoteEditorView::mouseMove(const juce::MouseEvent& event)
 {
     const auto note = getNoteAt(event.getPosition());
+    const auto moved = pointer != event.getPosition();
+    pointer = event.getPosition();
 
-    if (note != hoveredNote)
+    // What a press would take hold of, as the pointer says.
+    auto cursor = juce::MouseCursor::NormalCursor;
+
+    if (tool == Tool::separation)
+    {
+        if (getSeparationAt(pointer) >= 0)
+            cursor = juce::MouseCursor::PointingHandCursor;
+        else if (note >= 0)
+            cursor = juce::MouseCursor::IBeamCursor;
+    }
+    else if (note >= 0)
+    {
+        const auto grip = getGripAt(note, pointer);
+
+        if (grip == Grip::start || grip == Grip::end)
+            cursor = juce::MouseCursor::LeftRightResizeCursor;
+        else if (tool == Tool::timing)
+            cursor = juce::MouseCursor::DraggingHandCursor;
+    }
+
+    setMouseCursor(cursor);
+
+    if (note != hoveredNote || (tool == Tool::separation && moved))
     {
         hoveredNote = note;
         repaint(getGridArea());
     }
 }
-
 void NoteEditorView::mouseExit(const juce::MouseEvent&)
 {
     if (hoveredNote >= 0)
@@ -1542,6 +1975,16 @@ void NoteEditorView::mouseDown(const juce::MouseEvent& event)
     const auto note = getNoteAt(event.getPosition());
     const auto adding = event.mods.isShiftDown() || event.mods.isCtrlDown() || event.mods.isCommandDown();
 
+    // The separation tool cuts where it is pressed - except on a boundary,
+    // which a double-click joins.
+    if (tool == Tool::separation)
+    {
+        if (note >= 0 && getSeparationAt(event.getPosition()) < 0)
+            splitNote(note, sampleAtX(event.x));
+
+        return;
+    }
+
     if (note < 0)
     {
         if (! adding)
@@ -1571,11 +2014,16 @@ void NoteEditorView::mouseDown(const juce::MouseEvent& event)
         setSelection({ note });
     }
 
-    // Taken hold of: up or down moves its pitch, and the others selected with it.
-    if (std::binary_search(selection.begin(), selection.end(), note) && noteMap->notes[static_cast<size_t>(note)].isPitched())
+    // Taken hold of: by an end for its length; otherwise sideways for its
+    // time and - with the Main tool - up or down for its pitch, the others
+    // selected going with it.
+    if (std::binary_search(selection.begin(), selection.end(), note))
     {
-        drag = Drag::pitch;
+        const auto grip = getGripAt(note, event.getPosition());
+        drag = grip == Grip::start ? Drag::start : grip == Grip::end ? Drag::end
+             : tool == Tool::timing ? Drag::time : Drag::undecided;
         dragNote = note;
+        dragStartX = event.x;
         dragStartY = event.y;
         dragMoved = false;
         dragShift = 0.0;
@@ -1591,43 +2039,85 @@ void NoteEditorView::mouseDrag(const juce::MouseEvent& event)
         return;
     }
 
-    if (drag != Drag::pitch || noteMap == nullptr)
+    if (drag == Drag::none || noteMap == nullptr || dragNote < 0 || dragNote >= static_cast<int>(edits.size()))
         return;
 
+    const auto dx = event.x - dragStartX;
+    const auto dy = event.y - dragStartY;
+
     // A few pixels before it counts: a click that wobbles is still a click.
-    if (! dragMoved && std::abs(event.y - dragStartY) < 4)
+    if (! dragMoved && juce::jmax(std::abs(dx), std::abs(dy)) < 4)
         return;
+
+    // The Main tool goes the way the drag started, and stays that way.
+    if (drag == Drag::undecided)
+    {
+        if (std::abs(dy) > std::abs(dx))
+            drag = noteMap->notes[static_cast<size_t>(dragNote)].isPitched() ? Drag::pitch : Drag::none;
+        else
+            drag = Drag::time;
+
+        if (drag == Drag::none)
+            return;
+    }
 
     dragMoved = true;
     narrowOnRelease = false;
-    const auto raw = (dragStartY - event.y) / static_cast<double>(laneHeight());
-    const auto from = noteMap->notes[static_cast<size_t>(dragNote)].pitch
-                    + static_cast<float>(editsBeforeDrag[static_cast<size_t>(dragNote)].pitchShift);
-    dragShift = snappedShift(from, raw, event.mods.isAltDown());
+    const auto free = event.mods.isAltDown();
+    const auto raw = dx * samplesPerPixel;
+    const auto& grabbed = noteMap->notes[static_cast<size_t>(dragNote)];
     edits = editsBeforeDrag;
 
-    for (const auto index : selection)
-        if (noteMap->notes[static_cast<size_t>(index)].isPitched())
-            edits[static_cast<size_t>(index)].pitchShift += dragShift;
+    if (drag == Drag::pitch)
+    {
+        const auto from = grabbed.pitch + static_cast<float>(editsBeforeDrag[static_cast<size_t>(dragNote)].pitchShift);
+        dragShift = snappedShift(from, (dragStartY - event.y) / static_cast<double>(laneHeight()), free);
+
+        for (const auto index : selection)
+            if (noteMap->notes[static_cast<size_t>(index)].isPitched())
+                edits[static_cast<size_t>(index)].pitchShift += dragShift;
+    }
+    else if (drag == Drag::time)
+    {
+        // The grabbed note's start onto the grid; the others the same distance.
+        const auto start = NoteRender::placedStart(grabbed, editsBeforeDrag[static_cast<size_t>(dragNote)]);
+        const auto target = free ? start + raw : snapToGrid(start + raw);
+        const auto delta = std::round(movableRange(selection, editsBeforeDrag).clipValue(target - start));
+
+        for (const auto index : selection)
+            edits[static_cast<size_t>(index)].timeShift += delta;
+    }
+    else if (drag == Drag::end)
+    {
+        const auto end = NoteRender::placedEnd(grabbed, editsBeforeDrag[static_cast<size_t>(dragNote)]) + raw;
+        edits[static_cast<size_t>(dragNote)] = withEnd(dragNote, editsBeforeDrag, free ? end : snapToGrid(end));
+    }
+    else if (drag == Drag::start)
+    {
+        const auto start = NoteRender::placedStart(grabbed, editsBeforeDrag[static_cast<size_t>(dragNote)]) + raw;
+        edits[static_cast<size_t>(dragNote)] = withStart(dragNote, editsBeforeDrag, free ? start : snapToGrid(start));
+    }
 
     repaint();
 }
-
 void NoteEditorView::mouseUp(const juce::MouseEvent& event)
 {
     const auto was = drag;
     drag = Drag::none;
 
-    if (was == Drag::pitch && dragMoved)
+    if (dragMoved && (was == Drag::pitch || was == Drag::time || was == Drag::start || was == Drag::end))
     {
         // Only now does the audio follow: rendering on every pixel of a drag
         // would make the drag itself stutter.
-        commitEdits(std::move(editsBeforeDrag), TRANS("Move pitch"));
+        dragMoved = false;
+        commitEdits(std::move(editsBeforeDrag), was == Drag::pitch ? TRANS("Move pitch")
+                                                : was == Drag::time ? TRANS("Move time") : TRANS("Note length"));
         editsBeforeDrag.clear();
         repaint();
         return;
     }
 
+    dragMoved = false;
     editsBeforeDrag.clear();
 
     if (narrowOnRelease)
@@ -1638,18 +2128,27 @@ void NoteEditorView::mouseUp(const juce::MouseEvent& event)
             setSelection({ note });
     }
 }
-
 void NoteEditorView::mouseDoubleClick(const juce::MouseEvent& event)
 {
+    if (noteMap == nullptr)
+        return;
+
+    if (tool == Tool::separation)
+    {
+        if (const auto boundary = getSeparationAt(event.getPosition()); boundary >= 0)
+            joinNotes(boundary);
+
+        return;
+    }
+
     const auto note = getNoteAt(event.getPosition());
 
-    if (noteMap == nullptr || note < 0)
+    if (tool != Tool::main || note < 0)
         return;
 
     // The note double-clicked, and the others selected with it.
     snapNotesToPitch(std::binary_search(selection.begin(), selection.end(), note) ? selection : std::vector<int> { note });
 }
-
 void NoteEditorView::moveViewToOverview(int x)
 {
     if (noteMap == nullptr)
@@ -1708,10 +2207,11 @@ bool NoteEditorView::keyPressed(const juce::KeyPress& key)
     if (key == juce::KeyPress::escapeKey)
     {
         // A drag under way goes back where it started; otherwise the selection goes.
-        if (drag == Drag::pitch && dragMoved)
+        if ((drag == Drag::pitch || drag == Drag::time || drag == Drag::start || drag == Drag::end) && dragMoved)
         {
             edits = editsBeforeDrag;
             drag = Drag::none;
+            dragMoved = false;
             repaint();
             return true;
         }
@@ -1731,7 +2231,7 @@ bool NoteEditorView::keyPressed(const juce::KeyPress& key)
         {
             next = 0;
 
-            while (next < count && noteMap->notes[static_cast<size_t>(next)].end() < viewStart)
+            while (next < count && getPlacedEnd(next) < viewStart)
                 ++next;
         }
 
@@ -1739,9 +2239,9 @@ bool NoteEditorView::keyPressed(const juce::KeyPress& key)
         setSelection({ next });
         const auto& note = noteMap->notes[static_cast<size_t>(next)];
 
-        if (note.start < viewStart || note.end() > viewStart + getVisibleLength())
+        if (getPlacedStart(next) < viewStart || getPlacedEnd(next) > viewStart + getVisibleLength())
         {
-            viewStart = note.start - getVisibleLength() * 0.2;
+            viewStart = getPlacedStart(next) - getVisibleLength() * 0.2;
             clampView();
         }
 
@@ -1770,6 +2270,12 @@ bool NoteEditorView::keyPressed(const juce::KeyPress& key)
     {
         const auto step = key.getModifiers().isAltDown() ? 0.01 : 1.0;
         shiftNotes(selection, key.getKeyCode() == juce::KeyPress::upKey ? step : -step);
+        return true;
+    }
+
+    if (! command && ! key.getModifiers().isAltDown() && (keyCode == '1' || keyCode == '5' || keyCode == '6'))
+    {
+        setTool(keyCode == '1' ? Tool::main : keyCode == '5' ? Tool::timing : Tool::separation);
         return true;
     }
 
@@ -1816,7 +2322,7 @@ void NoteEditorView::togglePlayback()
     auto to = noteMap->firstSample + noteMap->numSamples;
 
     if (! selection.empty())
-        from = static_cast<int>(noteMap->notes[static_cast<size_t>(selection.front())].start);
+        from = static_cast<int>(getPlacedStart(selection.front()));
 
     playCallback(from, to, false);
     playheadTimer.startTimerHz(30);
@@ -1873,12 +2379,14 @@ void NoteEditorView::buttonClicked(juce::Button* button)
     {
         if (playCallback && noteMap != nullptr && ! selection.empty())
         {
-            const auto& first = noteMap->notes[static_cast<size_t>(selection.front())];
-            const auto& last = noteMap->notes[static_cast<size_t>(selection.back())];
-            playCallback(static_cast<int>(first.start), static_cast<int>(last.end()), true);
+            playCallback(static_cast<int>(getPlacedStart(selection.front())), static_cast<int>(getPlacedEnd(selection.back())), true);
             playheadTimer.startTimerHz(30);
         }
     }
+    else if (button == &mainToolButton) setTool(Tool::main);
+    else if (button == &timingToolButton) setTool(Tool::timing);
+    else if (button == &separationToolButton) setTool(Tool::separation);
+    else if (button == &gridButton) showGridMenu();
     else if (button == &undoButton) undo();
     else if (button == &redoButton) redo();
     else if (button == &snapToNoteButton) snapNotesToPitch(selection);
@@ -1935,6 +2443,25 @@ void NoteEditorView::showKeyMenu()
             self->setKey(-1, false);
         else
             self->setKey(result % 100, result >= 200);
+    });
+}
+
+void NoteEditorView::showGridMenu()
+{
+    juce::PopupMenu menu;
+    const auto bpm = tempoSource ? tempoSource() : 120.0;
+    menu.addSectionHeader(TRANS("Time grid at ") + juce::String(bpm, 1) + " BPM");
+    const double beats[] { 0.0, 1.0, 0.5, 0.25, 0.125 };
+
+    for (int i = 0; i < 5; ++i)
+        menu.addItem(i + 1, i == 0 ? TRANS("Off") : "1/" + juce::String(juce::roundToInt(4.0 / beats[i])), true,
+                     std::abs(gridBeats - beats[i]) < 1.0e-9);
+
+    juce::Component::SafePointer<NoteEditorView> self(this);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&gridButton), [self, beats] (int result)
+    {
+        if (self != nullptr && result > 0)
+            self->setGrid(beats[result - 1]);
     });
 }
 

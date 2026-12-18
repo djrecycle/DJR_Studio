@@ -71,6 +71,7 @@ namespace
             // The note edits live in the plugin: closing this window, or
             // saving the project, keeps them.
             view.setNoteSession(processor.getNoteSession());
+            view.setNoteTempoSource([this] { return processor.getHostTempo(); });
 
             view.setBeforeEditCallback([this] (const juce::String& name) { processor.pushUndo(name); });
 
@@ -353,6 +354,12 @@ bool AudioEditorProcessor::isWaitingForTrigger() const noexcept
 void AudioEditorProcessor::setTransport(const Transport* newTransport) noexcept
 {
     transport.store(newTransport, std::memory_order_release);
+}
+
+double AudioEditorProcessor::getHostTempo() const noexcept
+{
+    const auto* current = transport.load(std::memory_order_acquire);
+    return current != nullptr && current->getTempoBpm() > 0.0 ? current->getTempoBpm() : 120.0;
 }
 
 void AudioEditorProcessor::setMarksProvider(std::function<std::unique_ptr<juce::XmlElement>()> provider)
@@ -1409,7 +1416,7 @@ void AudioEditorProcessor::restoreNoteSession(const juce::XmlElement& saved)
     noteSession->clear();
     noteSession->restoreFromXml(saved);
 
-    if (noteSession->savedEdits.empty() || noteSession->firstSample + noteSession->numSamples > audio->getNumSamples())
+    if (! noteSession->hasSavedEdits() || noteSession->firstSample + noteSession->numSamples > audio->getNumSamples())
     {
         noteSession->clear();
         return;

@@ -182,6 +182,8 @@ public:
     /** Lets "on play" see the app's transport. Read on the audio thread, so
         it is a pointer swapped atomically; the transport must outlive this. */
     void setTransport(const Transport* newTransport) noexcept;
+    /** The app's tempo, for the note editor's time grid; 120 with no app. */
+    double getHostTempo() const noexcept;
     /** The detectors' findings (beats, chords, tempo, key, pitch) belong to the
         audio, so they are kept here with it and written into the project: the
         window that drew them may be closed, or the app, by the time they are
