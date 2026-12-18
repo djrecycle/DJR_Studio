@@ -137,10 +137,41 @@ namespace
         return rate / (440.0 * std::pow(2.0, (pitch - 69.0) / 12.0));
     }
 
+    /** A note whose pitch was changed: where it was sung, and by how much
+        at each of its frames - the same all through for a note only moved,
+        more and less for one whose wobble or wander was scaled. */
     struct EditedSpan
     {
         double start = 0.0, end = 0.0, shift = 0.0;
+        int firstFrame = 0;
+        std::vector<float> change;
+        double frameSamples = 0.0, firstFrameAt = 0.0;
+
+        double changeAt(double sample) const
+        {
+            if (change.empty() || frameSamples <= 0.0)
+                return shift;
+
+            // Between frame centres, in a straight line.
+            const auto position = (sample - firstFrameAt) / frameSamples - 0.5 - firstFrame;
+            const auto below = juce::jlimit(0, static_cast<int>(change.size()) - 1, static_cast<int>(std::floor(position)));
+            const auto above = juce::jmin(static_cast<int>(change.size()) - 1, below + 1);
+            const auto t = static_cast<float>(juce::jlimit(0.0, 1.0, position - below));
+            return change[static_cast<size_t>(below)] + (change[static_cast<size_t>(above)] - change[static_cast<size_t>(below)]) * t;
+        }
     };
+
+    /** How far into an edited note a source sample is: 1 inside, ramped to 0
+        just past its edges. */
+    double presence(const EditedSpan& span, double sample, double ramp)
+    {
+        if (sample < span.start - ramp * 0.5 || sample > span.end + ramp * 0.5)
+            return 0.0;
+
+        const auto in = juce::jlimit(0.0, 1.0, (sample - (span.start - ramp * 0.5)) / ramp);
+        const auto out = juce::jlimit(0.0, 1.0, ((span.end + ramp * 0.5) - sample) / ramp);
+        return juce::jmin(in, out);
+    }
 
     /** The shift at a source sample, semitones, ramped in and out at each
         edited note's edges. */
@@ -149,16 +180,21 @@ namespace
         auto shift = 0.0;
 
         for (const auto& span : spans)
-        {
-            if (sample < span.start - ramp * 0.5 || sample > span.end + ramp * 0.5)
-                continue;
-
-            const auto in = juce::jlimit(0.0, 1.0, (sample - (span.start - ramp * 0.5)) / ramp);
-            const auto out = juce::jlimit(0.0, 1.0, ((span.end + ramp * 0.5) - sample) / ramp);
-            shift += span.shift * juce::jmin(in, out);
-        }
+            if (const auto weight = presence(span, sample, ramp); weight > 0.0)
+                shift += span.changeAt(sample) * weight;
 
         return shift;
+    }
+
+    /** How much a source sample belongs to a note whose pitch was changed. */
+    double changedAt(const std::vector<EditedSpan>& spans, double sample, double ramp)
+    {
+        auto most = 0.0;
+
+        for (const auto& span : spans)
+            most = juce::jmax(most, presence(span, sample, ramp));
+
+        return most;
     }
 }
 
@@ -276,7 +312,30 @@ juce::AudioBuffer<float> NoteRender::render(const juce::AudioBuffer<float>& sour
 
     for (size_t i = 0; i < map.notes.size() && i < edits.size(); ++i)
         if (edits[i].changesPitch() && map.notes[i].isPitched())
-            edited.push_back({ map.notes[i].start, map.notes[i].end(), edits[i].pitchShift });
+        {
+            EditedSpan span;
+            span.start = map.notes[i].start;
+            span.end = map.notes[i].end();
+            span.shift = edits[i].pitchShift;
+            span.firstFrame = map.notes[i].firstFrame;
+            span.frameSamples = map.track.frameSamples;
+            span.firstFrameAt = map.firstSample + map.track.firstFrameSamples;
+
+            // Frame by frame only when the curve itself changes shape.
+            if (std::abs(edits[i].modulation - 1.0) >= 1.0e-6 || std::abs(edits[i].drift - 1.0) >= 1.0e-6)
+            {
+                const auto curve = pitchCurve(map, static_cast<int>(i), edits[i]);
+                span.change.resize(curve.size());
+
+                for (size_t f = 0; f < curve.size(); ++f)
+                {
+                    const auto sung = map.track.pitch[static_cast<size_t>(span.firstFrame) + f];
+                    span.change[f] = curve[f] >= 0.0f && sung >= 0.0f ? curve[f] - sung : static_cast<float>(span.shift);
+                }
+            }
+
+            edited.push_back(std::move(span));
+        }
 
     // What has to be made again, in the new timing: the moved notes where they
     // now are, and every stretch where the audio is not where it was.
@@ -460,7 +519,7 @@ juce::AudioBuffer<float> NoteRender::render(const juce::AudioBuffer<float>& sour
             if (i < 0 || i >= bufferLength)
                 continue;
 
-            const auto moved = juce::jmin(1.0, std::abs(shiftAt(edited, times.sourceAt(at), ramp)) / 0.05);
+            const auto moved = changedAt(edited, times.sourceAt(at), ramp);
             const auto edge = juce::jmin(1.0, (at - spanFrom) / blend, (spanTo - at) / blend);
             const auto mix = static_cast<float>(juce::jlimit(0.0, 1.0, juce::jmax(moved, timeGate(at)) * edge));
 
@@ -479,6 +538,54 @@ juce::AudioBuffer<float> NoteRender::render(const juce::AudioBuffer<float>& sour
     }
 
     return out;
+}
+
+std::vector<float> NoteRender::pitchCurve(const NoteMap& map, int noteIndex, const NoteEdit& edit)
+{
+    if (noteIndex < 0 || noteIndex >= static_cast<int>(map.notes.size()))
+        return {};
+
+    const auto& note = map.notes[static_cast<size_t>(noteIndex)];
+    const auto first = juce::jlimit(0, map.track.size(), note.firstFrame);
+    const auto count = juce::jlimit(0, map.track.size() - first, note.numFrames);
+    std::vector<float> curve(static_cast<size_t>(count), -1.0f);
+
+    if (count == 0 || ! note.isPitched())
+        return curve;
+
+    // The wander: the pitch over a fifth of a second either side, its own
+    // frames only, so a neighbour's pitch never leaks in.
+    const auto reach = juce::jmax(1, juce::roundToInt(0.1 * map.sampleRate / juce::jmax(1.0, map.track.frameSamples)));
+    const auto centre = note.pitch;
+
+    for (int f = 0; f < count; ++f)
+    {
+        const auto sung = map.track.pitch[static_cast<size_t>(first + f)];
+
+        if (sung < 0.0f)
+            continue;
+
+        auto sum = 0.0;
+        auto used = 0;
+
+        for (int k = juce::jmax(0, f - reach); k <= juce::jmin(count - 1, f + reach); ++k)
+        {
+            const auto pitch = map.track.pitch[static_cast<size_t>(first + k)];
+
+            if (pitch >= 0.0f)
+            {
+                sum += pitch;
+                ++used;
+            }
+        }
+
+        const auto smooth = used > 0 ? sum / used : sung;
+        const auto drift = smooth - centre;
+        const auto wobble = sung - smooth;
+        curve[static_cast<size_t>(f)] = static_cast<float>(centre + edit.pitchShift + drift * edit.drift + wobble * edit.modulation);
+    }
+
+    return curve;
 }
 
 double NoteRender::placedStart(const NoteMap::Note& note, const NoteEdit& edit)
@@ -588,6 +695,12 @@ std::unique_ptr<juce::XmlElement> NoteSession::toXml() const
             child->setAttribute("timeShift", edit.timeShift);
             child->setAttribute("stretch", edit.stretch);
         }
+
+        if (std::abs(edit.modulation - 1.0) >= 1.0e-6)
+            child->setAttribute("modulation", edit.modulation);
+
+        if (std::abs(edit.drift - 1.0) >= 1.0e-6)
+            child->setAttribute("drift", edit.drift);
     };
 
     if (map != nullptr)
@@ -638,6 +751,8 @@ void NoteSession::restoreFromXml(const juce::XmlElement& xml)
         edit.pitchShift = child->getDoubleAttribute("pitchShift");
         edit.timeShift = child->getDoubleAttribute("timeShift");
         edit.stretch = juce::jlimit(0.05, 20.0, child->getDoubleAttribute("stretch", 1.0));
+        edit.modulation = juce::jlimit(0.0, 2.0, child->getDoubleAttribute("modulation", 1.0));
+        edit.drift = juce::jlimit(0.0, 2.0, child->getDoubleAttribute("drift", 1.0));
 
         savedNotes.push_back(note);
         savedNoteEdits.push_back(edit);

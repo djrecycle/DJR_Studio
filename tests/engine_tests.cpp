@@ -3006,6 +3006,39 @@ int main()
                   "note separation: and undo again takes it away");
         }
 
+        // The pitch tool and the inspector.
+        editor.setTool(djr::NoteEditorView::Tool::pitch);
+        editor.setSelection({ 0 });
+        const auto toldBeforePitchTool = editsTold;
+        dragAcross(middleOf(), 0, -50, {});
+        check(std::abs(editor.getEdits()[0].modulation - 1.5) < 1.0e-6 && editsTold == toldBeforePitchTool + 1
+                  && std::abs(shown() - 69.1f) < 0.001f,
+              "pitch tool: dragged up fifty pixels, the note keeps half as much wobble again, its centre where it was");
+        dragAcross(middleOf(), 0, 150, juce::ModifierKeys::altModifier);
+        check(std::abs(editor.getEdits()[0].drift) < 1.0e-6 && std::abs(editor.getEdits()[0].modulation - 1.5) < 1.0e-6,
+              "pitch tool: Alt drags its drift instead, down to nothing and no further");
+        editor.mouseDoubleClick(mouse(middleOf(), {}));
+        check(std::abs(editor.getEdits()[0].modulation) < 1.0e-6 && std::abs(editor.getEdits()[0].drift) < 1.0e-6,
+              "pitch tool: a double-click straightens the note");
+
+        check(! editor.getParameterBar(0).isEmpty() && ! editor.getParameterBar(2).isEmpty(),
+              "inspector: the pitch rows are there to change");
+        click(editor.getParameterReset(1).getCentre(), {});
+        check(std::abs(editor.getEdits()[0].modulation - 1.0) < 1.0e-6 && std::abs(editor.getEdits()[0].drift) < 1.0e-6,
+              "inspector: a row's reset puts that one back as sung, and only that one");
+        const auto centreBar = editor.getParameterBar(0);
+        click(centreBar.getCentre(), {});
+        check(std::abs(shown() - 69.0f) < 0.001f, "inspector: Pitch center set in the middle puts the note on its semitone (got "
+                                                      + juce::String(shown(), 3) + ")");
+        click({ centreBar.getX() + centreBar.getWidth() * 3 / 4, centreBar.getCentreY() }, {});
+        check(std::abs(shown() - 69.25f) < 0.011f, "inspector: three quarters along is 25 cents sharp (got " + juce::String(shown(), 3) + ")");
+        click(editor.getParameterReset(0).getCentre(), {});
+        check(std::abs(shown() - 69.1f) < 0.001f, "inspector: and its reset puts the pitch back as sung");
+        editor.setParameter(1, 0.4);
+        check(std::abs(editor.getEdits()[0].modulation - 0.4) < 1.0e-6 && editor.canUndo(), "inspector: a value set is a step");
+        editor.mouseDoubleClick(mouse(editor.getParameterBar(1).getCentre(), {}));
+        check(std::abs(editor.getEdits()[0].modulation - 1.0) < 1.0e-6, "inspector: a double-click on a row resets it");
+
         editor.setTool(djr::NoteEditorView::Tool::main);
     }
 
@@ -3182,6 +3215,63 @@ int main()
                       + (stretchedNotes.size() < 2 ? juce::String("-") : juce::String(stretchedNotes[1].length / rate, 3)) + " s)");
             check(identical(stretched, voice, 0.0, 1.9), "note render: and the first note is untouched");
 
+            // The vibrato flattened, and widened, on the curve and in the sound.
+            const auto spreadOf = [] (const std::vector<float>& pitches, size_t trim)
+            {
+                auto lowest = 200.0f, highest = 0.0f;
+
+                for (size_t f = trim; f + trim < pitches.size(); ++f)
+                {
+                    if (pitches[f] >= 0.0f)
+                    {
+                        lowest = juce::jmin(lowest, pitches[f]);
+                        highest = juce::jmax(highest, pitches[f]);
+                    }
+                }
+
+                return highest - lowest;
+            };
+            const auto trackOf = [] (const djr::NoteMap& heard, int index)
+            {
+                const auto& note = heard.notes[static_cast<size_t>(index)];
+                return std::vector<float>(heard.track.pitch.begin() + note.firstFrame, heard.track.pitch.begin() + note.firstFrame + note.numFrames);
+            };
+
+            djr::NoteEdit flat, wide;
+            flat.modulation = 0.0;
+            wide.modulation = 2.0;
+            const auto sungSpread = spreadOf(trackOf(*map, 1), 15);
+            const auto asSung = djr::NoteRender::pitchCurve(*map, 1, {});
+            const auto flatSpread = spreadOf(djr::NoteRender::pitchCurve(*map, 1, flat), 15);
+            const auto wideSpread = spreadOf(djr::NoteRender::pitchCurve(*map, 1, wide), 15);
+            check(asSung.size() == trackOf(*map, 1).size() && std::abs(spreadOf(asSung, 15) - sungSpread) < 1.0e-4,
+                  "pitch curve: with nothing changed it is the pitch as sung");
+            check(flatSpread < 0.15f && wideSpread > sungSpread * 1.6f && wideSpread < sungSpread * 2.4f,
+                  "pitch curve: modulation 0 flattens the vibrato, 200 % doubles it (spread " + juce::String(sungSpread, 2) + " -> "
+                      + juce::String(flatSpread, 2) + " / " + juce::String(wideSpread, 2) + ")");
+
+            std::vector<djr::NoteEdit> straight(2);
+            straight[1].modulation = 0.0;
+            const auto straightened = djr::NoteRender::render(voice, *map, straight);
+            const auto straightMap = djr::analyseNotes(straightened, 0, length, rate, djr::NoteDetection::melodic);
+            const auto straightSpread = straightMap != nullptr && straightMap->notes.size() == 2 ? spreadOf(trackOf(*straightMap, 1), 15) : 9.0f;
+            check(straightMap != nullptr && straightMap->notes.size() == 2 && straightSpread < sungSpread * 0.4f
+                      && std::abs(straightMap->notes[1].pitch - map->notes[1].pitch) < 0.1f,
+                  "note render: the vibrato flattened is heard nearly flat, on the same note (spread " + juce::String(sungSpread, 2) + " -> "
+                      + juce::String(straightSpread, 2) + ")");
+            check(identical(straightened, voice, 0.0, 1.9), "note render: and the first note is untouched");
+
+            // Kept with a session, and read back.
+            djr::NoteSession saved;
+            saved.map = std::make_shared<const djr::NoteMap>(*map);
+            saved.edits = straight;
+            saved.edits[1].drift = 0.5;
+            djr::NoteSession back;
+            back.restoreFromXml(*saved.toXml());
+            check(back.savedNoteEdits.size() == 2 && std::abs(back.savedNoteEdits[1].modulation) < 1.0e-6
+                      && std::abs(back.savedNoteEdits[1].drift - 0.5) < 1.0e-6 && back.savedNoteEdits[0].isNeutral(),
+                  "note session: modulation and drift are saved with the notes");
+
             std::vector<djr::NoteEdit> both(2);
             both[0].pitchShift = 2.0;
             both[0].timeShift = std::round(-0.1 * rate);
@@ -3189,6 +3279,39 @@ int main()
             check(bothNotes.size() == 2 && std::abs(bothNotes[0].start - map->notes[0].start + 0.1 * rate) < 0.03 * rate
                       && std::abs(bothNotes[0].pitch - 59.0f) < 0.1f,
                   "note render: moved earlier and raised at once, the note is heard earlier, as B3");
+
+            // A note that wanders up most of a semitone as it is held: drift 0 holds it level.
+            juce::AudioBuffer<float> glide(1, length);
+            glide.clear();
+            auto glidePhase = 0.0;
+
+            for (int i = static_cast<int>(0.5 * rate); i < static_cast<int>(1.5 * rate); ++i)
+            {
+                const auto t = i / rate - 0.5;
+                glidePhase += juce::MathConstants<double>::twoPi * 440.0 * std::pow(2.0, (57.0 + 0.8 * t - 69.0) / 12.0) / rate;
+                const auto fade = juce::jmin(1.0, t / 0.02, (1.0 - t) / 0.02);
+                glide.setSample(0, i, static_cast<float>(0.3 * fade * (std::sin(glidePhase) + 0.5 * std::sin(2.0 * glidePhase))));
+            }
+
+            const auto glideMap = djr::analyseNotes(glide, 0, length, rate, djr::NoteDetection::melodic);
+
+            if (glideMap != nullptr && glideMap->notes.size() == 1)
+            {
+                djr::NoteEdit level;
+                level.drift = 0.0;
+                const auto sungRange = spreadOf(trackOf(*glideMap, 0), 15);
+                const auto levelRange = spreadOf(djr::NoteRender::pitchCurve(*glideMap, 0, level), 15);
+                const auto levelled = djr::NoteRender::render(glide, *glideMap, { level });
+                const auto heardLevel = djr::analyseNotes(levelled, 0, length, rate, djr::NoteDetection::melodic);
+                const auto heardRange = heardLevel != nullptr && heardLevel->notes.size() == 1 ? spreadOf(trackOf(*heardLevel, 0), 15) : 9.0f;
+                check(sungRange > 0.5f && levelRange < 0.2f && heardRange < 0.3f,
+                      "pitch drift: a note gliding up " + juce::String(sungRange, 2) + " semitones is held level with drift 0 (curve "
+                          + juce::String(levelRange, 2) + ", heard " + juce::String(heardRange, 2) + ")");
+            }
+            else
+            {
+                check(false, "pitch drift: the gliding note is read as one note");
+            }
 
             // The whole way: the Audio Editor's note editor, a note moved, the
             // clip, a window closed, a project saved and opened again.
