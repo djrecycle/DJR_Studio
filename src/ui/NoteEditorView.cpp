@@ -125,7 +125,7 @@ NoteEditorView::NoteEditorView()
     tip(loopButton, TRANS("Loop the selected notes"));
     tip(backButton, TRANS("Back to the waveform"));
     tip(mainToolButton, TRANS("Main tool: drag a note up or down for its pitch, sideways for its time, its ends for its length; double-click snaps it onto its note"), "1");
-    tip(pitchToolButton, TRANS("Pitch tool") + later, "2");
+    tip(pitchToolButton, TRANS("Pitch tool: drag a note up or down to widen or flatten its vibrato, Alt+drag for its slow drift; double-click straightens it"), "2");
     tip(formantToolButton, TRANS("Formant tool") + later, "3");
     tip(amplitudeToolButton, TRANS("Amplitude tool") + later, "4");
     tip(timingToolButton, TRANS("Timing tool: drag a note sideways to move it in time, or its ends to make it longer or shorter"), "5");
@@ -165,7 +165,7 @@ NoteEditorView::NoteEditorView()
     snapToNoteButton.setFilled(true);
 
     // There, as the design has them, but not offered until they do something.
-    for (auto* button : { &pitchToolButton, &formantToolButton, &amplitudeToolButton, &timingToolButton,
+    for (auto* button : { &formantToolButton, &amplitudeToolButton, &timingToolButton,
                           &separationToolButton, &sibilantToolButton, &correctPitchButton, &quantizeButton,
                           &levelingButton, &snapChordButton })
         button->setEnabled(false);
@@ -772,6 +772,7 @@ void NoteEditorView::refreshButtons()
     undoButton.setEnabled(canUndo());
     redoButton.setEnabled(canRedo());
     mainToolButton.setOn(tool == Tool::main);
+    pitchToolButton.setOn(tool == Tool::pitch);
     timingToolButton.setOn(tool == Tool::timing);
     separationToolButton.setOn(tool == Tool::separation);
 
@@ -1437,10 +1438,14 @@ void NoteEditorView::buildNoteShape(int index, const NoteEdit& edit, juce::Path&
     const auto stride = juce::jmax(1, static_cast<int>(1.0 / juce::jmax(1.0e-6, pixelsPerFrame)));
     auto drawing = false;
     const auto reach = height * 0.5f - 1.5f;
+    const auto reshaped = std::abs(edit.modulation - 1.0) >= 1.0e-6 || std::abs(edit.drift - 1.0) >= 1.0e-6;
+    const auto curveAsEdited = reshaped ? NoteRender::pitchCurve(*noteMap, index, edit) : std::vector<float> {};
 
     for (int f = note.firstFrame; f <= lastFrame; f += stride)
     {
-        const auto pitch = track.pitch[static_cast<size_t>(f)];
+        const auto relative = static_cast<size_t>(f - note.firstFrame);
+        const auto pitch = reshaped ? (relative < curveAsEdited.size() ? curveAsEdited[relative] - moved : -1.0f)
+                                    : track.pitch[static_cast<size_t>(f)];
 
         if (pitch < 0.0f)
         {
@@ -1510,7 +1515,8 @@ void NoteEditorView::drawNote(juce::Graphics& g, int index) const
     const auto area = getNoteArea(index);
     juce::Path outline, curve;
     buildNoteShape(index, editOf(index), outline, curve);
-    const auto carrying = (drag == Drag::pitch || drag == Drag::time || drag == Drag::start || drag == Drag::end) && dragMoved;
+    const auto carrying = (drag == Drag::pitch || drag == Drag::time || drag == Drag::start || drag == Drag::end
+                           || drag == Drag::modulation || drag == Drag::drift) && dragMoved;
     const auto dragging = carrying && (selected || index == dragNote);
 
     // Where it was before this drag, as an outline: what letting go leaves behind.
@@ -1562,13 +1568,18 @@ void NoteEditorView::drawNote(juce::Graphics& g, int index) const
         g.fillRect(static_cast<float>(pointer.x), area.getY() - 4.0f, 1.5f, area.getHeight() + 8.0f);
     }
 
-    // How far in time, while it is carried.
+    // How far in time, or how much of its wobble, while it is carried.
     if (dragging && index == dragNote && drag != Drag::pitch && index < static_cast<int>(editsBeforeDrag.size()))
     {
         const auto rate = noteMap->sampleRate;
         const auto& was = editsBeforeDrag[static_cast<size_t>(index)];
 
-        if (drag == Drag::time)
+        if (drag == Drag::modulation || drag == Drag::drift)
+        {
+            const auto value = drag == Drag::modulation ? editOf(index).modulation : editOf(index).drift;
+            drawTip((drag == Drag::modulation ? TRANS("Modulation ") : TRANS("Drift ")) + juce::String(juce::roundToInt(value * 100.0)) + " %");
+        }
+        else if (drag == Drag::time)
         {
             const auto moved = (editOf(index).timeShift - was.timeShift) / rate;
             drawTip((moved >= 0.0 ? juce::String("+") : minus) + juce::String(std::abs(moved), 3) + " s");
@@ -1702,6 +1713,112 @@ void NoteEditorView::drawOverview(juce::Graphics& g) const
     g.drawRoundedRectangle(window, 3.0f, 1.5f);
 }
 
+juce::Rectangle<int> NoteEditorView::getParameterRow(int row) const
+{
+    // Below the inspector's caption and the note's name: a row of 16 for the
+    // name and value, the bar under it, 35 a row.
+    const auto area = getInspectorArea().reduced(16, 16);
+    const auto top = area.getY() + 12 + 10 + 36 + 10 + row * 35;
+
+    if (row < 0 || row >= numParameters || top + 26 > keepButton.getY() - 60)
+        return {};
+
+    return { area.getX(), top, area.getWidth(), 25 };
+}
+
+juce::Rectangle<int> NoteEditorView::getParameterBar(int row) const
+{
+    const auto area = getParameterRow(row);
+    return area.isEmpty() ? area : juce::Rectangle<int>(area.getX(), area.getY() + 21, area.getWidth(), 4);
+}
+
+juce::Rectangle<int> NoteEditorView::getParameterReset(int row) const
+{
+    const auto area = getParameterRow(row);
+    return area.isEmpty() ? area : juce::Rectangle<int>(area.getRight() - 18, area.getY() - 1, 18, 18);
+}
+
+double NoteEditorView::parameterAtX(int row, int x) const
+{
+    const auto bar = getParameterBar(row);
+    const auto t = bar.getWidth() > 0 ? juce::jlimit(0.0, 1.0, (x - bar.getX()) / static_cast<double>(bar.getWidth())) : 0.5;
+
+    if (row == 0)
+        return std::round(t * 100.0 - 50.0);
+
+    // 100 % - as sung - in the middle, and caught there.
+    const auto value = std::round(t * 200.0) / 100.0;
+    return std::abs(value - 1.0) < 0.04 ? 1.0 : value;
+}
+
+void NoteEditorView::applyParameter(int row, double value, const std::vector<NoteEdit>& from)
+{
+    if (noteMap == nullptr || from.size() != edits.size())
+        return;
+
+    edits = from;
+
+    for (const auto index : selection)
+    {
+        const auto& note = noteMap->notes[static_cast<size_t>(index)];
+
+        if (! note.isPitched())
+            continue;
+
+        auto& edit = edits[static_cast<size_t>(index)];
+
+        if (row == 0)
+        {
+            // The same semitone, this many cents off it.
+            const auto semitone = std::round(note.pitch + from[static_cast<size_t>(index)].pitchShift);
+            edit.pitchShift = semitone + juce::jlimit(-50.0, 50.0, value) / 100.0 - note.pitch;
+        }
+        else if (row == 1)
+        {
+            edit.modulation = juce::jlimit(0.0, 2.0, value);
+        }
+        else if (row == 2)
+        {
+            edit.drift = juce::jlimit(0.0, 2.0, value);
+        }
+    }
+
+    refreshButtons();
+    repaint();
+}
+
+void NoteEditorView::setParameter(int row, double value)
+{
+    if (row < 0 || row >= editableParameters)
+        return;
+
+    auto before = edits;
+    applyParameter(row, value, before);
+    commitEdits(std::move(before), row == 0 ? TRANS("Pitch center") : row == 1 ? TRANS("Pitch modulation") : TRANS("Pitch drift"));
+}
+
+void NoteEditorView::resetParameter(int row)
+{
+    if (noteMap == nullptr || row < 0 || row >= editableParameters)
+        return;
+
+    auto before = edits;
+
+    for (const auto index : selection)
+    {
+        auto& edit = edits[static_cast<size_t>(index)];
+
+        if (row == 0)
+            edit.pitchShift = 0.0;
+        else if (row == 1)
+            edit.modulation = 1.0;
+        else
+            edit.drift = 1.0;
+    }
+
+    commitEdits(std::move(before), TRANS("Reset"));
+}
+
 void NoteEditorView::drawInspector(juce::Graphics& g) const
 {
     const auto bounds = getInspectorArea();
@@ -1755,56 +1872,76 @@ void NoteEditorView::drawInspector(juce::Graphics& g) const
     area.removeFromTop(10);
 
     // What each tool has changed, as it stands.
-    struct Parameter { juce::String name, value; float fill; };
+    struct Parameter { juce::String name, value; float fill; bool editable; };
     const auto shownPitch = note != nullptr ? getShownPitch(selection.front()) : 0.0f;
     const auto cents = note != nullptr && note->isPitched() ? (shownPitch - std::round(shownPitch)) * 100.0f : 0.0f;
     const auto blank = note == nullptr;
+    const auto pitched = note != nullptr && note->isPitched();
+    const auto edit = note != nullptr ? editOf(selection.front()) : NoteEdit {};
     const auto dash = juce::String::fromUTF8("\xe2\x80\x94");
+    const auto percent = [] (double value) { return juce::String(juce::roundToInt(value * 100.0)) + " %"; };
     const Parameter parameters[] {
-        { TRANS("Pitch center"), blank ? dash : centsText(note->isPitched() ? shownPitch : 0.0f), 0.5f + cents / 100.0f },
-        { TRANS("Pitch modulation"), blank ? dash : "100 %", 1.0f },
-        { TRANS("Pitch drift"), blank ? dash : "100 %", 1.0f },
-        { TRANS("Formant"), blank ? dash : "0.0 st", 0.5f },
-        { TRANS("Amplitude"), blank ? dash : "0.0 dB", 0.7f },
-        { TRANS("Sibilant"), blank ? dash : "0 %", 0.5f },
+        { TRANS("Pitch center"), pitched ? centsText(shownPitch) : dash, 0.5f + cents / 100.0f, true },
+        { TRANS("Pitch modulation"), pitched ? percent(edit.modulation) : dash, static_cast<float>(edit.modulation * 0.5), true },
+        { TRANS("Pitch drift"), pitched ? percent(edit.drift) : dash, static_cast<float>(edit.drift * 0.5), true },
+        { TRANS("Formant"), blank ? dash : "0.0 st", 0.5f, false },
+        { TRANS("Amplitude"), blank ? dash : "0.0 dB", 0.7f, false },
+        { TRANS("Sibilant"), blank ? dash : "0 %", 0.5f, false },
     };
-
-    const auto bottomOfParameters = keepButton.getY() - 60;
 
     Style::drawCaption(g, TRANS("On close"), keepButton.getBounds().withX(area.getX()).withRight(keepButton.getX() - 6));
 
-    for (const auto& parameter : parameters)
+    for (int i = 0; i < numParameters; ++i)
     {
-        if (area.getY() + 26 > bottomOfParameters)
+        const auto& parameter = parameters[i];
+        auto row = getParameterRow(i);
+
+        if (row.isEmpty())
             break;
 
-        auto row = area.removeFromTop(16);
-        g.setColour(Style::soft());
+        // The rows a later step brings, dimmer: there, but not yet changed here.
+        const auto live = parameter.editable && pitched;
+        auto label = row.removeFromTop(16);
+        g.setColour(Style::soft().withMultipliedAlpha(parameter.editable ? 1.0f : 0.55f));
         g.setFont(Style::sans(12.0f));
-        g.drawText(parameter.name, row, juce::Justification::centredLeft, false);
+        g.drawText(parameter.name, label, juce::Justification::centredLeft, false);
 
-        auto reset = row.removeFromRight(18).withSizeKeepingCentre(18, 18).toFloat();
+        const auto reset = getParameterReset(i).toFloat();
         g.setColour(barTrack);
         g.fillRoundedRectangle(reset, 4.0f);
-        Style::drawGlyph(g, Style::Glyph::reset, reset.reduced(4.0f), keyLabel.withAlpha(0.6f));
-        row.removeFromRight(6);
-        g.setColour(Style::text());
+        Style::drawGlyph(g, Style::Glyph::reset, reset.reduced(4.0f), live ? Style::text().withAlpha(0.8f) : keyLabel.withAlpha(0.4f));
+        label.removeFromRight(24);
+        g.setColour(live ? Style::text() : Style::soft().withMultipliedAlpha(0.6f));
         g.setFont(Style::mono(11.0f));
-        g.drawText(parameter.value, row, juce::Justification::centredRight, false);
+        g.drawText(parameter.value, label, juce::Justification::centredRight, false);
 
-        area.removeFromTop(5);
-        const auto track = area.removeFromTop(4).toFloat();
+        const auto track = getParameterBar(i).toFloat();
         g.setColour(barTrack);
         g.fillRoundedRectangle(track, 2.0f);
 
         if (! blank)
         {
-            g.setColour(blobFill);
+            g.setColour(live ? Style::accent().withAlpha(0.85f) : blobFill.withAlpha(0.5f));
             g.fillRoundedRectangle(track.withWidth(track.getWidth() * juce::jlimit(0.0f, 1.0f, parameter.fill)), 2.0f);
-        }
 
-        area.removeFromTop(10);
+            // The middle - as sung - marked on the bars that scale.
+            if (i == 1 || i == 2)
+            {
+                g.setColour(Style::text().withAlpha(0.5f));
+                g.fillRect(track.getCentreX() - 0.5f, track.getY() - 2.0f, 1.0f, track.getHeight() + 4.0f);
+            }
+        }
     }
+
+    auto shownRows = 0;
+
+    while (shownRows < numParameters && ! getParameterRow(shownRows).isEmpty())
+        ++shownRows;
+
+    if (shownRows == 0)
+        return;
+
+    area.setY(getParameterRow(0).getY() + 35 * shownRows);
 
     // Where and how long.
     if (area.getY() + 40 <= keepButton.getY() - 8)
@@ -1844,7 +1981,8 @@ void NoteEditorView::drawFooter(juce::Graphics& g) const
     bar = bar.reduced(16, 0);
     g.setColour(keyLabel);
     g.setFont(Style::sans(10.0f));
-    const auto hints = tool == Tool::separation ? TRANS("Click split") + dot + TRANS("Double-click between notes join") + dot + TRANS("Space play")
+    const auto hints = tool == Tool::pitch ? TRANS("Drag modulation") + dot + TRANS("Alt+drag drift") + dot + TRANS("Double-click straighten") + dot + TRANS("Space play")
+                     : tool == Tool::separation ? TRANS("Click split") + dot + TRANS("Double-click between notes join") + dot + TRANS("Space play")
                      : tool == Tool::timing ? TRANS("Drag time") + dot + TRANS("Drag ends length") + dot + TRANS("Alt free") + dot + TRANS("Space play")
                      : TRANS("Drag pitch or time") + dot + TRANS("Ends length") + dot + TRANS("Alt free") + dot + TRANS("Double-click snap")
                            + dot + TRANS("Space play");
@@ -1969,6 +2107,34 @@ void NoteEditorView::mouseDown(const juce::MouseEvent& event)
         return;
     }
 
+    // The inspector's bars set the selected notes, and its buttons reset them.
+    if (getInspectorArea().contains(event.getPosition()))
+    {
+        for (int row = 0; row < editableParameters; ++row)
+        {
+            if (selection.empty())
+                break;
+
+            if (getParameterReset(row).contains(event.getPosition()))
+            {
+                resetParameter(row);
+                return;
+            }
+
+            if (getParameterRow(row).contains(event.getPosition()))
+            {
+                drag = Drag::parameter;
+                dragParameter = row;
+                dragMoved = true;
+                editsBeforeDrag = edits;
+                applyParameter(row, parameterAtX(row, event.x), editsBeforeDrag);
+                return;
+            }
+        }
+
+        return;
+    }
+
     if (! getGridArea().contains(event.getPosition()))
         return;
 
@@ -2020,7 +2186,9 @@ void NoteEditorView::mouseDown(const juce::MouseEvent& event)
     if (std::binary_search(selection.begin(), selection.end(), note))
     {
         const auto grip = getGripAt(note, event.getPosition());
-        drag = grip == Grip::start ? Drag::start : grip == Grip::end ? Drag::end
+        drag = tool == Tool::pitch ? (noteMap->notes[static_cast<size_t>(note)].isPitched()
+                                          ? (event.mods.isAltDown() ? Drag::drift : Drag::modulation) : Drag::none)
+             : grip == Grip::start ? Drag::start : grip == Grip::end ? Drag::end
              : tool == Tool::timing ? Drag::time : Drag::undecided;
         dragNote = note;
         dragStartX = event.x;
@@ -2036,6 +2204,12 @@ void NoteEditorView::mouseDrag(const juce::MouseEvent& event)
     if (drag == Drag::overview)
     {
         moveViewToOverview(event.x);
+        return;
+    }
+
+    if (drag == Drag::parameter)
+    {
+        applyParameter(dragParameter, parameterAtX(dragParameter, event.x), editsBeforeDrag);
         return;
     }
 
@@ -2092,6 +2266,23 @@ void NoteEditorView::mouseDrag(const juce::MouseEvent& event)
         const auto end = NoteRender::placedEnd(grabbed, editsBeforeDrag[static_cast<size_t>(dragNote)]) + raw;
         edits[static_cast<size_t>(dragNote)] = withEnd(dragNote, editsBeforeDrag, free ? end : snapToGrid(end));
     }
+    else if (drag == Drag::modulation || drag == Drag::drift)
+    {
+        // A percent a pixel, the same for every selected note; 100 % holds a
+        // moment on the way past, so as sung is easy to come back to.
+        auto change = (dragStartY - event.y) / 100.0;
+
+        if (std::abs(editsBeforeDrag[static_cast<size_t>(dragNote)].*(drag == Drag::modulation ? &NoteEdit::modulation : &NoteEdit::drift)
+                     + change - 1.0) < 0.03)
+            change = 1.0 - editsBeforeDrag[static_cast<size_t>(dragNote)].*(drag == Drag::modulation ? &NoteEdit::modulation : &NoteEdit::drift);
+
+        dragShift = change;
+        const auto member = drag == Drag::modulation ? &NoteEdit::modulation : &NoteEdit::drift;
+
+        for (const auto index : selection)
+            if (noteMap->notes[static_cast<size_t>(index)].isPitched())
+                edits[static_cast<size_t>(index)].*member = juce::jlimit(0.0, 2.0, editsBeforeDrag[static_cast<size_t>(index)].*member + change);
+    }
     else if (drag == Drag::start)
     {
         const auto start = NoteRender::placedStart(grabbed, editsBeforeDrag[static_cast<size_t>(dragNote)]) + raw;
@@ -2105,13 +2296,16 @@ void NoteEditorView::mouseUp(const juce::MouseEvent& event)
     const auto was = drag;
     drag = Drag::none;
 
-    if (dragMoved && (was == Drag::pitch || was == Drag::time || was == Drag::start || was == Drag::end))
+    if (dragMoved && was != Drag::none && was != Drag::overview && was != Drag::undecided)
     {
         // Only now does the audio follow: rendering on every pixel of a drag
         // would make the drag itself stutter.
         dragMoved = false;
         commitEdits(std::move(editsBeforeDrag), was == Drag::pitch ? TRANS("Move pitch")
-                                                : was == Drag::time ? TRANS("Move time") : TRANS("Note length"));
+                                                : was == Drag::time ? TRANS("Move time")
+                                                : was == Drag::modulation ? TRANS("Pitch modulation")
+                                                : was == Drag::drift ? TRANS("Pitch drift")
+                                                : was == Drag::parameter ? TRANS("Inspector") : TRANS("Note length"));
         editsBeforeDrag.clear();
         repaint();
         return;
@@ -2141,13 +2335,43 @@ void NoteEditorView::mouseDoubleClick(const juce::MouseEvent& event)
         return;
     }
 
+    // An inspector row double-clicked goes back to as sung.
+    if (getInspectorArea().contains(event.getPosition()))
+    {
+        for (int row = 0; row < editableParameters; ++row)
+            if (getParameterRow(row).contains(event.getPosition()))
+                resetParameter(row);
+
+        return;
+    }
+
     const auto note = getNoteAt(event.getPosition());
 
-    if (tool != Tool::main || note < 0)
+    if (note < 0 || (tool != Tool::main && tool != Tool::pitch))
         return;
 
-    // The note double-clicked, and the others selected with it.
-    snapNotesToPitch(std::binary_search(selection.begin(), selection.end(), note) ? selection : std::vector<int> { note });
+    // The note double-clicked, and the others selected with it: snapped onto
+    // its semitone, or - with the Pitch tool - straightened.
+    const auto notes = std::binary_search(selection.begin(), selection.end(), note) ? selection : std::vector<int> { note };
+
+    if (tool == Tool::main)
+    {
+        snapNotesToPitch(notes);
+        return;
+    }
+
+    auto before = edits;
+
+    for (const auto index : notes)
+    {
+        if (! noteMap->notes[static_cast<size_t>(index)].isPitched())
+            continue;
+
+        edits[static_cast<size_t>(index)].modulation = 0.0;
+        edits[static_cast<size_t>(index)].drift = 0.0;
+    }
+
+    commitEdits(std::move(before), TRANS("Straighten"));
 }
 void NoteEditorView::moveViewToOverview(int x)
 {
@@ -2207,7 +2431,7 @@ bool NoteEditorView::keyPressed(const juce::KeyPress& key)
     if (key == juce::KeyPress::escapeKey)
     {
         // A drag under way goes back where it started; otherwise the selection goes.
-        if ((drag == Drag::pitch || drag == Drag::time || drag == Drag::start || drag == Drag::end) && dragMoved)
+        if (drag != Drag::none && drag != Drag::overview && drag != Drag::undecided && dragMoved)
         {
             edits = editsBeforeDrag;
             drag = Drag::none;
@@ -2273,9 +2497,9 @@ bool NoteEditorView::keyPressed(const juce::KeyPress& key)
         return true;
     }
 
-    if (! command && ! key.getModifiers().isAltDown() && (keyCode == '1' || keyCode == '5' || keyCode == '6'))
+    if (! command && ! key.getModifiers().isAltDown() && (keyCode == '1' || keyCode == '2' || keyCode == '5' || keyCode == '6'))
     {
-        setTool(keyCode == '1' ? Tool::main : keyCode == '5' ? Tool::timing : Tool::separation);
+        setTool(keyCode == '1' ? Tool::main : keyCode == '2' ? Tool::pitch : keyCode == '5' ? Tool::timing : Tool::separation);
         return true;
     }
 
@@ -2384,6 +2608,7 @@ void NoteEditorView::buttonClicked(juce::Button* button)
         }
     }
     else if (button == &mainToolButton) setTool(Tool::main);
+    else if (button == &pitchToolButton) setTool(Tool::pitch);
     else if (button == &timingToolButton) setTool(Tool::timing);
     else if (button == &separationToolButton) setTool(Tool::separation);
     else if (button == &gridButton) showGridMenu();

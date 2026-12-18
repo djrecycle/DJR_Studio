@@ -98,10 +98,11 @@ public:
     Snap getSnap() const noexcept { return snap; }
     void setSnap(Snap newSnap);
 
-    /** Main moves pitch up and down and time sideways, Timing only time,
+    /** Main moves pitch up and down and time sideways, Pitch scales a note's
+        wobble (Alt: its wander), Timing only moves time,
         Separation splits a note where it is clicked and joins two at a
         double-click between them. */
-    enum class Tool { main, timing, separation };
+    enum class Tool { main, pitch, timing, separation };
     Tool getTool() const noexcept { return tool; }
     void setTool(Tool newTool);
 
@@ -127,6 +128,21 @@ public:
     bool splitNote(int index, double placedSample);
     /** Joins a note with the next, as one step. */
     bool joinNotes(int index);
+
+    // The inspector ----------------------------------------------------------
+    /** Its rows: Pitch center, Pitch modulation, Pitch drift, Formant,
+        Amplitude, Sibilant. The first three can be changed. */
+    static constexpr int numParameters = 6;
+    static constexpr int editableParameters = 3;
+    /** A row's bar, which a press or drag sets, and its reset button. Empty
+        for a row the inspector has no room for. */
+    juce::Rectangle<int> getParameterBar(int row) const;
+    juce::Rectangle<int> getParameterReset(int row) const;
+    /** Sets a row's value on every selected pitched note, as one step: cents
+        off the semitone for Pitch center (-50 to 50), a scale for the others
+        (0 to 2). */
+    void setParameter(int row, double value);
+    void resetParameter(int row);
 
     // Selection --------------------------------------------------------------
     const std::vector<int>& getSelection() const noexcept { return selection; }
@@ -283,7 +299,7 @@ private:
 
     /** `undecided`: a Main tool drag that has not moved far enough yet to say
         whether it is up and down (pitch) or sideways (time). */
-    enum class Drag { none, overview, undecided, pitch, time, start, end };
+    enum class Drag { none, overview, undecided, pitch, time, start, end, modulation, drift, parameter };
     Drag drag = Drag::none;
     double overviewGrabOffset = 0.0;
     /** A pitch drag: the note taken hold of, where, the edits from before it,
@@ -297,6 +313,13 @@ private:
     bool narrowOnRelease = false;
     std::vector<NoteEdit> editsBeforeDrag;
     double dragShift = 0.0;
+    /** The inspector row a drag on it is setting. */
+    int dragParameter = -1;
+    juce::Rectangle<int> getParameterRow(int row) const;
+    /** A row's value from where on its bar `x` is. */
+    double parameterAtX(int row, int x) const;
+    /** `row` set to `value` on the selected notes, from `from`. */
+    void applyParameter(int row, double value, const std::vector<NoteEdit>& from);
 
     std::function<void(int, int, bool)> playCallback;
     std::function<void()> stopCallback;
