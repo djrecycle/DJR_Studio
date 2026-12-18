@@ -2646,7 +2646,92 @@ void MainComponent::requestClose(std::function<void()> onClose)
         setStatusMessage(TRANS("Finishing loading before closing..."));
 }
 
+std::vector<std::pair<AudioEditorProcessor*, juce::String>> MainComponent::findEditableNoteEdits()
+{
+    std::vector<std::pair<AudioEditorProcessor*, juce::String>> found;
+
+    for (int i = 0; i < audioEngine.getMixer().getNumTracks(); ++i)
+        if (auto* track = getTrack(i))
+            for (int slot = 0; slot < track->getPluginCount(); ++slot)
+                if (auto* editor = dynamic_cast<AudioEditorProcessor*>(track->getPlugin(slot)); editor != nullptr && editor->hasEditableNotes())
+                    found.emplace_back(editor, track->getName());
+
+    return found;
+}
+
 void MainComponent::askToSaveBeforeClosing()
+{
+    noteEditsToApply.clear();
+    noteChoicesChanged = false;
+
+    // Tracks that already have their answer get it; the rest are asked, all
+    // in one question. Nothing is applied yet: only a save on the way out
+    // does that, so Cancel - here or at the save - leaves everything editable.
+    std::vector<AudioEditorProcessor*> asking;
+    juce::StringArray names;
+
+    for (const auto& [editor, name] : findEditableNoteEdits())
+    {
+        if (editor->getNoteKeepChoice() == NoteKeepChoice::applyEdits)
+            noteEditsToApply.push_back(editor);
+        else if (editor->getNoteKeepChoice() == NoteKeepChoice::ask)
+        {
+            asking.push_back(editor);
+            names.add(name);
+        }
+    }
+
+    if (asking.empty())
+    {
+        askToSaveChanges();
+        return;
+    }
+
+    auto* window = new juce::AlertWindow(TRANS("Keep the note edits editable?"),
+                                         TRANS("These tracks have notes moved in the Note Editor. Keep editable saves the audio as it was "
+                                               "sung beside the project, so the notes can still be moved next time. Apply edits makes "
+                                               "them part of the audio."),
+                                         juce::AlertWindow::NoIcon);
+    DJRLookAndFeel::makeRounded(*window, this);
+    auto prompt = std::make_shared<NoteKeepPrompt>(names);
+    window->addCustomComponent(prompt.get());
+    window->addButton(TRANS("Continue"), 1, juce::KeyPress(juce::KeyPress::returnKey));
+    window->addButton(TRANS("Cancel"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+
+    closePromptOpen = true;
+
+    window->enterModalState(true,
+        juce::ModalCallbackFunction::create([this, window, prompt, asking] (int result)
+        {
+            std::unique_ptr<juce::AlertWindow> owned(window);
+            closePromptOpen = false;
+
+            if (result != 1)
+            {
+                pendingClose = nullptr;
+                return;
+            }
+
+            for (size_t i = 0; i < asking.size(); ++i)
+            {
+                const auto choice = prompt->getChoice(static_cast<int>(i));
+
+                if (choice == NoteKeepChoice::applyEdits)
+                    noteEditsToApply.push_back(asking[i]);
+
+                if (prompt->shouldRemember())
+                {
+                    asking[i]->setNoteKeepChoice(choice);
+                    noteChoicesChanged = true;
+                }
+            }
+
+            askToSaveChanges();
+        }),
+        false);
+}
+
+void MainComponent::askToSaveChanges()
 {
     const auto close = [this]
     {
@@ -2657,7 +2742,10 @@ void MainComponent::askToSaveBeforeClosing()
             callback();
     };
 
-    if (! hasUnsavedChanges())
+    // Edits to apply, or an answer to remember, are something to save.
+    const auto notesToSave = ! noteEditsToApply.empty() || noteChoicesChanged;
+
+    if (! hasUnsavedChanges() && ! notesToSave)
     {
         // Where the panels are and how the workspace is set up is not work to
         // ask about, but the session still comes back the way it was left.
@@ -2677,6 +2765,9 @@ void MainComponent::askToSaveBeforeClosing()
     if (const auto missing = getMissingPlugins(); ! missing.isEmpty())
         message << "\n\n" << TRANS("These plugins could not be loaded. They stay in the project, and come back once they can be found: ")
                 << missing.joinIntoString(", ");
+
+    if (! noteEditsToApply.empty())
+        message << "\n\n" << TRANS("Saving applies the note edits. If you don't save, they stay editable in the saved project.");
 
     auto* window = new juce::AlertWindow(TRANS("Save changes before closing?"), message,
                                          juce::AlertWindow::NoIcon);
@@ -2705,6 +2796,11 @@ void MainComponent::askToSaveBeforeClosing()
                 pendingClose = nullptr;
                 return;
             }
+
+            // Only now, with the save that keeps them: the audio as sung is let
+            // go of and the edits stay in the audio.
+            for (auto* editor : std::exchange(noteEditsToApply, {}))
+                editor->applyNoteEdits();
 
             // A project with no file yet is asked for one; backing out of
             // that, or a failed write, leaves the app open with nothing lost.

@@ -258,7 +258,13 @@ private:
     void recoverFrom(const CrashRecovery::Entry& entry);
     void discardRecoveryFor(const juce::File& original);
     void toggleAutoSave();
+    /** Asks first what becomes of note edits that can still be changed note
+        by note, then whether to save. */
     void askToSaveBeforeClosing();
+    void askToSaveChanges();
+    /** The Audio Editors with note edits that can still be changed, track by
+        track, with the track each is on. */
+    std::vector<std::pair<AudioEditorProcessor*, juce::String>> findEditableNoteEdits();
     /** Plugins the project has that the session does not, for whatever reason. */
     juce::StringArray getMissingPlugins() const;
     void openProjectFile(const juce::File& file);
@@ -551,6 +557,11 @@ private:
     std::function<void()> pendingClose;
     juce::uint32 closeRequestedAt = 0;
     bool closePromptOpen = false;
+    /** Answers to the note edits question, acted on when the project is saved
+        on the way out: the editors whose edits become the audio, and whether
+        a remembered answer changed what there is to save. */
+    std::vector<AudioEditorProcessor*> noteEditsToApply;
+    bool noteChoicesChanged = false;
     /** Captured once per piano-roll visit; the velocity-lane toggle also
         refreshes the editor, so it must not overwrite the original value.
     */

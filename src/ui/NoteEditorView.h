@@ -3,6 +3,7 @@
 #include "AudioEditorStyle.h"
 
 #include "audio/NoteMap.h"
+#include "audio/NoteRender.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <functional>
@@ -15,9 +16,10 @@ namespace djr
 /** The note editor: the notes heard in a piece of audio, drawn as blobs on a
     piano grid, each with the pitch it was sung at running through it.
 
-    The DJR Audio Editor shows it in place of the waveform. This step reads and
-    shows; it does not change the audio yet - the tools that will are on its
-    toolbar, and say so.
+    The DJR Audio Editor shows it in place of the waveform. A note dragged up
+    or down, or snapped onto its pitch, is an edit this view keeps - one per
+    note, with its own undo - and hands on through onEditsChanged once the
+    mouse is let go; turning the edits into sound is the owner's job.
 */
 class NoteEditorView final : public juce::Component,
                              private juce::Button::Listener
@@ -33,6 +35,48 @@ public:
     /** Whether the notes shown were read from `audio`, as it is now. */
     bool isShowing(const std::shared_ptr<const juce::AudioBuffer<float>>& audio) const;
     void clear();
+
+    /** The audio the notes now play through, after an edit was rendered into
+        it: the notes, and their edits, belong to it from here on. */
+    void adoptAudio(const std::shared_ptr<const juce::AudioBuffer<float>>& audio);
+
+    // Editing ----------------------------------------------------------------
+    /** One for each note: what has been done to it. */
+    const std::vector<NoteEdit>& getEdits() const noexcept { return edits; }
+    /** Edits made before, put back with no step to undo and no call out - a
+        session brought back. */
+    void setEdits(std::vector<NoteEdit> newEdits);
+    /** The pitch a note is heard at now: as it was sung, plus its edit. */
+    float getShownPitch(int index) const;
+    /** Moves the pitched ones of `notes` by `semitones`, as one step. */
+    void shiftNotes(const std::vector<int>& notes, double semitones);
+    /** Each pitched one of `notes` onto its nearest semitone, as one step. */
+    void snapNotesToPitch(const std::vector<int>& notes);
+    /** `notes` back as they were sung, as one step. */
+    void resetNotes(const std::vector<int>& notes);
+    /** How far a note at `fromPitch` moves for a drag of `rawSemitones`,
+        under the snap - or none, when `free`. */
+    double snappedShift(float fromPitch, double rawSemitones, bool free) const;
+
+    bool canUndo() const noexcept { return ! undoStack.empty(); }
+    bool canRedo() const noexcept { return ! redoStack.empty(); }
+    void undo();
+    void redo();
+
+    /** After each finished edit: a drag let go, a snap, an undo. */
+    std::function<void()> onEditsChanged;
+
+    /** What becomes of the edits when the project closes, as the "On close"
+        list shows it. */
+    void setKeepChoice(NoteKeepChoice choice);
+    NoteKeepChoice getKeepChoice() const noexcept { return keepChoice; }
+    /** Another answer picked in the "On close" list. */
+    std::function<void(NoteKeepChoice)> onKeepChoiceChosen;
+    /** "Apply edits now", from the same list. */
+    std::function<void()> onApplyNow;
+    /** "To piano roll": shown only when there is somewhere to send them. */
+    void setCanSendToPianoRoll(bool canSend);
+    std::function<void()> onSendToPianoRoll;
 
     /** The "Waveform" button. */
     std::function<void()> onBackToWaveform;
@@ -91,6 +135,7 @@ public:
     void mouseDown(const juce::MouseEvent& event) override;
     void mouseDrag(const juce::MouseEvent& event) override;
     void mouseUp(const juce::MouseEvent& event) override;
+    void mouseDoubleClick(const juce::MouseEvent& event) override;
     void mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel) override;
     bool keyPressed(const juce::KeyPress& key) override;
 
@@ -129,8 +174,14 @@ private:
     void drawFooter(juce::Graphics& g) const;
     void drawPlayhead(juce::Graphics& g) const;
 
-    /** The outline of a note and the pitch curve inside it. */
-    void buildNoteShape(int index, juce::Path& outline, juce::Path& curve) const;
+    /** The outline of a note and the pitch curve inside it, moved by `shift`
+        semitones from where it was sung. */
+    void buildNoteShape(int index, double shift, juce::Path& outline, juce::Path& curve) const;
+    double shiftOf(int index) const;
+    /** Makes `next` the edits, as a step that can be undone, and says so. */
+    void commitEdits(std::vector<NoteEdit> before, const juce::String& name);
+    /** "+2 st", "−35 c". */
+    static juce::String shiftText(double semitones);
     /** Seconds per ruler step that keeps the labels apart. */
     double rulerStepSeconds() const;
 
@@ -141,11 +192,15 @@ private:
     void moveViewToOverview(int x);
     void showKeyMenu();
     void showDetectionMenu();
+    void showKeepMenu();
     void togglePlayback();
     void refreshButtons();
 
     std::unique_ptr<NoteMap> noteMap;
     std::weak_ptr<const juce::AudioBuffer<float>> noteMapFor;
+    std::vector<NoteEdit> edits;
+    struct Step { std::vector<NoteEdit> edits; juce::String name; };
+    std::vector<Step> undoStack, redoStack;
     /** How many channels the audio read had, for the info strip. */
     int channels = 0;
     /** Set with new notes: the view is placed on them once the grid has a width. */
@@ -155,15 +210,26 @@ private:
     int keyTonic = -1;
     bool keyMinor = false;
     Snap snap = Snap::scale;
+    NoteKeepChoice keepChoice = NoteKeepChoice::ask;
 
     double viewStart = 0.0;
     double samplesPerPixel = 100.0;
     float topPitch = 84.0f;
     double shownPlayhead = -1.0;
 
-    enum class Drag { none, overview };
+    enum class Drag { none, overview, pitch };
     Drag drag = Drag::none;
     double overviewGrabOffset = 0.0;
+    /** A pitch drag: the note taken hold of, where, the edits from before it,
+        and how far it has moved them. */
+    int dragNote = -1;
+    int dragStartY = 0;
+    bool dragMoved = false;
+    /** A click on a note already among several selected: the selection is
+        kept for a drag, and narrowed to the note if there was none. */
+    bool narrowOnRelease = false;
+    std::vector<NoteEdit> editsBeforeDrag;
+    double dragShift = 0.0;
 
     std::function<void(int, int, bool)> playCallback;
     std::function<void()> stopCallback;
@@ -187,6 +253,7 @@ private:
     EditorButton correctPitchButton { "Correct pitch", Kind::pill, Glyph::correctPitch, "Correct pitch" };
     EditorButton quantizeButton { "Quantize time", Kind::pill, Glyph::quantizeTime, "Quantize time" };
     EditorButton levelingButton { "Leveling", Kind::pill, Glyph::leveling, "Leveling" };
+    EditorButton pianoRollButton { "To piano roll", Kind::pill, Glyph::toNotes, "To piano roll" };
     EditorButton snapOffButton { "Snap off", Kind::pill, Glyph::none, "Off" };
     EditorButton snapChromaticButton { "Snap chromatic", Kind::pill, Glyph::none, "Chromatic" };
     EditorButton snapScaleButton { "Snap scale", Kind::pill, Glyph::none, "Scale" };
@@ -196,6 +263,7 @@ private:
     EditorButton gridButton { "Grid", Kind::dropdown, Glyph::none, "1/16" };
     EditorButton undoButton { "Undo", Kind::chip, Glyph::undo };
     EditorButton redoButton { "Redo", Kind::chip, Glyph::redo };
+    EditorButton keepButton { "On close", Kind::dropdown, Glyph::none, "Ask" };
     EditorButton snapToNoteButton { "Snap to note", Kind::pill, Glyph::none, "Snap to note" };
     EditorButton resetAllButton { "Reset all", Kind::pill, Glyph::none, "Reset all" };
 
@@ -246,6 +314,37 @@ private:
     EditorButton analyseButton { "Analyze", EditorButton::Kind::pill, EditorStyle::Glyph::none, "Analyze" };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(NoteDetectDialog)
+};
+
+/** The question asked when a project with note edits still editable is
+    closed: one row per track, Keep editable or Apply edits, and whether to
+    remember the answers for this project. Content for an AlertWindow. */
+class NoteKeepPrompt final : public juce::Component
+{
+public:
+    explicit NoteKeepPrompt(const juce::StringArray& trackNames);
+
+    int getNumRows() const noexcept { return static_cast<int>(rows.size()); }
+    /** Keep editable unless Apply edits was picked: the answer that loses nothing. */
+    NoteKeepChoice getChoice(int row) const;
+    void setChoice(int row, NoteKeepChoice choice);
+    bool shouldRemember() const { return remember.getToggleState(); }
+    void setRemember(bool shouldRememberChoices) { remember.setToggleState(shouldRememberChoices, juce::dontSendNotification); }
+
+    void paint(juce::Graphics& g) override;
+    void resized() override;
+
+private:
+    struct Row
+    {
+        juce::String name;
+        std::unique_ptr<juce::ToggleButton> keep, apply;
+    };
+
+    std::vector<Row> rows;
+    juce::ToggleButton remember;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(NoteKeepPrompt)
 };
 
 /** A long reading's progress: a bar, how far, and Cancel. Over the whole

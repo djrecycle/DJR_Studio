@@ -709,7 +709,7 @@ juce::Array<juce::Button*> SampleEditorView::allButtons()
 {
     return { &recordButton, &modeButton, &appendButton, &lengthButton, &clearButton, &loadButton, &exportButton, &sendButton,
              &playButton, &stopButton, &loopButton, &undoButton, &redoButton, &cutButton, &copyButton, &pasteButton,
-             &deleteButton, &trimButton, &silenceButton, &insertSilenceButton, &dcButton, &noiseButton, &gateButton, &denoiseButton, &profileButton, &spectrumButton, &notesButton, &editNotesButton, &regionButton, &sliceButton, &envelopeButton, &envelopeApplyButton, &envelopeCancelButton, &detectButton, &beatsButton, &chordsButton,
+             &deleteButton, &trimButton, &silenceButton, &insertSilenceButton, &dcButton, &noiseButton, &gateButton, &denoiseButton, &profileButton, &spectrumButton, &editNotesButton, &regionButton, &sliceButton, &envelopeButton, &envelopeApplyButton, &envelopeCancelButton, &detectButton, &beatsButton, &chordsButton,
              &normaliseButton, &amplifyButton, &reverseButton, &fadeInButton, &fadeOutButton, &pitchButton,
              &stretchButton, &swapButton, &monoButton, &declickButton, &snapButton, &zoomSelectionButton,
              &zoomOutButton, &zoomInButton, &fitButton };
@@ -745,7 +745,6 @@ SampleEditorView::SampleEditorView()
     tip(insertSilenceButton, TRANS("Insert silence"), "I");
     tip(dcButton, TRANS("Center: remove a DC offset"));
     tip(noiseButton, TRANS("Noise: white or pink"));
-    tip(notesButton, TRANS("To notes: the melody in the audio, as notes in a new piano roll track"));
     tip(editNotesButton, TRANS("Edit notes: see every note in the audio, with the pitch it was sung at"));
     editNotesButton.setOn(true);
     tip(regionButton, TRANS("Region: mark the selection as a region you can pick, rename and send"), "M");
@@ -975,46 +974,44 @@ void SampleEditorView::setCaptureCallbacks(std::function<void()> onToggleCapture
 void SampleEditorView::setNotesCallback(std::function<void(const std::vector<AudioAnalysis::Note>&, double, const juce::String&)> callback)
 {
     notesCallback = std::move(callback);
-    notesButton.setVisible(notesCallback != nullptr);
-    resized();
+
+    if (noteEditor != nullptr)
+        noteEditor->setCanSendToPianoRoll(notesCallback != nullptr);
 }
 
-void SampleEditorView::audioToNotes()
+void SampleEditorView::sendNotesToPianoRoll()
 {
-    refreshClipPointer();
-
-    if (clip == nullptr || captureActive || ! notesCallback)
+    if (! notesCallback || noteEditor == nullptr || noteEditor->getNoteMap() == nullptr)
         return;
 
-    int first = 0;
-    int length = 0;
-    getEditRange(first, length);
-    const auto rate = clip->getClipSampleRate();
+    // The notes as the note editor shows them, edits and all, from the start
+    // of what was read.
+    const auto& map = *noteEditor->getNoteMap();
+    std::vector<AudioAnalysis::Note> notes;
 
-    // Listening to a song takes seconds; a minute and a half is a phrase, and
-    // a longer stretch is better chosen than cut off without being asked.
-    const auto cap = juce::roundToInt(rate * 90.0);
-    const auto capped = length > cap;
-    length = juce::jmin(length, cap);
-    juce::AudioBuffer<float> heard;
-
-    if (length <= 0 || ! clip->copySamples(first, length, heard))
+    for (int i = 0; i < static_cast<int>(map.notes.size()); ++i)
     {
-        setNotice(TRANS("That audio could not be read."));
-        return;
-    }
+        const auto& note = map.notes[static_cast<size_t>(i)];
 
-    const auto notes = AudioAnalysis::detectNotes(heard, length, rate);
+        if (! note.isPitched())
+            continue;
+
+        AudioAnalysis::Note sent;
+        sent.startSamples = note.start - map.firstSample;
+        sent.lengthSamples = note.length;
+        sent.midi = juce::jlimit(0, 127, juce::roundToInt(noteEditor->getShownPitch(i)));
+        sent.velocity = juce::jlimit(0.3f, 1.0f, 0.3f + 0.7f * note.level);
+        notes.push_back(sent);
+    }
 
     if (notes.empty())
     {
-        setNotice(TRANS("No single melody stood out. This works on one voice or one instrument at a time."));
+        setNotice(TRANS("There are no pitched notes to send."));
         return;
     }
 
-    notesCallback(notes, rate, clip->getName());
-    setNotice(juce::String(static_cast<int>(notes.size())) + TRANS(" notes sent to a new track")
-              + (capped ? TRANS(" (the first 90 s: select a part for another)") : juce::String()));
+    notesCallback(notes, map.sampleRate, clip != nullptr ? clip->getName() : juce::String());
+    setNotice(juce::String(static_cast<int>(notes.size())) + TRANS(" notes sent to a new piano roll track"));
 }
 
 void SampleEditorView::setSendRegionsCallback(std::function<void(bool toSampler)> callback)
@@ -1410,7 +1407,7 @@ void SampleEditorView::resized()
                                                 &envelopeButton },
                                               gridX, rowAt(1), 3, 26));
     toolsEnd = juce::jmax(toolsEnd, layoutRow({ &gateButton, &denoiseButton, &profileButton, nullptr, &beatsButton, &chordsButton, nullptr,
-                                                &regionButton, &sliceButton, nullptr, &notesButton, &editNotesButton },
+                                                &regionButton, &sliceButton, nullptr, &editNotesButton },
                                               gridX, rowAt(2), 3, 26));
 
     // The meter, on the right, where there is one.
@@ -2627,8 +2624,6 @@ void SampleEditorView::buttonClicked(juce::Button* button)
         perform(Command::pitchShift);
     else if (button == &stretchButton)
         perform(Command::stretch);
-    else if (button == &notesButton)
-        audioToNotes();
     else if (button == &regionButton)
         addRegionFromSelection();
     else if (button == &sliceButton)
@@ -4188,7 +4183,7 @@ void SampleEditorView::refreshButtons()
 
     for (auto* button : { &silenceButton, &insertSilenceButton, &normaliseButton, &reverseButton, &detectButton, &beatsButton, &chordsButton,
                           &exportButton, &amplifyButton, &fadeInButton, &fadeOutButton, &declickButton, &dcButton,
-                          &noiseButton, &gateButton, &denoiseButton, &profileButton, &spectrumButton, &pitchButton, &stretchButton, &notesButton, &editNotesButton, &regionButton, &sliceButton, &envelopeButton, &playButton, &loopButton, &stopButton })
+                          &noiseButton, &gateButton, &denoiseButton, &profileButton, &spectrumButton, &pitchButton, &stretchButton, &editNotesButton, &regionButton, &sliceButton, &envelopeButton, &playButton, &loopButton, &stopButton })
         button->setEnabled(editable);
 
     const auto stereo = editable && clip->getNumSourceChannels() >= 2;
@@ -4973,6 +4968,11 @@ juce::String SampleEditorView::writeSampleTo(const juce::File& file)
 //==============================================================================
 // The note editor
 
+void SampleEditorView::setNoteSession(std::shared_ptr<NoteSession> session)
+{
+    noteSession = session != nullptr ? std::move(session) : std::make_shared<NoteSession>();
+}
+
 void SampleEditorView::openNoteEditor()
 {
     refreshClipPointer();
@@ -4981,13 +4981,29 @@ void SampleEditorView::openNoteEditor()
         return;
 
     hideDetectCard();
+    const auto audio = clip->getSharedSamples();
 
     // Read already, and the audio not touched since: straight there.
-    if (noteEditor != nullptr && noteEditor->isShowing(clip->getSharedSamples()))
+    if (noteEditor != nullptr && noteEditor->isShowing(audio))
     {
         showNoteEditor(true);
         return;
     }
+
+    // Edited before - in a window since closed, or a project since reopened:
+    // the same notes and edits, read again from the audio as it was sung if
+    // they have to be.
+    if (noteSession->belongsTo(audio))
+    {
+        if (noteSession->map != nullptr)
+            showNoteSession();
+        else
+            startNoteAnalysis(noteSession->detection);
+
+        return;
+    }
+
+    noteSession->clear();
 
     if (noteDetectionRemembered)
     {
@@ -5074,7 +5090,16 @@ void SampleEditorView::startNoteAnalysis(NoteDetection detection)
     int first = 0;
     int end = 0;
     getPlayedRegion(first, end);
-    const auto audio = clip->getSharedSamples();
+    std::shared_ptr<const juce::AudioBuffer<float>> audio = clip->getSharedSamples();
+
+    // Notes already edited are read again from the audio as it was sung, the
+    // part read before: the edited audio would be read as what the edits made.
+    if (noteSession->belongsTo(audio) && noteSession->original->getNumSamples() == audio->getNumSamples())
+    {
+        audio = noteSession->original;
+        first = noteSession->firstSample;
+        end = first + noteSession->numSamples;
+    }
 
     if (audio == nullptr || end <= first)
         return;
@@ -5113,8 +5138,10 @@ void SampleEditorView::finishNoteAnalysis(std::unique_ptr<NoteMap> map, std::wea
     }
 
     const auto audio = clip != nullptr ? clip->getSharedSamples() : nullptr;
+    const auto source = readFrom.lock();
+    const auto fromSession = source != nullptr && noteSession->isActive() && source == noteSession->original;
 
-    if (audio == nullptr || ! sameBuffer(readFrom, audio))
+    if (audio == nullptr || source == nullptr || (fromSession ? ! noteSession->belongsTo(audio) : source != audio))
     {
         setNotice(TRANS("The audio changed while its notes were read. Press Edit notes again."));
         return;
@@ -5128,6 +5155,41 @@ void SampleEditorView::finishNoteAnalysis(std::unique_ptr<NoteMap> map, std::wea
         return;
     }
 
+    // A project's session read again: its edits find their notes by where they
+    // start, and the clip already plays them. Any other reading starts from
+    // the audio as it was sung - and the clip goes back to that if an earlier
+    // reading's edits were in it.
+    std::vector<NoteEdit> edits;
+    const auto restoring = fromSession && noteSession->map == nullptr && map->detection == noteSession->detection;
+
+    if (restoring)
+        edits = NoteSession::matchSavedEdits(*map, noteSession->savedEdits, 0.02 * map->sampleRate);
+
+    const auto needsRender = audio != source && ! restoring;
+
+    noteSession->original = source;
+    noteSession->sampleRate = map->sampleRate;
+    noteSession->detection = map->detection;
+    noteSession->firstSample = map->firstSample;
+    noteSession->numSamples = map->numSamples;
+    noteSession->savedEdits.clear();
+    noteSession->rendered = audio;
+    edits.resize(map->notes.size());
+    noteSession->edits = std::move(edits);
+    noteSession->map = std::make_shared<const NoteMap>(std::move(*map));
+
+    const auto count = static_cast<int>(noteSession->map->notes.size());
+    const auto percussive = noteSession->map->detection == NoteDetection::percussive;
+    showNoteSession();
+
+    if (needsRender)
+        renderNoteEdits();
+
+    setNotice(juce::String(count) + (percussive ? TRANS(" hits read") : TRANS(" notes read")));
+}
+
+NoteEditorView& SampleEditorView::getOrMakeNoteEditor()
+{
     if (noteEditor == nullptr)
     {
         noteEditor = std::make_unique<NoteEditorView>();
@@ -5138,15 +5200,89 @@ void SampleEditorView::finishNoteAnalysis(std::unique_ptr<NoteMap> map, std::wea
             noteDetection = detection;
             startNoteAnalysis(detection);
         };
+        noteEditor->onEditsChanged = [this] { renderNoteEdits(); };
+        noteEditor->onKeepChoiceChosen = [this] (NoteKeepChoice choice)
+        {
+            noteSession->keepChoice = choice;
+            noteEditor->setKeepChoice(choice);
+        };
+        noteEditor->onApplyNow = [this] { applyNoteEditsNow(); };
+        noteEditor->onSendToPianoRoll = [this] { sendNotesToPianoRoll(); };
+        noteEditor->setCanSendToPianoRoll(notesCallback != nullptr);
         addChildComponent(*noteEditor);
     }
 
-    const auto count = static_cast<int>(map->notes.size());
-    const auto percussive = map->detection == NoteDetection::percussive;
-    noteEditor->setBounds(getLocalBounds());
-    noteEditor->setNoteMap(std::move(map), audio);
+    return *noteEditor;
+}
+
+void SampleEditorView::showNoteSession()
+{
+    refreshClipPointer();
+
+    if (clip == nullptr || noteSession->map == nullptr)
+        return;
+
+    auto& editor = getOrMakeNoteEditor();
+    editor.setBounds(getLocalBounds());
+    editor.setNoteMap(std::make_unique<NoteMap>(*noteSession->map), clip->getSharedSamples());
+    editor.setEdits(noteSession->edits);
+    editor.setKeepChoice(noteSession->keepChoice);
     showNoteEditor(true);
-    setNotice(juce::String(count) + (percussive ? TRANS(" hits read") : TRANS(" notes read")));
+}
+
+bool SampleEditorView::renderNoteEdits()
+{
+    refreshClipPointer();
+
+    if (clip == nullptr || noteEditor == nullptr || ! noteSession->isActive() || noteSession->map == nullptr)
+        return false;
+
+    const auto audio = clip->getSharedSamples();
+    const auto& original = *noteSession->original;
+
+    if (audio == nullptr || ! noteSession->belongsTo(audio) || audio->getNumSamples() != original.getNumSamples()
+        || audio->getNumChannels() != original.getNumChannels())
+    {
+        setNotice(TRANS("The audio changed, so the note edits could not be put into it. Press Edit notes again."));
+        return false;
+    }
+
+    // From the audio as it was sung every time, with every edit: moving a note
+    // twice never renders the first move's result again.
+    noteSession->edits = noteEditor->getEdits();
+    const auto first = noteSession->firstSample;
+    const auto length = noteSession->numSamples;
+    const auto rendered = NoteRender::render(original, *noteSession->map, noteSession->edits);
+    juce::AudioBuffer<float> region(rendered.getNumChannels(), length);
+
+    for (int channel = 0; channel < rendered.getNumChannels(); ++channel)
+        region.copyFrom(channel, 0, rendered, channel, first, length);
+
+    const juce::ScopedValueSetter<bool> applying(applyingNoteEdits, true);
+
+    if (! applySplice(TRANS("Note edit"), first, length, &region, length))
+    {
+        setNotice(TRANS("The note edits could not be put into the audio: part of what was read is no longer played."));
+        return false;
+    }
+
+    noteSession->rendered = clip->getSharedSamples();
+    noteEditor->adoptAudio(clip->getSharedSamples());
+    return true;
+}
+
+void SampleEditorView::applyNoteEditsNow()
+{
+    // The clip already plays the edits: only the audio as it was sung goes.
+    noteSession->clear();
+
+    if (noteEditor != nullptr)
+    {
+        noteEditor->clear();
+        showNoteEditor(false);
+    }
+
+    setNotice(TRANS("Note edits applied. Press Edit notes to read the notes again."));
 }
 
 void SampleEditorView::showNoteEditor(bool shouldShow)
@@ -5179,7 +5315,7 @@ void SampleEditorView::showNoteEditor(bool shouldShow)
 
 void SampleEditorView::checkNoteEditorStillCurrent()
 {
-    if (noteEditor == nullptr || ! noteEditor->isVisible())
+    if (noteEditor == nullptr || ! noteEditor->isVisible() || applyingNoteEdits)
         return;
 
     if (clip == nullptr || ! noteEditor->isShowing(clip->getSharedSamples()))

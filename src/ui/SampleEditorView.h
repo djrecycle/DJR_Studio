@@ -208,6 +208,10 @@ public:
     /** The way of reading chosen with "Remember for this track", if it was. */
     bool isNoteDetectionRemembered() const noexcept { return noteDetectionRemembered; }
     NoteDetection getNoteDetection() const noexcept { return noteDetection; }
+    /** Where the note edits are kept: the plugin's, so they outlive this
+        window. Until one is given the view keeps its own. */
+    void setNoteSession(std::shared_ptr<NoteSession> session);
+    const std::shared_ptr<NoteSession>& getNoteSession() const noexcept { return noteSession; }
 
     // FileDragAndDropTarget
     bool isInterestedInFileDrag(const juce::StringArray& files) override;
@@ -409,7 +413,8 @@ private:
     int sliceSensitivity = 1;
     bool regionsCurrent() const;
     std::function<void(const std::vector<AudioAnalysis::Note>&, double, const juce::String&)> notesCallback;
-    void audioToNotes();
+    /** The note editor's "To piano roll": its notes, as edited, into a new piano roll track. */
+    void sendNotesToPianoRoll();
     std::function<void(bool)> sendRegionsCallback;
     void addRegionFromSelection();
     void sliceAudio();
@@ -532,7 +537,6 @@ private:
     EditorButton denoiseButton { "Denoise", Kind::chip, Glyph::denoise };
     EditorButton profileButton { "Noise profile", Kind::chip, Glyph::noiseProfile };
     EditorButton spectrumButton { "Spectrum", Kind::chip, Glyph::spectrum };
-    EditorButton notesButton { "To notes", Kind::chip, Glyph::toNotes };
     EditorButton editNotesButton { "Edit notes", Kind::pill, Glyph::editNotes, "Edit notes" };
     EditorButton regionButton { "Region", Kind::chip, Glyph::region };
     EditorButton sliceButton { "Slice", Kind::chip, Glyph::slice };
@@ -570,7 +574,21 @@ private:
     std::unique_ptr<NoteAnalysisJob> noteJob;
     NoteDetection noteDetection = NoteDetection::melodic;
     bool noteDetectionRemembered = false;
+    std::shared_ptr<NoteSession> noteSession = std::make_shared<NoteSession>();
+    /** Set while a render of the note edits is being put into the clip: the
+        clip changes, and the note editor is not to take that as someone
+        else's edit. */
+    bool applyingNoteEdits = false;
     void closeNoteDialog();
+    NoteEditorView& getOrMakeNoteEditor();
+    /** The session's notes and edits into the note editor, shown. */
+    void showNoteSession();
+    /** Renders the note editor's edits from the audio as it was sung and puts
+        the result into the clip, as an edit. */
+    bool renderNoteEdits();
+    /** "Apply edits now": the edits become the audio and the note editor
+        closes; the notes are read afresh next time. */
+    void applyNoteEditsNow();
     void finishNoteAnalysis(std::unique_ptr<NoteMap> map, std::weak_ptr<const juce::AudioBuffer<float>> readFrom);
     /** Leaves the note editor when the audio it shows is no longer the audio
         being edited: an edit, an undo, a new take. */
