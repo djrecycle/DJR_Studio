@@ -2,6 +2,7 @@
 
 #include "audio/AudioAnalysis.h"
 #include "audio/AudioClip.h"
+#include "audio/NoteRender.h"
 #include "audio/Transport.h"
 #include "recording/SampleCapture.h"
 
@@ -204,6 +205,18 @@ public:
     void setMarksFromClip(const AudioClip::Marks& clipMarks, double offsetSamples);
     /** What was stored, if the audio is still the audio it was found in. */
     std::unique_ptr<juce::XmlElement> getCurrentMarks() const;
+    /** The note editing of this editor's audio, shared with the editor window
+        while it is open. Never null; empty when no notes have been read. */
+    const std::shared_ptr<NoteSession>& getNoteSession() const noexcept { return noteSession; }
+    /** Whether there are note edits that can still be changed note by note: a
+        session on the audio as it is now, with something moved. */
+    bool hasEditableNotes() const;
+    /** Makes the note edits the audio for good: the clip already plays them,
+        so only the audio as it was sung is let go of, and with it the chance
+        to move a note again without reading it afresh. */
+    void applyNoteEdits();
+    NoteKeepChoice getNoteKeepChoice() const noexcept { return noteSession->keepChoice; }
+    void setNoteKeepChoice(NoteKeepChoice choice) noexcept { noteSession->keepChoice = choice; }
     /** Throws the capture away, back to the empty editor. */
     void clearCapture();
     bool isCapturing() const noexcept;
@@ -257,6 +270,8 @@ private:
         the store is only needed while a take is growing.
     */
     void rebuildClip();
+    /** A saved note session put back on the audio just loaded. */
+    void restoreNoteSession(const juce::XmlElement& saved);
     /** The clip, made from audio already in memory, as the one being edited. */
     void installClip(std::unique_ptr<AudioClip> clip);
     /** How often the clip may be rebuilt, in milliseconds.
@@ -354,6 +369,11 @@ private:
         the app feeling slow for no reason.
     */
     bool audioNeedsWriting = false;
+    std::shared_ptr<NoteSession> noteSession = std::make_shared<NoteSession>();
+    /** The file beside the project holding the audio as it was sung, and the
+        audio it was last written from: written again only when that changes. */
+    juce::String noteOriginalFileName;
+    std::weak_ptr<const juce::AudioBuffer<float>> noteOriginalWritten;
     std::function<void(const juce::File&, const juce::String&)> sendToPlaylistCallback;
     std::function<void(const std::vector<RegionFile>&, bool, const juce::String&)> sendRegionsCallback;
     std::function<void(const std::vector<AudioAnalysis::Note>&, double, const juce::String&)> notesCallback;

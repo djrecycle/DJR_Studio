@@ -124,7 +124,7 @@ NoteEditorView::NoteEditorView()
     tip(stopButton, TRANS("Stop"));
     tip(loopButton, TRANS("Loop the selected notes"));
     tip(backButton, TRANS("Back to the waveform"));
-    tip(mainToolButton, TRANS("Main tool: click a note to select it, Shift or Ctrl to add more"), "1");
+    tip(mainToolButton, TRANS("Main tool: click a note to select it, drag it up or down to move its pitch, double-click to snap it onto its note"), "1");
     tip(pitchToolButton, TRANS("Pitch tool") + later, "2");
     tip(formantToolButton, TRANS("Formant tool") + later, "3");
     tip(amplitudeToolButton, TRANS("Amplitude tool") + later, "4");
@@ -141,10 +141,12 @@ NoteEditorView::NoteEditorView()
     tip(keyButton, TRANS("The key: which lanes are in the scale, and what Scale snaps to"));
     tip(detectButton, TRANS("How the audio is read: changing it reads the notes again"));
     tip(gridButton, TRANS("Grid") + later);
-    tip(undoButton, TRANS("Undo") + later, "Ctrl+Z");
-    tip(redoButton, TRANS("Redo") + later, "Ctrl+Y");
-    tip(snapToNoteButton, TRANS("Snap to note") + later);
-    tip(resetAllButton, TRANS("Reset all") + later);
+    tip(undoButton, TRANS("Undo the last note edit"), "Ctrl+Z");
+    tip(redoButton, TRANS("Redo"), "Ctrl+Y");
+    tip(pianoRollButton, TRANS("The notes, as edited here, into a new piano roll track"));
+    tip(keepButton, TRANS("When the project closes: ask, keep the notes editable (the audio as it was sung is saved beside the project), or apply the edits"));
+    tip(snapToNoteButton, TRANS("Move the selected notes onto their nearest semitone"));
+    tip(resetAllButton, TRANS("Put the selected notes - or, with none selected, all of them - back as they were sung"));
 
     for (auto* button : allButtons())
     {
@@ -154,16 +156,17 @@ NoteEditorView::NoteEditorView()
 
     playButton.setBright(true);
     mainToolButton.setOn(true);
+    pianoRollButton.setVisible(false);
     gridButton.setMinimumWidth(70);
     detectButton.setMinimumWidth(120);
     keyButton.setMinimumWidth(100);
+    keepButton.setMinimumWidth(110);
     snapToNoteButton.setFilled(true);
 
     // There, as the design has them, but not offered until they do something.
     for (auto* button : { &pitchToolButton, &formantToolButton, &amplitudeToolButton, &timingToolButton,
                           &separationToolButton, &sibilantToolButton, &correctPitchButton, &quantizeButton,
-                          &levelingButton, &snapChordButton, &gridButton, &undoButton, &redoButton,
-                          &snapToNoteButton, &resetAllButton })
+                          &levelingButton, &snapChordButton, &gridButton })
         button->setEnabled(false);
 
     setWantsKeyboardFocus(true);
@@ -180,8 +183,8 @@ juce::Array<EditorButton*> NoteEditorView::allButtons()
 {
     return { &playButton, &stopButton, &loopButton, &backButton, &mainToolButton, &pitchToolButton, &formantToolButton,
              &amplitudeToolButton, &timingToolButton, &separationToolButton, &sibilantToolButton, &correctPitchButton,
-             &quantizeButton, &levelingButton, &snapOffButton, &snapChromaticButton, &snapScaleButton, &snapChordButton,
-             &keyButton, &detectButton, &gridButton, &undoButton, &redoButton, &snapToNoteButton, &resetAllButton };
+             &quantizeButton, &levelingButton, &pianoRollButton, &snapOffButton, &snapChromaticButton, &snapScaleButton, &snapChordButton,
+             &keyButton, &detectButton, &gridButton, &undoButton, &redoButton, &keepButton, &snapToNoteButton, &resetAllButton };
 }
 
 void NoteEditorView::setNoteMap(std::unique_ptr<NoteMap> map, const std::shared_ptr<const juce::AudioBuffer<float>>& audio)
@@ -189,6 +192,10 @@ void NoteEditorView::setNoteMap(std::unique_ptr<NoteMap> map, const std::shared_
     noteMap = std::move(map);
     noteMapFor = audio;
     channels = audio != nullptr ? audio->getNumChannels() : 0;
+    edits.assign(noteMap != nullptr ? noteMap->notes.size() : 0, {});
+    undoStack.clear();
+    redoStack.clear();
+    drag = Drag::none;
     selection.clear();
     hoveredNote = -1;
     shownPlayhead = -1.0;
@@ -214,9 +221,202 @@ void NoteEditorView::clear()
 {
     noteMap.reset();
     noteMapFor.reset();
+    edits.clear();
+    undoStack.clear();
+    redoStack.clear();
+    drag = Drag::none;
     selection.clear();
     hoveredNote = -1;
     refreshButtons();
+    repaint();
+}
+
+void NoteEditorView::adoptAudio(const std::shared_ptr<const juce::AudioBuffer<float>>& audio)
+{
+    if (noteMap != nullptr)
+        noteMapFor = audio;
+}
+
+//==============================================================================
+double NoteEditorView::shiftOf(int index) const
+{
+    return index >= 0 && index < static_cast<int>(edits.size()) ? edits[static_cast<size_t>(index)].pitchShift : 0.0;
+}
+
+float NoteEditorView::getShownPitch(int index) const
+{
+    if (noteMap == nullptr || index < 0 || index >= static_cast<int>(noteMap->notes.size()))
+        return -1.0f;
+
+    const auto& note = noteMap->notes[static_cast<size_t>(index)];
+    return note.isPitched() ? note.pitch + static_cast<float>(shiftOf(index)) : note.pitch;
+}
+
+void NoteEditorView::setEdits(std::vector<NoteEdit> newEdits)
+{
+    newEdits.resize(noteMap != nullptr ? noteMap->notes.size() : 0);
+    edits = std::move(newEdits);
+    undoStack.clear();
+    redoStack.clear();
+    refreshButtons();
+    repaint();
+}
+
+void NoteEditorView::commitEdits(std::vector<NoteEdit> before, const juce::String& name)
+{
+    if (before.size() == edits.size()
+        && std::equal(before.begin(), before.end(), edits.begin(),
+                      [] (const NoteEdit& a, const NoteEdit& b) { return std::abs(a.pitchShift - b.pitchShift) < 1.0e-6; }))
+        return;
+
+    // Enough to undo an evening of tuning, and no more than a few kilobytes
+    // a step even on a long take.
+    undoStack.push_back({ std::move(before), name });
+
+    if (undoStack.size() > 200)
+        undoStack.erase(undoStack.begin());
+
+    redoStack.clear();
+    refreshButtons();
+    repaint();
+
+    if (onEditsChanged)
+        onEditsChanged();
+}
+
+void NoteEditorView::shiftNotes(const std::vector<int>& notes, double semitones)
+{
+    if (noteMap == nullptr || std::abs(semitones) < 1.0e-6)
+        return;
+
+    auto before = edits;
+
+    for (const auto index : notes)
+        if (index >= 0 && index < static_cast<int>(edits.size()) && noteMap->notes[static_cast<size_t>(index)].isPitched())
+            edits[static_cast<size_t>(index)].pitchShift += semitones;
+
+    commitEdits(std::move(before), TRANS("Move pitch"));
+}
+
+void NoteEditorView::snapNotesToPitch(const std::vector<int>& notes)
+{
+    if (noteMap == nullptr)
+        return;
+
+    auto before = edits;
+
+    for (const auto index : notes)
+    {
+        if (index < 0 || index >= static_cast<int>(edits.size()) || ! noteMap->notes[static_cast<size_t>(index)].isPitched())
+            continue;
+
+        // Onto the semitone it is nearest to now, wherever an earlier edit left it.
+        const auto& note = noteMap->notes[static_cast<size_t>(index)];
+        edits[static_cast<size_t>(index)].pitchShift = std::round(getShownPitch(index)) - note.pitch;
+    }
+
+    commitEdits(std::move(before), TRANS("Snap to note"));
+}
+
+void NoteEditorView::resetNotes(const std::vector<int>& notes)
+{
+    auto before = edits;
+
+    for (const auto index : notes)
+        if (index >= 0 && index < static_cast<int>(edits.size()))
+            edits[static_cast<size_t>(index)] = {};
+
+    commitEdits(std::move(before), TRANS("Reset"));
+}
+
+double NoteEditorView::snappedShift(float fromPitch, double rawSemitones, bool free) const
+{
+    if (free || snap == Snap::off)
+        return rawSemitones;
+
+    const auto target = fromPitch + rawSemitones;
+    auto landing = std::round(target);
+
+    // The nearest note of the key; with no key, every semitone is one.
+    if (snap == Snap::scale && keyTonic >= 0)
+    {
+        auto best = landing;
+        auto bestDistance = std::numeric_limits<double>::max();
+
+        for (int step = -2; step <= 2; ++step)
+        {
+            const auto candidate = std::round(target) + step;
+
+            if (isInScale(static_cast<int>(candidate)) && std::abs(candidate - target) < bestDistance)
+            {
+                best = candidate;
+                bestDistance = std::abs(candidate - target);
+            }
+        }
+
+        landing = best;
+    }
+
+    return landing - fromPitch;
+}
+
+void NoteEditorView::undo()
+{
+    if (undoStack.empty())
+        return;
+
+    redoStack.push_back({ edits, undoStack.back().name });
+    edits = std::move(undoStack.back().edits);
+    undoStack.pop_back();
+    edits.resize(noteMap != nullptr ? noteMap->notes.size() : 0);
+    refreshButtons();
+    repaint();
+
+    if (onEditsChanged)
+        onEditsChanged();
+}
+
+void NoteEditorView::redo()
+{
+    if (redoStack.empty())
+        return;
+
+    undoStack.push_back({ edits, redoStack.back().name });
+    edits = std::move(redoStack.back().edits);
+    redoStack.pop_back();
+    edits.resize(noteMap != nullptr ? noteMap->notes.size() : 0);
+    refreshButtons();
+    repaint();
+
+    if (onEditsChanged)
+        onEditsChanged();
+}
+
+juce::String NoteEditorView::shiftText(double semitones)
+{
+    const auto sign = semitones >= 0.0 ? juce::String("+") : minus;
+    const auto amount = std::abs(semitones);
+
+    if (std::abs(amount - std::round(amount)) < 0.005)
+        return sign + juce::String(juce::roundToInt(amount)) + " st";
+
+    if (amount < 1.0)
+        return sign + juce::String(juce::roundToInt(amount * 100.0)) + " c";
+
+    return sign + juce::String(amount, 2) + " st";
+}
+
+void NoteEditorView::setCanSendToPianoRoll(bool canSend)
+{
+    pianoRollButton.setVisible(canSend);
+}
+
+void NoteEditorView::setKeepChoice(NoteKeepChoice choice)
+{
+    keepChoice = choice;
+    keepButton.setButtonText(choice == NoteKeepChoice::keepEditable ? TRANS("Keep editable")
+                             : choice == NoteKeepChoice::applyEdits ? TRANS("Apply edits") : TRANS("Ask"));
+    resized();
     repaint();
 }
 
@@ -271,6 +471,27 @@ void NoteEditorView::refreshButtons()
     snapScaleButton.setFilled(snap == Snap::scale);
     snapChordButton.setFilled(snap == Snap::chord);
     detectButton.setButtonText(noteMap != nullptr ? NoteDetections::getName(noteMap->detection) : TRANS("Melodic"));
+    pianoRollButton.setEnabled(noteMap != nullptr && std::any_of(noteMap->notes.begin(), noteMap->notes.end(),
+                                                                 [] (const NoteMap::Note& note) { return note.isPitched(); }));
+    undoButton.setEnabled(canUndo());
+    redoButton.setEnabled(canRedo());
+
+    auto pitchedSelected = false;
+
+    for (const auto index : selection)
+        pitchedSelected = pitchedSelected || noteMap->notes[static_cast<size_t>(index)].isPitched();
+
+    auto anyEdited = false;
+
+    if (selection.empty())
+        anyEdited = std::any_of(edits.begin(), edits.end(), [] (const NoteEdit& edit) { return ! edit.isNeutral(); });
+    else
+        for (const auto index : selection)
+            anyEdited = anyEdited || ! edits[static_cast<size_t>(index)].isNeutral();
+
+    snapToNoteButton.setEnabled(pitchedSelected);
+    resetAllButton.setEnabled(anyEdited);
+    resetAllButton.setButtonText(selection.empty() ? TRANS("Reset all") : TRANS("Reset selected"));
 }
 
 //==============================================================================
@@ -301,7 +522,8 @@ juce::String NoteEditorView::getSelectedNoteText() const
     if (! note.isPitched())
         return TRANS("Hit");
 
-    return noteName(juce::roundToInt(note.pitch)) + " " + centsText(note.pitch);
+    const auto pitch = getShownPitch(selection.front());
+    return noteName(juce::roundToInt(pitch)) + " " + centsText(pitch);
 }
 
 juce::String NoteEditorView::getStatusText() const
@@ -477,14 +699,18 @@ void NoteEditorView::centrePitches()
 
     std::vector<float> pitches;
 
-    for (const auto& note : noteMap->notes)
+    for (int i = 0; i < static_cast<int>(noteMap->notes.size()); ++i)
+    {
+        const auto& note = noteMap->notes[static_cast<size_t>(i)];
+
         if (note.isPitched() && note.end() >= viewStart && note.start <= viewStart + getVisibleLength())
-            pitches.push_back(note.pitch);
+            pitches.push_back(getShownPitch(i));
+    }
 
     if (pitches.empty())
-        for (const auto& note : noteMap->notes)
-            if (note.isPitched())
-                pitches.push_back(note.pitch);
+        for (int i = 0; i < static_cast<int>(noteMap->notes.size()); ++i)
+            if (noteMap->notes[static_cast<size_t>(i)].isPitched())
+                pitches.push_back(getShownPitch(i));
 
     auto middle = 64.0f;
 
@@ -565,7 +791,7 @@ void NoteEditorView::resized()
     layoutRow({ { &playButton }, { &stopButton }, { &loopButton }, {}, { &backButton }, {},
                 { &mainToolButton }, { &pitchToolButton }, { &formantToolButton }, { &amplitudeToolButton },
                 { &timingToolButton }, { &separationToolButton }, { &sibilantToolButton }, {},
-                { &correctPitchButton }, { &quantizeButton }, { &levelingButton } },
+                { &correctPitchButton }, { &quantizeButton }, { &levelingButton }, {}, { &pianoRollButton } },
               toolbarSidePad, rowAt(0), 4);
 
     layoutRow({ { nullptr, TRANS("Snap") }, { &snapOffButton }, { &snapChromaticButton }, { &snapScaleButton }, { &snapChordButton },
@@ -574,12 +800,16 @@ void NoteEditorView::resized()
                 { nullptr, TRANS("Grid") }, { &gridButton }, { &undoButton, 14 }, { &redoButton } },
               toolbarSidePad, rowAt(1), 3);
 
-    // The inspector's two actions, at its foot.
+    // The inspector's two actions at its foot, and above them what happens
+    // to the edits when the project closes.
     {
         auto inspector = getInspectorArea().reduced(16, 16);
         resetAllButton.setBounds(inspector.removeFromBottom(rowHeight));
         inspector.removeFromBottom(6);
         snapToNoteButton.setBounds(inspector.removeFromBottom(rowHeight));
+        inspector.removeFromBottom(10);
+        auto keepRow = inspector.removeFromBottom(rowHeight);
+        keepButton.setBounds(keepRow.removeFromRight(juce::jmin(keepRow.getWidth() - 60, juce::jmax(110, keepButton.getPreferredWidth()))));
     }
 
     if (needsOpeningView && noteMap != nullptr && getGridArea().getWidth() > 0)
@@ -827,11 +1057,12 @@ void NoteEditorView::drawGrid(juce::Graphics& g) const
         g.fillRect(juce::Rectangle<double>(readTo, grid.getY(), grid.getRight() - readTo, grid.getHeight()).toFloat());
 }
 
-void NoteEditorView::buildNoteShape(int index, juce::Path& outline, juce::Path& curve) const
+void NoteEditorView::buildNoteShape(int index, double shift, juce::Path& outline, juce::Path& curve) const
 {
     const auto& note = noteMap->notes[static_cast<size_t>(index)];
     const auto& track = noteMap->track;
-    const auto centre = yAtPitch(note.isPitched() ? note.pitch : percussionPitch());
+    const auto moved = static_cast<float>(shift);
+    const auto centre = yAtPitch(note.isPitched() ? note.pitch + moved : percussionPitch());
     const auto height = 13.0f + 5.0f * note.level;
     const auto left = static_cast<float>(xAtSample(note.start));
     const auto right = juce::jmax(left + 3.0f, static_cast<float>(xAtSample(note.end())) - 2.0f);
@@ -894,7 +1125,7 @@ void NoteEditorView::buildNoteShape(int index, juce::Path& outline, juce::Path& 
         }
 
         const auto x = juce::jlimit(left, right, static_cast<float>(xAtSample(noteMap->timeOfFrame(f) + track.frameSamples * 0.5)));
-        const auto y = juce::jlimit(centre - reach, centre + reach, yAtPitch(pitch));
+        const auto y = juce::jlimit(centre - reach, centre + reach, yAtPitch(pitch + moved));
 
         if (! drawing)
             curve.startNewSubPath(x, y);
@@ -911,7 +1142,7 @@ juce::Rectangle<float> NoteEditorView::getNoteArea(int index) const
         return {};
 
     const auto& note = noteMap->notes[static_cast<size_t>(index)];
-    const auto centre = yAtPitch(note.isPitched() ? note.pitch : percussionPitch());
+    const auto centre = yAtPitch(note.isPitched() ? getShownPitch(index) : percussionPitch());
     const auto height = 13.0f + 5.0f * note.level;
     const auto left = static_cast<float>(xAtSample(note.start));
     const auto right = juce::jmax(left + 3.0f, static_cast<float>(xAtSample(note.end())) - 2.0f);
@@ -954,7 +1185,20 @@ void NoteEditorView::drawNote(juce::Graphics& g, int index) const
     const auto hovered = index == hoveredNote;
     const auto area = getNoteArea(index);
     juce::Path outline, curve;
-    buildNoteShape(index, outline, curve);
+    buildNoteShape(index, shiftOf(index), outline, curve);
+    const auto dragging = drag == Drag::pitch && dragMoved && selected;
+
+    // Where it was before this drag, as an outline: what letting go leaves behind.
+    if (dragging && index < static_cast<int>(editsBeforeDrag.size()))
+    {
+        juce::Path ghost, ghostCurve;
+        buildNoteShape(index, editsBeforeDrag[static_cast<size_t>(index)].pitchShift, ghost, ghostCurve);
+        const float dashes[] { 3.0f, 3.0f };
+        juce::Path dashed;
+        juce::PathStrokeType(1.0f).createDashedStroke(dashed, ghost, dashes, 2);
+        g.setColour(Style::text().withAlpha(0.45f));
+        g.fillPath(dashed);
+    }
 
     if (hovered && ! selected)
     {
@@ -974,12 +1218,30 @@ void NoteEditorView::drawNote(juce::Graphics& g, int index) const
     if (! note.isPitched())
         return;
 
-    const auto cents = (note.pitch - std::round(note.pitch)) * 100.0f;
+    const auto pitch = getShownPitch(index);
+    const auto cents = (pitch - std::round(pitch)) * 100.0f;
 
-    if (selected)
+    if (dragging && index == dragNote)
+    {
+        // From where to where, while it is carried.
+        const auto from = note.pitch + static_cast<float>(editsBeforeDrag[static_cast<size_t>(index)].pitchShift);
+        const auto arrow = juce::String::fromUTF8(" \xe2\x86\x92 ");
+        const auto text = noteName(juce::roundToInt(from)) + arrow + noteName(juce::roundToInt(pitch)) + dot + shiftText(dragShift);
+        const auto font = Style::mono(10.0f, 500);
+        const auto width = juce::GlyphArrangement::getStringWidth(font, text) + 14.0f;
+        const auto tip = juce::Rectangle<float>(area.getX(), area.getY() - 23.0f, width, 19.0f);
+        g.setColour(card);
+        g.fillRoundedRectangle(tip, 4.0f);
+        g.setColour(Style::accent());
+        g.drawRoundedRectangle(tip, 4.0f, 1.0f);
+        g.setColour(Style::text());
+        g.setFont(font);
+        g.drawText(text, tip, juce::Justification::centred, false);
+    }
+    else if (selected)
     {
         // Its name and how far off, above it.
-        const auto text = noteName(juce::roundToInt(note.pitch)) + " " + centsText(note.pitch);
+        const auto text = noteName(juce::roundToInt(pitch)) + " " + centsText(pitch);
         const auto font = Style::mono(10.0f, 500);
         const auto width = juce::GlyphArrangement::getStringWidth(font, text) + 12.0f;
         const auto tag = juce::Rectangle<float>(area.getX(), area.getY() - 21.0f, width, 17.0f);
@@ -992,7 +1254,7 @@ void NoteEditorView::drawNote(juce::Graphics& g, int index) const
     else if (hovered && std::abs(cents) >= offPitchCents)
     {
         // Off its note: the lane's middle, and by how much.
-        const auto middle = yAtPitch(std::round(note.pitch));
+        const auto middle = yAtPitch(std::round(pitch));
         juce::Path line;
         line.startNewSubPath(area.getX() - 8.0f, middle);
         line.lineTo(area.getRight() + 8.0f, middle);
@@ -1002,7 +1264,7 @@ void NoteEditorView::drawNote(juce::Graphics& g, int index) const
         g.setColour(Style::accent().withAlpha(0.7f));
         g.fillPath(dashed);
 
-        const auto text = centsText(note.pitch);
+        const auto text = centsText(pitch);
         const auto font = Style::mono(10.0f, 500);
         const auto width = juce::GlyphArrangement::getStringWidth(font, text) + 12.0f;
         const auto badge = juce::Rectangle<float>(area.getRight() - width, area.getBottom() + 4.0f, width, 17.0f);
@@ -1116,7 +1378,8 @@ void NoteEditorView::drawInspector(juce::Graphics& g) const
     }
     else
     {
-        const auto name = note->isPitched() ? noteName(juce::roundToInt(note->pitch)) : TRANS("Hit");
+        const auto shown = getShownPitch(selection.front());
+        const auto name = note->isPitched() ? noteName(juce::roundToInt(shown)) : TRANS("Hit");
         const auto nameFont = Style::sans(30.0f, 700);
         const auto nameWidth = juce::roundToInt(juce::GlyphArrangement::getStringWidth(nameFont, name)) + 2;
         g.setColour(Style::accent());
@@ -1127,19 +1390,22 @@ void NoteEditorView::drawInspector(juce::Graphics& g) const
         {
             g.setColour(Style::soft());
             g.setFont(Style::mono(13.0f));
-            g.drawText(centsText(note->pitch), title.withTrimmedLeft(10).withTrimmedTop(6), juce::Justification::centredLeft, false);
+            const auto shift = shiftOf(selection.front());
+            g.drawText(centsText(shown) + (std::abs(shift) > 1.0e-6 ? dot + shiftText(shift) : juce::String()),
+                       title.withTrimmedLeft(10).withTrimmedTop(6), juce::Justification::centredLeft, false);
         }
     }
 
     area.removeFromTop(10);
 
-    // What each tool will change, as it stands: nothing changed yet.
+    // What each tool has changed, as it stands.
     struct Parameter { juce::String name, value; float fill; };
-    const auto cents = note != nullptr && note->isPitched() ? (note->pitch - std::round(note->pitch)) * 100.0f : 0.0f;
+    const auto shownPitch = note != nullptr ? getShownPitch(selection.front()) : 0.0f;
+    const auto cents = note != nullptr && note->isPitched() ? (shownPitch - std::round(shownPitch)) * 100.0f : 0.0f;
     const auto blank = note == nullptr;
     const auto dash = juce::String::fromUTF8("\xe2\x80\x94");
     const Parameter parameters[] {
-        { TRANS("Pitch center"), blank ? dash : centsText(note->isPitched() ? note->pitch : 0.0f), 0.5f + cents / 100.0f },
+        { TRANS("Pitch center"), blank ? dash : centsText(note->isPitched() ? shownPitch : 0.0f), 0.5f + cents / 100.0f },
         { TRANS("Pitch modulation"), blank ? dash : "100 %", 1.0f },
         { TRANS("Pitch drift"), blank ? dash : "100 %", 1.0f },
         { TRANS("Formant"), blank ? dash : "0.0 st", 0.5f },
@@ -1147,7 +1413,9 @@ void NoteEditorView::drawInspector(juce::Graphics& g) const
         { TRANS("Sibilant"), blank ? dash : "0 %", 0.5f },
     };
 
-    const auto bottomOfParameters = snapToNoteButton.getY() - 60;
+    const auto bottomOfParameters = keepButton.getY() - 60;
+
+    Style::drawCaption(g, TRANS("On close"), keepButton.getBounds().withX(area.getX()).withRight(keepButton.getX() - 6));
 
     for (const auto& parameter : parameters)
     {
@@ -1183,7 +1451,7 @@ void NoteEditorView::drawInspector(juce::Graphics& g) const
     }
 
     // Where and how long.
-    if (area.getY() + 40 <= snapToNoteButton.getY() - 8)
+    if (area.getY() + 40 <= keepButton.getY() - 8)
     {
         g.setColour(Style::divider());
         g.fillRect(area.removeFromTop(1));
@@ -1218,7 +1486,8 @@ void NoteEditorView::drawFooter(juce::Graphics& g) const
     bar = bar.reduced(16, 0);
     g.setColour(keyLabel);
     g.setFont(Style::sans(10.0f));
-    const auto hints = TRANS("Click select") + dot + TRANS("Ctrl+wheel zoom") + dot + TRANS("Shift+wheel scroll") + dot + TRANS("Space play");
+    const auto hints = TRANS("Drag pitch") + dot + TRANS("Alt free") + dot + TRANS("Double-click snap") + dot + TRANS("Ctrl+wheel zoom")
+                     + dot + TRANS("Space play");
     const auto hintsWidth = juce::roundToInt(juce::GlyphArrangement::getStringWidth(Style::sans(10.0f), hints)) + 4;
     g.drawText(hints, bar.removeFromRight(hintsWidth), juce::Justification::centredRight, false);
     g.drawText(getStatusText(), bar, juce::Justification::centredLeft, true);
@@ -1292,21 +1561,93 @@ void NoteEditorView::mouseDown(const juce::MouseEvent& event)
 
         setSelection(next);
     }
+    else if (std::binary_search(selection.begin(), selection.end(), note))
+    {
+        // Already one of the selected: they all go with it if it is dragged.
+        narrowOnRelease = selection.size() > 1;
+    }
     else
     {
         setSelection({ note });
+    }
+
+    // Taken hold of: up or down moves its pitch, and the others selected with it.
+    if (std::binary_search(selection.begin(), selection.end(), note) && noteMap->notes[static_cast<size_t>(note)].isPitched())
+    {
+        drag = Drag::pitch;
+        dragNote = note;
+        dragStartY = event.y;
+        dragMoved = false;
+        dragShift = 0.0;
+        editsBeforeDrag = edits;
     }
 }
 
 void NoteEditorView::mouseDrag(const juce::MouseEvent& event)
 {
     if (drag == Drag::overview)
+    {
         moveViewToOverview(event.x);
+        return;
+    }
+
+    if (drag != Drag::pitch || noteMap == nullptr)
+        return;
+
+    // A few pixels before it counts: a click that wobbles is still a click.
+    if (! dragMoved && std::abs(event.y - dragStartY) < 4)
+        return;
+
+    dragMoved = true;
+    narrowOnRelease = false;
+    const auto raw = (dragStartY - event.y) / static_cast<double>(laneHeight());
+    const auto from = noteMap->notes[static_cast<size_t>(dragNote)].pitch
+                    + static_cast<float>(editsBeforeDrag[static_cast<size_t>(dragNote)].pitchShift);
+    dragShift = snappedShift(from, raw, event.mods.isAltDown());
+    edits = editsBeforeDrag;
+
+    for (const auto index : selection)
+        if (noteMap->notes[static_cast<size_t>(index)].isPitched())
+            edits[static_cast<size_t>(index)].pitchShift += dragShift;
+
+    repaint();
 }
 
-void NoteEditorView::mouseUp(const juce::MouseEvent&)
+void NoteEditorView::mouseUp(const juce::MouseEvent& event)
 {
+    const auto was = drag;
     drag = Drag::none;
+
+    if (was == Drag::pitch && dragMoved)
+    {
+        // Only now does the audio follow: rendering on every pixel of a drag
+        // would make the drag itself stutter.
+        commitEdits(std::move(editsBeforeDrag), TRANS("Move pitch"));
+        editsBeforeDrag.clear();
+        repaint();
+        return;
+    }
+
+    editsBeforeDrag.clear();
+
+    if (narrowOnRelease)
+    {
+        narrowOnRelease = false;
+
+        if (const auto note = getNoteAt(event.getPosition()); note >= 0)
+            setSelection({ note });
+    }
+}
+
+void NoteEditorView::mouseDoubleClick(const juce::MouseEvent& event)
+{
+    const auto note = getNoteAt(event.getPosition());
+
+    if (noteMap == nullptr || note < 0)
+        return;
+
+    // The note double-clicked, and the others selected with it.
+    snapNotesToPitch(std::binary_search(selection.begin(), selection.end(), note) ? selection : std::vector<int> { note });
 }
 
 void NoteEditorView::moveViewToOverview(int x)
@@ -1366,6 +1707,15 @@ bool NoteEditorView::keyPressed(const juce::KeyPress& key)
 
     if (key == juce::KeyPress::escapeKey)
     {
+        // A drag under way goes back where it started; otherwise the selection goes.
+        if (drag == Drag::pitch && dragMoved)
+        {
+            edits = editsBeforeDrag;
+            drag = Drag::none;
+            repaint();
+            return true;
+        }
+
         setSelection({});
         return true;
     }
@@ -1395,7 +1745,7 @@ bool NoteEditorView::keyPressed(const juce::KeyPress& key)
             clampView();
         }
 
-        if (note.isPitched() && (yAtPitch(note.pitch) < getGridArea().getY() || yAtPitch(note.pitch) > getGridArea().getBottom()))
+        if (note.isPitched() && (yAtPitch(getShownPitch(next)) < getGridArea().getY() || yAtPitch(getShownPitch(next)) > getGridArea().getBottom()))
             centrePitches();
 
         repaint();
@@ -1403,8 +1753,27 @@ bool NoteEditorView::keyPressed(const juce::KeyPress& key)
     }
 
     const auto keyCode = key.getKeyCode() >= 'A' && key.getKeyCode() <= 'Z' ? key.getKeyCode() - 'A' + 'a' : key.getKeyCode();
+    const auto command = key.getModifiers().isCtrlDown() || key.getModifiers().isCommandDown();
 
-    if (keyCode == 'a' && (key.getModifiers().isCtrlDown() || key.getModifiers().isCommandDown()))
+    if (command && (keyCode == 'z' || keyCode == 'y'))
+    {
+        if (keyCode == 'y' || key.getModifiers().isShiftDown())
+            redo();
+        else
+            undo();
+
+        return true;
+    }
+
+    // A semitone at a press, or a cent at a press with Alt.
+    if ((key.getKeyCode() == juce::KeyPress::upKey || key.getKeyCode() == juce::KeyPress::downKey) && ! selection.empty())
+    {
+        const auto step = key.getModifiers().isAltDown() ? 0.01 : 1.0;
+        shiftNotes(selection, key.getKeyCode() == juce::KeyPress::upKey ? step : -step);
+        return true;
+    }
+
+    if (keyCode == 'a' && command)
     {
         std::vector<int> all(static_cast<size_t>(count));
 
@@ -1510,11 +1879,36 @@ void NoteEditorView::buttonClicked(juce::Button* button)
             playheadTimer.startTimerHz(30);
         }
     }
+    else if (button == &undoButton) undo();
+    else if (button == &redoButton) redo();
+    else if (button == &snapToNoteButton) snapNotesToPitch(selection);
+    else if (button == &resetAllButton)
+    {
+        if (selection.empty())
+        {
+            std::vector<int> all(edits.size());
+
+            for (size_t i = 0; i < all.size(); ++i)
+                all[i] = static_cast<int>(i);
+
+            resetNotes(all);
+        }
+        else
+        {
+            resetNotes(selection);
+        }
+    }
     else if (button == &snapOffButton) setSnap(Snap::off);
     else if (button == &snapChromaticButton) setSnap(Snap::chromatic);
     else if (button == &snapScaleButton) setSnap(Snap::scale);
     else if (button == &keyButton) showKeyMenu();
     else if (button == &detectButton) showDetectionMenu();
+    else if (button == &keepButton) showKeepMenu();
+    else if (button == &pianoRollButton)
+    {
+        if (onSendToPianoRoll)
+            onSendToPianoRoll();
+    }
 }
 
 void NoteEditorView::showKeyMenu()
@@ -1541,6 +1935,39 @@ void NoteEditorView::showKeyMenu()
             self->setKey(-1, false);
         else
             self->setKey(result % 100, result >= 200);
+    });
+}
+
+void NoteEditorView::showKeepMenu()
+{
+    juce::PopupMenu menu;
+    menu.addSectionHeader(TRANS("When the project closes"));
+    menu.addItem(1, TRANS("Ask"), true, keepChoice == NoteKeepChoice::ask);
+    menu.addItem(2, TRANS("Keep editable"), true, keepChoice == NoteKeepChoice::keepEditable);
+    menu.addItem(3, TRANS("Apply edits"), true, keepChoice == NoteKeepChoice::applyEdits);
+    menu.addSeparator();
+    menu.addItem(4, TRANS("Apply edits now"), noteMap != nullptr);
+
+    juce::Component::SafePointer<NoteEditorView> self(this);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&keepButton), [self] (int result)
+    {
+        if (self == nullptr || result <= 0)
+            return;
+
+        if (result == 4)
+        {
+            if (self->onApplyNow)
+                self->onApplyNow();
+
+            return;
+        }
+
+        const auto choice = result == 2 ? NoteKeepChoice::keepEditable : result == 3 ? NoteKeepChoice::applyEdits : NoteKeepChoice::ask;
+
+        if (self->onKeepChoiceChosen)
+            self->onKeepChoiceChosen(choice);
+        else
+            self->setKeepChoice(choice);
     });
 }
 
@@ -1840,6 +2267,89 @@ void NoteProgressOverlay::paint(juce::Graphics& g)
     g.fillRoundedRectangle(bar, 3.0f);
     g.setColour(Style::accent());
     g.fillRoundedRectangle(bar.withWidth(juce::jmax(6.0f, bar.getWidth() * static_cast<float>(shown))), 3.0f);
+}
+
+//==============================================================================
+namespace
+{
+    constexpr int keepRowHeight = 28;
+    constexpr int keepNameWidth = 150;
+}
+
+NoteKeepPrompt::NoteKeepPrompt(const juce::StringArray& trackNames)
+    : remember(TRANS("Remember for this project"))
+{
+    for (int i = 0; i < trackNames.size(); ++i)
+    {
+        Row row;
+        row.name = trackNames[i];
+        row.keep = std::make_unique<juce::ToggleButton>(TRANS("Keep editable"));
+        row.apply = std::make_unique<juce::ToggleButton>(TRANS("Apply edits"));
+        row.keep->setRadioGroupId(1000 + i);
+        row.apply->setRadioGroupId(1000 + i);
+        row.keep->setToggleState(true, juce::dontSendNotification);
+        addAndMakeVisible(*row.keep);
+        addAndMakeVisible(*row.apply);
+        rows.push_back(std::move(row));
+    }
+
+    remember.setTooltip(TRANS("Ask no more for these tracks: the answer is saved with the project, and can be changed in the Note Editor's On close list"));
+    addAndMakeVisible(remember);
+
+    // A row per track, a few at most in any real project; past a dozen the
+    // window would leave the screen, so those beyond share the last answer.
+    const auto shown = juce::jmin(12, static_cast<int>(rows.size()));
+    setSize(440, shown * keepRowHeight + 12 + keepRowHeight);
+}
+
+NoteKeepChoice NoteKeepPrompt::getChoice(int row) const
+{
+    if (row < 0 || row >= static_cast<int>(rows.size()))
+        return NoteKeepChoice::keepEditable;
+
+    row = juce::jmin(row, 11);
+    return rows[static_cast<size_t>(row)].apply->getToggleState() ? NoteKeepChoice::applyEdits : NoteKeepChoice::keepEditable;
+}
+
+void NoteKeepPrompt::setChoice(int row, NoteKeepChoice choice)
+{
+    if (row < 0 || row >= static_cast<int>(rows.size()))
+        return;
+
+    auto& target = rows[static_cast<size_t>(row)];
+    (choice == NoteKeepChoice::applyEdits ? target.apply : target.keep)->setToggleState(true, juce::sendNotificationSync);
+}
+
+void NoteKeepPrompt::paint(juce::Graphics& g)
+{
+    g.setColour(findColour(juce::Label::textColourId, true));
+    g.setFont(Style::sans(13.0f, 600));
+
+    for (size_t i = 0; i < rows.size() && i < 12; ++i)
+        g.drawFittedText(rows[i].name, 0, static_cast<int>(i) * keepRowHeight, keepNameWidth - 8, keepRowHeight,
+                         juce::Justification::centredLeft, 1);
+}
+
+void NoteKeepPrompt::resized()
+{
+    const auto optionWidth = (getWidth() - keepNameWidth) / 2;
+
+    for (size_t i = 0; i < rows.size(); ++i)
+    {
+        // Those past the twelfth are not shown, and follow the last that is.
+        const auto visible = i < 12;
+        rows[i].keep->setVisible(visible);
+        rows[i].apply->setVisible(visible);
+
+        if (! visible)
+            continue;
+
+        const auto y = static_cast<int>(i) * keepRowHeight;
+        rows[i].keep->setBounds(keepNameWidth, y, optionWidth, keepRowHeight);
+        rows[i].apply->setBounds(keepNameWidth + optionWidth, y, optionWidth, keepRowHeight);
+    }
+
+    remember.setBounds(0, getHeight() - keepRowHeight, getWidth(), keepRowHeight);
 }
 
 } // namespace djr

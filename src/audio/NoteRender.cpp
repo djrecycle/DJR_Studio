@@ -311,4 +311,120 @@ juce::AudioBuffer<float> NoteRender::render(const juce::AudioBuffer<float>& sour
     return out;
 }
 
+//==============================================================================
+bool NoteSession::hasEdits() const
+{
+    if (! isActive())
+        return false;
+
+    return map != nullptr ? NoteRender::changesAnything(edits) : ! savedEdits.empty();
+}
+
+bool NoteSession::belongsTo(const std::shared_ptr<const juce::AudioBuffer<float>>& clipAudio) const
+{
+    if (! isActive() || clipAudio == nullptr)
+        return false;
+
+    return clipAudio == original || (! rendered.expired() && rendered.lock() == clipAudio);
+}
+
+void NoteSession::clear()
+{
+    original.reset();
+    sampleRate = 0.0;
+    map.reset();
+    detection = NoteDetection::melodic;
+    firstSample = 0;
+    numSamples = 0;
+    edits.clear();
+    savedEdits.clear();
+    rendered.reset();
+}
+
+std::vector<NoteEdit> NoteSession::matchSavedEdits(const NoteMap& map, const std::vector<std::pair<double, NoteEdit>>& saved,
+                                                   double toleranceSamples)
+{
+    std::vector<NoteEdit> result(map.notes.size());
+
+    for (const auto& [start, edit] : saved)
+    {
+        auto best = -1;
+        auto bestDistance = toleranceSamples;
+
+        for (int i = 0; i < static_cast<int>(map.notes.size()); ++i)
+        {
+            const auto distance = std::abs(map.notes[static_cast<size_t>(i)].start - start);
+
+            if (distance <= bestDistance)
+            {
+                best = i;
+                bestDistance = distance;
+            }
+        }
+
+        if (best >= 0)
+            result[static_cast<size_t>(best)] = edit;
+    }
+
+    return result;
+}
+
+std::unique_ptr<juce::XmlElement> NoteSession::toXml() const
+{
+    auto xml = std::make_unique<juce::XmlElement>("NoteSession");
+    xml->setAttribute("detection", NoteDetections::toId(detection));
+    xml->setAttribute("first", firstSample);
+    xml->setAttribute("length", numSamples);
+
+    const auto addEdit = [&xml] (double start, const NoteEdit& edit)
+    {
+        auto* child = xml->createNewChildElement("Edit");
+        child->setAttribute("start", start);
+        child->setAttribute("pitch", edit.pitchShift);
+    };
+
+    if (map != nullptr)
+    {
+        for (size_t i = 0; i < map->notes.size() && i < edits.size(); ++i)
+            if (! edits[i].isNeutral())
+                addEdit(map->notes[i].start, edits[i]);
+    }
+    else
+    {
+        for (const auto& [start, edit] : savedEdits)
+            addEdit(start, edit);
+    }
+
+    return xml;
+}
+
+void NoteSession::restoreFromXml(const juce::XmlElement& xml)
+{
+    detection = NoteDetections::fromId(xml.getStringAttribute("detection"), NoteDetection::melodic);
+    firstSample = juce::jmax(0, xml.getIntAttribute("first"));
+    numSamples = juce::jmax(0, xml.getIntAttribute("length"));
+    map.reset();
+    edits.clear();
+    savedEdits.clear();
+
+    for (const auto* child : xml.getChildWithTagNameIterator("Edit"))
+    {
+        NoteEdit edit;
+        edit.pitchShift = child->getDoubleAttribute("pitch");
+
+        if (! edit.isNeutral())
+            savedEdits.emplace_back(child->getDoubleAttribute("start"), edit);
+    }
+}
+
+juce::String NoteSession::choiceToId(NoteKeepChoice choice)
+{
+    return choice == NoteKeepChoice::keepEditable ? "keep" : choice == NoteKeepChoice::applyEdits ? "apply" : "ask";
+}
+
+NoteKeepChoice NoteSession::choiceFromId(const juce::String& id)
+{
+    return id == "keep" ? NoteKeepChoice::keepEditable : id == "apply" ? NoteKeepChoice::applyEdits : NoteKeepChoice::ask;
+}
+
 } // namespace djr

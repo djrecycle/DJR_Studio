@@ -68,6 +68,10 @@ namespace
             processor.setMarksProvider([this] { return view.exportMarks(); });
             processor.setMarksConsumer([this] (const juce::XmlElement& marks) { view.importMarks(marks); });
 
+            // The note edits live in the plugin: closing this window, or
+            // saving the project, keeps them.
+            view.setNoteSession(processor.getNoteSession());
+
             view.setBeforeEditCallback([this] (const juce::String& name) { processor.pushUndo(name); });
 
             // A capture has no file behind it, so an export starts wherever the
@@ -524,6 +528,12 @@ void AudioEditorProcessor::rebuildClip()
 void AudioEditorProcessor::installClip(std::unique_ptr<AudioClip> clip)
 {
     capturedClip = std::move(clip);
+
+    // Other audio now - a take, a load, an undo past the edits: the notes
+    // read from the old audio say nothing about it.
+    if (noteSession->isActive() && (capturedClip == nullptr || ! noteSession->belongsTo(capturedClip->getSharedSamples())))
+        noteSession->clear();
+
     lastRebuildMs = juce::Time::getMillisecondCounter();
     audioNeedsWriting = true;
     ++captureVersion;
@@ -1250,9 +1260,21 @@ void AudioEditorProcessor::dropOnPlaylistAt(juce::Point<int> screenPosition)
     dropAtCallback(screenPosition, [this] { return writeToNewFile(); });
 }
 
+bool AudioEditorProcessor::hasEditableNotes() const
+{
+    return capturedClip != nullptr && noteSession->belongsTo(capturedClip->getSharedSamples()) && noteSession->hasEdits();
+}
+
+void AudioEditorProcessor::applyNoteEdits()
+{
+    noteSession->clear();
+    noteOriginalWritten.reset();
+}
+
 void AudioEditorProcessor::getStateInformation(juce::MemoryBlock& destination)
 {
     juce::XmlElement state("DJRAudioEditor");
+    state.setAttribute("noteKeep", NoteSession::choiceToId(noteSession->keepChoice));
 
     // The audio itself goes beside the project rather than into it: two
     // minutes of stereo is 42 MB, and base64 inside a project file would make
@@ -1279,6 +1301,34 @@ void AudioEditorProcessor::getStateInformation(juce::MemoryBlock& destination)
         }
     }
 
+    // Note edits kept editable: the audio as it was sung goes beside the
+    // project too, as FLAC - half the size, every sample kept - and only when
+    // it is not there already.
+    if (state.hasAttribute("audioFile") && hasEditableNotes())
+    {
+        if (noteOriginalFileName.isEmpty())
+            noteOriginalFileName = savedAudioFileName.upToLastOccurrenceOf(".", false, false) + "-sung.flac";
+
+        const auto file = getWorkingFolder().getChildFile(noteOriginalFileName);
+        auto written = noteOriginalWritten.lock() == noteSession->original && file.existsAsFile();
+
+        if (! written)
+        {
+            written = SampleTools::writeAudioFile(*noteSession->original, noteSession->sampleRate, file, audioFormats, 24).isEmpty();
+
+            if (written)
+                noteOriginalWritten = noteSession->original;
+        }
+
+        if (written)
+        {
+            auto session = noteSession->toXml();
+            session->setAttribute("audioFile", noteOriginalFileName);
+            session->setAttribute("audioPath", file.getFullPathName());
+            state.addChildElement(session.release());
+        }
+    }
+
     if (marksProvider != nullptr)
         storeMarks(marksProvider());
 
@@ -1295,6 +1345,7 @@ void AudioEditorProcessor::setStateInformation(const void* data, int sizeInBytes
     if (state == nullptr || ! state->hasTagName("DJRAudioEditor"))
         return;
 
+    noteSession->keepChoice = NoteSession::choiceFromId(state->getStringAttribute("noteKeep"));
     const auto name = state->getStringAttribute("audioFile");
 
     if (name.isEmpty())
@@ -1327,7 +1378,48 @@ void AudioEditorProcessor::setStateInformation(const void* data, int sizeInBytes
             if (marksConsumer != nullptr)
                 marksConsumer(*saved);
         }
+
+        if (const auto* saved = state->getChildByName("NoteSession"))
+            restoreNoteSession(*saved);
     }
+}
+
+void AudioEditorProcessor::restoreNoteSession(const juce::XmlElement& saved)
+{
+    const auto name = saved.getStringAttribute("audioFile");
+    auto file = getWorkingFolder().getChildFile(name);
+
+    if (name.isEmpty() || ! file.existsAsFile())
+        file = juce::File(saved.getStringAttribute("audioPath"));
+
+    std::unique_ptr<juce::AudioFormatReader> reader(file.existsAsFile() ? audioFormats.createReaderFor(file) : nullptr);
+    const auto clipAudio = capturedClip != nullptr ? capturedClip->getSharedSamples() : nullptr;
+
+    // Only onto the same shape of audio it was edited into: anything else and
+    // the notes' places would point at the wrong samples.
+    if (reader == nullptr || clipAudio == nullptr || reader->lengthInSamples != clipAudio->getNumSamples()
+        || static_cast<int>(reader->numChannels) != clipAudio->getNumChannels())
+        return;
+
+    auto audio = std::make_shared<juce::AudioBuffer<float>>(clipAudio->getNumChannels(), clipAudio->getNumSamples());
+
+    if (! reader->read(audio.get(), 0, audio->getNumSamples(), 0, true, true))
+        return;
+
+    noteSession->clear();
+    noteSession->restoreFromXml(saved);
+
+    if (noteSession->savedEdits.empty() || noteSession->firstSample + noteSession->numSamples > audio->getNumSamples())
+    {
+        noteSession->clear();
+        return;
+    }
+
+    noteSession->original = audio;
+    noteSession->sampleRate = reader->sampleRate;
+    noteSession->rendered = clipAudio;
+    noteOriginalFileName = file.getFileName();
+    noteOriginalWritten = noteSession->original;
 }
 
 } // namespace djr

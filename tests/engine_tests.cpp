@@ -2843,6 +2843,93 @@ int main()
 
         auto other = std::make_shared<const juce::AudioBuffer<float>>(take);
         check(! editor.isShowing(other), "note editor view: notes read from one buffer are not another's, however alike");
+
+        // Editing: dragged, snapped, undone - and only said once the mouse is let go.
+        auto editsTold = 0;
+        editor.onEditsChanged = [&] { ++editsTold; };
+        const auto mouse = [&] (juce::Point<int> at, juce::ModifierKeys mods)
+        {
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), at.toFloat(),
+                                    mods.withFlags(juce::ModifierKeys::leftButtonModifier), 1.0f, 0, 0, 0, 0,
+                                    &editor, &editor, juce::Time::getCurrentTime(), at.toFloat(), juce::Time::getCurrentTime(), 1, false);
+        };
+        const auto dragBy = [&] (int pixelsUp, juce::ModifierKeys mods, bool letGo)
+        {
+            const auto from = editor.getNoteArea(0).getCentre().roundToInt();
+            editor.mouseDown(mouse(from, mods));
+            editor.mouseDrag(mouse(from.translated(0, -pixelsUp / 2), mods));
+            editor.mouseDrag(mouse(from.translated(0, -pixelsUp), mods));
+
+            if (letGo)
+                editor.mouseUp(mouse(from.translated(0, -pixelsUp), mods));
+        };
+        const auto shown = [&] { return editor.getShownPitch(0); };
+
+        click(centre, {});
+        check(editsTold == 0 && editor.getEdits().size() == 1 && editor.getEdits()[0].isNeutral(),
+              "note edit: a click on a note selects it and changes nothing");
+
+        editor.setSnap(djr::NoteEditorView::Snap::chromatic);
+        dragBy(40, {}, false);
+        check(editsTold == 0 && std::abs(shown() - 71.0f) < 0.001f,
+              "note edit: dragged two lanes up with Chromatic snap, A4 +10 c lands on B4 exactly - and nothing is said while the mouse is held (got "
+                  + juce::String(shown(), 3) + ")");
+        editor.mouseUp(mouse(editor.getNoteArea(0).getCentre().roundToInt(), {}));
+        check(editsTold == 1 && editor.canUndo() && editor.getSelectedNoteText() == "B4 " + djr::NoteEditorView::centsText(71.0f),
+              "note edit: let go, the edit is made once, as a step that can be undone");
+
+        editor.setSnap(djr::NoteEditorView::Snap::off);
+        dragBy(10, {}, true);
+        check(std::abs(shown() - 71.5f) < 0.001f, "note edit: with snap off it moves freely, half a lane is half a semitone");
+        editor.setSnap(djr::NoteEditorView::Snap::chromatic);
+        dragBy(-6, juce::ModifierKeys::altModifier, true);
+        check(std::abs(shown() - 71.2f) < 0.001f, "note edit: Alt moves freely whatever the snap");
+
+        editor.setSnap(djr::NoteEditorView::Snap::scale);
+        editor.setKey(9, true);
+        check(std::abs(editor.snappedShift(72.0f, 1.4, false) - 2.0) < 1.0e-6 && std::abs(editor.snappedShift(72.0f, 0.4, false)) < 1.0e-6
+                  && std::abs(editor.snappedShift(72.0f, 1.0, true) - 1.0) < 1.0e-6,
+              "note edit: Scale snap in A minor goes past C# to D, stays on C for a small drag, and free is free");
+
+        editor.mouseDoubleClick(mouse(editor.getNoteArea(0).getCentre().roundToInt(), {}));
+        check(std::abs(shown() - 71.0f) < 0.001f && editsTold == 4, "note edit: a double-click snaps the note onto its nearest semitone");
+
+        editor.undo();
+        check(std::abs(shown() - 71.2f) < 0.001f && editor.canRedo() && editsTold == 5, "note edit: undo puts the last edit back");
+        editor.redo();
+        check(std::abs(shown() - 71.0f) < 0.001f && editsTold == 6, "note edit: and redo makes it again");
+
+        editor.keyPressed(juce::KeyPress(juce::KeyPress::upKey));
+        check(std::abs(shown() - 72.0f) < 0.001f, "note edit: the up arrow moves the selected note a semitone");
+        editor.keyPressed(juce::KeyPress('z', juce::ModifierKeys::ctrlModifier, 0));
+        check(std::abs(shown() - 71.0f) < 0.001f, "note edit: Ctrl+Z undoes it");
+
+        dragBy(40, {}, false);
+        editor.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
+        editor.mouseUp(mouse(editor.getNoteArea(0).getCentre().roundToInt(), {}));
+        check(std::abs(shown() - 71.0f) < 0.001f && editsTold == 8, "note edit: Escape during a drag puts the note back, and makes no edit");
+
+        editor.resetNotes({ 0 });
+        check(editor.getEdits()[0].isNeutral() && editor.getSelectedNoteText() == "A4 +10 c",
+              "note edit: reset puts it back as it was sung");
+
+        std::vector<djr::NoteEdit> restored(1);
+        restored[0].pitchShift = -1.0;
+        const auto editsToldBefore = editsTold;
+        editor.setEdits(restored);
+        check(std::abs(shown() - 68.1f) < 0.001f && ! editor.canUndo() && editsTold == editsToldBefore,
+              "note edit: edits put back from a session show, with nothing to undo and nothing said");
+
+        // The question at closing: Keep editable unless told otherwise.
+        djr::NoteKeepPrompt prompt({ "Vocal", "Bass" });
+        check(prompt.getNumRows() == 2 && prompt.getChoice(0) == djr::NoteKeepChoice::keepEditable
+                  && prompt.getChoice(1) == djr::NoteKeepChoice::keepEditable && ! prompt.shouldRemember(),
+              "note keep prompt: each track starts on Keep editable, nothing remembered");
+        prompt.setChoice(1, djr::NoteKeepChoice::applyEdits);
+        prompt.setRemember(true);
+        check(prompt.getChoice(0) == djr::NoteKeepChoice::keepEditable && prompt.getChoice(1) == djr::NoteKeepChoice::applyEdits
+                  && prompt.shouldRemember(),
+              "note keep prompt: an answer per track, and Remember");
     }
 
     // --- Note editor: a drum part read as hits, no pitch ----------------------
@@ -2990,6 +3077,143 @@ int main()
                   "note render: C4 moved down three semitones is heard as A3, its vibrato still in it (spread "
                       + juce::String(spread, 2) + ")");
             check(identical(lowered, voice, 0.0, 1.9), "note render: and the first note is untouched");
+
+            // The whole way: the Audio Editor's note editor, a note moved, the
+            // clip, a window closed, a project saved and opened again.
+            const auto waitForNotes = [] (djr::SampleEditorView& view)
+            {
+                for (int i = 0; i < 500 && view.isReadingNotes(); ++i)
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
+            };
+            const auto pitchOfFirst = [&] (const djr::AudioEditorProcessor& processor)
+            {
+                const auto notes = heardIn(*const_cast<djr::AudioEditorProcessor&>(processor).getEditedClip()->getSharedSamples());
+                return notes.empty() ? -1.0f : notes[0].pitch;
+            };
+            const auto openOn = [] (djr::SampleEditorView& view, djr::AudioEditorProcessor& processor)
+            {
+                view.setSize(1000, 576);
+                view.setClipSource([&processor] { return processor.getEditedClip(); }, "voice");
+                view.setNoteSession(processor.getNoteSession());
+                view.setBeforeEditCallback([&processor] (const juce::String& name) { processor.pushUndo(name); });
+                view.setEditCallback([&processor] (const juce::String& name) { if (name.isNotEmpty()) processor.commitClipEdits(); });
+            };
+
+            const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                    .getChildFile("djr-note-session-" + juce::Uuid().toDashedString().substring(0, 8));
+            djr::AudioEditorProcessor processor;
+            processor.prepareToPlay(rate, 512);
+            processor.setWorkingFolder(folder);
+            processor.adoptAudio(voice, length, rate, "voice");
+            const auto sung = processor.getEditedClip()->getSharedSamples();
+            juce::MemoryBlock state;
+
+            {
+                djr::SampleEditorView view;
+                openOn(view, processor);
+                view.startNoteAnalysis(djr::NoteDetection::melodic);
+                waitForNotes(view);
+                auto* notes = view.getNoteEditor();
+                check(view.isNoteEditorShown() && notes != nullptr && notes->getNoteMap()->notes.size() == 2 && ! processor.hasEditableNotes(),
+                      "note session: the notes are read in the Audio Editor, nothing edited yet");
+
+                if (notes != nullptr && notes->getNoteMap()->notes.size() == 2)
+                {
+                    notes->shiftNotes({ 0 }, 2.0);
+                    const auto moved = processor.getEditedClip()->getSharedSamples();
+                    check(moved != sung && std::abs(pitchOfFirst(processor) - 59.0f) < 0.1f,
+                          "note session: a note moved up two semitones is heard so in the clip (heard "
+                              + juce::String(pitchOfFirst(processor), 2) + ")");
+                    check(view.isNoteEditorShown() && notes->isShowing(moved) && processor.hasEditableNotes()
+                              && processor.getNoteSession()->original == sung && processor.canUndo(),
+                          "note session: the note editor stays open on the edited audio, the audio as sung kept, the edit a step back");
+
+                    notes->shiftNotes({ 0 }, -2.0);
+                    const auto& back = *processor.getEditedClip()->getSharedSamples();
+                    check(identical(back, voice, 0.0, 4.0) && ! processor.hasEditableNotes(),
+                          "note session: moved back, the clip is the voice as sung again, sample for sample - rendered from the original, not from the edit");
+                    notes->undo();
+                    check(std::abs(pitchOfFirst(processor) - 59.0f) < 0.1f, "note session: the note editor's undo is heard too");
+
+                    // To piano roll: the notes as edited, from the start of what was read.
+                    std::vector<djr::AudioAnalysis::Note> sent;
+                    view.setNotesCallback([&] (const std::vector<djr::AudioAnalysis::Note>& got, double, const juce::String&) { sent = got; });
+
+                    if (notes->onSendToPianoRoll)
+                        notes->onSendToPianoRoll();
+
+                    check(sent.size() == 2 && sent[0].midi == 59 && sent[1].midi == 60
+                              && std::abs(sent[0].startSamples - notes->getNoteMap()->notes[0].start) < 1.0,
+                          "note session: To piano roll sends the notes with the edit in them - B3, then C4");
+                }
+            }
+
+            {
+                djr::SampleEditorView again;
+                openOn(again, processor);
+                again.openNoteEditor();
+                check(again.isNoteEditorShown() && ! again.isReadingNotes() && again.getNoteEditor() != nullptr
+                          && std::abs(again.getNoteEditor()->getEdits()[0].pitchShift - 2.0) < 1.0e-6,
+                      "note session: the window closed and opened again, the same notes and edits are there, not read again");
+            }
+
+            processor.getStateInformation(state);
+            const auto sungFiles = folder.findChildFiles(juce::File::findFiles, false, "*-sung.flac");
+            check(sungFiles.size() == 1, "note session: saved, the audio as sung is written beside the project as FLAC");
+
+            {
+                djr::AudioEditorProcessor reopened;
+                reopened.prepareToPlay(rate, 512);
+                reopened.setWorkingFolder(folder);
+                reopened.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+                const auto edited = reopened.getEditedClip() != nullptr ? reopened.getEditedClip()->getSharedSamples() : nullptr;
+                check(reopened.hasEditableNotes() && reopened.getNoteSession()->map == nullptr
+                          && reopened.getNoteSession()->savedEdits.size() == 1 && std::abs(pitchOfFirst(reopened) - 59.0f) < 0.1f,
+                      "note session: opened again, the edited audio plays and its edits are still editable");
+
+                djr::SampleEditorView view;
+                openOn(view, reopened);
+                view.openNoteEditor();
+                waitForNotes(view);
+                check(view.isNoteEditorShown() && view.getNoteEditor() != nullptr
+                          && std::abs(view.getNoteEditor()->getEdits()[0].pitchShift - 2.0) < 1.0e-6
+                          && view.getNoteEditor()->getEdits()[1].isNeutral()
+                          && reopened.getEditedClip()->getSharedSamples() == edited,
+                      "note session: Edit notes reads the audio as sung again and finds each edit its note, the clip left as it was");
+
+                if (view.getNoteEditor() != nullptr && view.getNoteEditor()->getNoteMap() != nullptr)
+                {
+                    view.getNoteEditor()->resetNotes({ 0 });
+                    // Within 24-bit FLAC's own rounding of the float voice.
+                    const auto& reset = *reopened.getEditedClip()->getSharedSamples();
+                    auto worst = 0.0f;
+
+                    for (int channel = 0; channel < 2; ++channel)
+                        for (int i = 0; i < length; ++i)
+                            worst = juce::jmax(worst, std::abs(reset.getSample(channel, i) - voice.getSample(channel, i)));
+
+                    check(worst < 1.0e-6f, "note session: and reset there brings back the voice as sung, from the FLAC (worst difference "
+                                               + juce::String(worst, 9) + ")");
+                    view.getNoteEditor()->undo();
+                }
+
+                reopened.setNoteKeepChoice(djr::NoteKeepChoice::applyEdits);
+                reopened.applyNoteEdits();
+                juce::MemoryBlock applied;
+                reopened.getStateInformation(applied);
+                const auto xml = juce::AudioProcessor::getXmlFromBinary(applied.getData(), static_cast<int>(applied.getSize()));
+                check(! reopened.hasEditableNotes() && std::abs(pitchOfFirst(reopened) - 59.0f) < 0.1f && xml != nullptr
+                          && xml->getChildByName("NoteSession") == nullptr && xml->getStringAttribute("noteKeep") == "apply",
+                      "note session: Apply edits keeps the edited audio and drops the session; the choice is saved with the project");
+
+                djr::AudioEditorProcessor third;
+                third.setWorkingFolder(folder);
+                third.setStateInformation(applied.getData(), static_cast<int>(applied.getSize()));
+                check(third.getNoteKeepChoice() == djr::NoteKeepChoice::applyEdits && ! third.hasEditableNotes(),
+                      "note session: and comes back with it");
+            }
+
+            folder.deleteRecursively();
         }
     }
 
