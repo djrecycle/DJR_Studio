@@ -21,6 +21,8 @@ namespace djr
     note, with its own undo - and hands on through onEditsChanged once the
     mouse is let go; turning the edits into sound is the owner's job.
 */
+class NoteMacroCard;
+
 class NoteEditorView final : public juce::Component,
                              private juce::Button::Listener
 {
@@ -99,10 +101,10 @@ public:
     void setSnap(Snap newSnap);
 
     /** Main moves pitch up and down and time sideways, Pitch scales a note's
-        wobble (Alt: its wander), Timing only moves time,
-        Separation splits a note where it is clicked and joins two at a
-        double-click between them. */
-    enum class Tool { main, pitch, timing, separation };
+        wobble (Alt: its wander), Amplitude makes it louder or quieter (a
+        double-click mutes it), Timing only moves time, Separation splits a
+        note where it is clicked and joins two at a double-click between them. */
+    enum class Tool { main, pitch, amplitude, timing, separation };
     Tool getTool() const noexcept { return tool; }
     void setTool(Tool newTool);
 
@@ -129,18 +131,53 @@ public:
     /** Joins a note with the next, as one step. */
     bool joinNotes(int index);
 
+    // Level ------------------------------------------------------------------
+    /** Changes `notes` by `decibels`, as one step, each kept between the
+        quietest and the loudest a note can be made. */
+    void changeGain(const std::vector<int>& notes, double decibels);
+    /** Mutes `notes` - or, when all of them are muted already, brings them
+        back - as one step. */
+    void toggleMute(const std::vector<int>& notes);
+    static constexpr double quietestGain = -36.0;
+    static constexpr double loudestGain = 12.0;
+
+    // The macros -------------------------------------------------------------
+    /** What the macros work on: the selected notes, or all of them. */
+    std::vector<int> macroNotes() const;
+    /** Correct pitch, as one step: each pitched one of `notes` moved
+        `centre` (0 to 1) of the way onto its note - the nearest semitone, or
+        with `toScale` the nearest note of the key - and its drift taken down
+        by `drift` (0 to 1). Its vibrato stays. */
+    void correctPitch(const std::vector<int>& notes, double centre, double drift, bool toScale);
+    /** Quantize time, as one step: each of `notes` started `intensity` (0 to
+        1) of the way to the nearest line of a grid `beats` apart, as far as
+        its neighbours let it. */
+    void quantizeTime(const std::vector<int>& notes, double beats, double intensity);
+    /** Leveling, as one step: each of `notes` louder than their average
+        brought `loud` (0 to 1) of the way down to it, each quieter `quiet` of
+        the way up. Pitch and time are not touched. */
+    void levelNotes(const std::vector<int>& notes, double loud, double quiet);
+
+    enum class Macro { correctPitch, quantizeTime, leveling };
+    /** Opens a macro's card over the editor; Apply runs it on macroNotes(). */
+    void showMacro(Macro macro);
+    /** The card open, or null. */
+    NoteMacroCard* getMacroCard() const noexcept { return macroCard.get(); }
+
     // The inspector ----------------------------------------------------------
     /** Its rows: Pitch center, Pitch modulation, Pitch drift, Formant,
-        Amplitude, Sibilant. The first three can be changed. */
+        Amplitude, Sibilant. */
     static constexpr int numParameters = 6;
-    static constexpr int editableParameters = 3;
+    static constexpr int amplitudeRow = 4;
+    /** Whether a row can be changed here yet: the pitch rows and Amplitude. */
+    static bool isEditable(int row) noexcept { return (row >= 0 && row <= 2) || row == amplitudeRow; }
     /** A row's bar, which a press or drag sets, and its reset button. Empty
         for a row the inspector has no room for. */
     juce::Rectangle<int> getParameterBar(int row) const;
     juce::Rectangle<int> getParameterReset(int row) const;
     /** Sets a row's value on every selected pitched note, as one step: cents
-        off the semitone for Pitch center (-50 to 50), a scale for the others
-        (0 to 2). */
+        off the semitone for Pitch center (-50 to 50), a scale for modulation
+        and drift (0 to 2), decibels for Amplitude (on hits too). */
     void setParameter(int row, double value);
     void resetParameter(int row);
 
@@ -268,6 +305,14 @@ private:
     void showKeyMenu();
     void showDetectionMenu();
     void showKeepMenu();
+    void closeMacro();
+    /** A grid `beats` apart, in samples, at the tempo. */
+    double beatSamples(double beats) const;
+    /** The note nearest `pitch`: a semitone, or with `toScale` (and a key) a
+        note of the key. */
+    double nearestTarget(double pitch, bool toScale) const;
+    /** A note's height on the grid, its gain counted. */
+    float blobHeight(const NoteMap::Note& note, const NoteEdit& edit) const;
     void togglePlayback();
     void refreshButtons();
 
@@ -291,6 +336,12 @@ private:
     /** Where the pointer is over the grid, for the separation tool's line. */
     juce::Point<int> pointer { -1, -1 };
     NoteKeepChoice keepChoice = NoteKeepChoice::ask;
+    std::unique_ptr<NoteMacroCard> macroCard, retiredMacroCard;
+    /** The macros' settings, as they were last left. */
+    double correctCentre = 0.7, correctDrift = 0.3;
+    bool correctToScale = true;
+    double quantizeBeats = 0.25, quantizeIntensity = 0.6;
+    double levelLoud = 0.4, levelQuiet = 0.4;
 
     double viewStart = 0.0;
     double samplesPerPixel = 100.0;
@@ -299,7 +350,7 @@ private:
 
     /** `undecided`: a Main tool drag that has not moved far enough yet to say
         whether it is up and down (pitch) or sideways (time). */
-    enum class Drag { none, overview, undecided, pitch, time, start, end, modulation, drift, parameter };
+    enum class Drag { none, overview, undecided, pitch, time, start, end, modulation, drift, gain, parameter };
     Drag drag = Drag::none;
     double overviewGrabOffset = 0.0;
     /** A pitch drag: the note taken hold of, where, the edits from before it,
@@ -365,6 +416,68 @@ private:
     juce::Rectangle<int> snapGroupArea;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(NoteEditorView)
+};
+
+/** A macro's card: its settings, a little picture of what they do, Cancel
+    and Apply. Drawn over the whole editor, which it dims. */
+class NoteMacroCard final : public juce::Component
+{
+public:
+    using Macro = NoteEditorView::Macro;
+
+    /** `notesText`: "3 notes", "all notes". `scaleText`: the key the
+        Target can snap to, "Scale · A minor" - empty when there is none. */
+    NoteMacroCard(Macro macro, const juce::String& notesText, const juce::String& scaleText);
+
+    Macro getMacro() const noexcept { return macro; }
+
+    /** Its sliders, 0 to 1: Pitch center and Pitch drift, Intensity, or
+        Even out loud notes and Even out quiet notes. */
+    int getNumSliders() const noexcept { return macro == Macro::quantizeTime ? 1 : 2; }
+    double getValue(int slider) const;
+    void setValue(int slider, double value);
+    juce::Rectangle<int> getSliderBar(int slider) const;
+
+    /** Correct pitch: onto the key's notes, or every semitone. */
+    bool isToScale() const noexcept { return toScale; }
+    void setToScale(bool shouldSnapToScale);
+    /** Quantize time: the grid, in beats - 1, 0.5, 0.25 or 0.125. */
+    double getGridBeats() const noexcept { return gridBeats; }
+    void setGridBeats(double beats);
+    juce::Rectangle<int> getCardArea() const;
+
+    std::function<void()> onApply, onCancel;
+
+    void paint(juce::Graphics& g) override;
+    void resized() override;
+    void mouseDown(const juce::MouseEvent& event) override;
+    void mouseDrag(const juce::MouseEvent& event) override;
+    void mouseUp(const juce::MouseEvent& event) override;
+    bool keyPressed(const juce::KeyPress& key) override;
+
+private:
+    juce::Rectangle<int> getPreviewArea() const;
+    juce::Rectangle<int> getSliderRow(int slider) const;
+    void drawPreview(juce::Graphics& g, juce::Rectangle<float> area) const;
+    void refreshButtons();
+
+    Macro macro;
+    juce::String notesText, scaleText;
+    double values[2] { 0.5, 0.5 };
+    bool toScale = true;
+    double gridBeats = 0.25;
+    int draggedSlider = -1;
+
+    using Kind = EditorButton::Kind;
+    EditorButton targetButton { "Target", Kind::dropdown, EditorStyle::Glyph::none, "Chromatic" };
+    EditorButton gridButtons[4] { { "1/4", Kind::pill, EditorStyle::Glyph::none, "1/4" },
+                                  { "1/8", Kind::pill, EditorStyle::Glyph::none, "1/8" },
+                                  { "1/16", Kind::pill, EditorStyle::Glyph::none, "1/16" },
+                                  { "1/32", Kind::pill, EditorStyle::Glyph::none, "1/32" } };
+    EditorButton cancelButton { "Cancel", Kind::pill, EditorStyle::Glyph::none, "Cancel" };
+    EditorButton applyButton { "Apply", Kind::pill, EditorStyle::Glyph::none, "Apply" };
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(NoteMacroCard)
 };
 
 /** "Detect notes": how the audio is to be read, before the note editor opens
