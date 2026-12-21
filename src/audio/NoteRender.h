@@ -21,14 +21,23 @@ struct NoteEdit
     double timeShift = 0.0;
     /** Its new length over the length it was sung with. */
     double stretch = 1.0;
+    /** How much of its fast wobble - vibrato, the shake of a held note - it
+        keeps: 0 flat, 1 as sung, 2 twice as wide. */
+    double modulation = 1.0;
+    /** The same for its slow wander: the scoop into it, the sag as it fades. */
+    double drift = 1.0;
 
-    bool changesPitch() const noexcept { return std::abs(pitchShift) >= 1.0e-6; }
+    bool changesPitch() const noexcept
+    {
+        return std::abs(pitchShift) >= 1.0e-6 || std::abs(modulation - 1.0) >= 1.0e-6 || std::abs(drift - 1.0) >= 1.0e-6;
+    }
     bool changesTime() const noexcept { return std::abs(timeShift) >= 0.5 || std::abs(stretch - 1.0) >= 1.0e-6; }
     bool isNeutral() const noexcept { return ! changesPitch() && ! changesTime(); }
     bool operator== (const NoteEdit& other) const noexcept
     {
         return std::abs(pitchShift - other.pitchShift) < 1.0e-6 && std::abs(timeShift - other.timeShift) < 0.5
-            && std::abs(stretch - other.stretch) < 1.0e-6;
+            && std::abs(stretch - other.stretch) < 1.0e-6 && std::abs(modulation - other.modulation) < 1.0e-6
+            && std::abs(drift - other.drift) < 1.0e-6;
     }
     bool operator!= (const NoteEdit& other) const noexcept { return ! operator== (other); }
 };
@@ -66,6 +75,15 @@ namespace NoteRender
 
     /** Whether any of `edits` changes anything. */
     bool changesAnything(const std::vector<NoteEdit>& edits);
+
+    /** A note's pitch frame by frame - [firstFrame, firstFrame + numFrames)
+        of the track - as `edit` makes it: moved by its shift, its wobble and
+        its wander scaled. Below 0 where nothing is pitched.
+
+        The pitch as sung is split three ways: the note's centre, the drift
+        (the pitch smoothed over a fifth of a second, less the centre), and
+        the modulation (what is left - the vibrato). */
+    std::vector<float> pitchCurve(const NoteMap& map, int noteIndex, const NoteEdit& edit);
 
     /** Where a note starts and ends once `edit` has moved it, in samples. */
     double placedStart(const NoteMap::Note& note, const NoteEdit& edit);
