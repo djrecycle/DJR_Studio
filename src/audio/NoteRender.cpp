@@ -17,6 +17,9 @@ namespace
     constexpr double marginSeconds = 0.04;
     /** Where the re-made audio is faded into the source. */
     constexpr double blendSeconds = 0.01;
+    /** How long a note's gain takes to come in and go: long enough not to
+        click, short enough to stay on the note. */
+    constexpr double levelRampSeconds = 0.01;
 
     /** The hop of the overlap-add that moves what has no pitch: short enough
         to follow a consonant, long enough to keep its colour. */
@@ -195,6 +198,90 @@ namespace
             most = juce::jmax(most, presence(span, sample, ramp));
 
         return most;
+    }
+}
+
+namespace
+{
+    /** Each note's gain over where it now sits: what the box filter of the
+        notes' factors - one inside a note, its factor; one between - makes,
+        so every step becomes a ramp `rampLength` long, centred on it. */
+    void applyGains(juce::AudioBuffer<float>& out, const NoteMap& map, const std::vector<NoteEdit>& edits, double rampLength)
+    {
+        struct Segment { double from, to, factor; };
+        std::vector<Segment> segments;
+        auto anyChange = false;
+
+        for (size_t i = 0; i < map.notes.size() && i < edits.size(); ++i)
+        {
+            const auto from = NoteRender::placedStart(map.notes[i], edits[i]);
+            const auto to = NoteRender::placedEnd(map.notes[i], edits[i]);
+
+            if (to > from)
+            {
+                segments.push_back({ from, to, edits[i].levelFactor() });
+                anyChange = anyChange || edits[i].changesLevel();
+            }
+        }
+
+        if (! anyChange)
+            return;
+
+        std::sort(segments.begin(), segments.end(), [] (const Segment& a, const Segment& b) { return a.from < b.from; });
+        const auto half = juce::jmax(1.0, rampLength * 0.5);
+
+        // The stretches to work on: each changed note, half a ramp either side.
+        std::vector<std::pair<int, int>> ranges;
+
+        for (const auto& segment : segments)
+        {
+            if (std::abs(segment.factor - 1.0) < 1.0e-9)
+                continue;
+
+            const auto from = juce::jmax(0, static_cast<int>(std::floor(segment.from - half)));
+            const auto to = juce::jmin(out.getNumSamples(), static_cast<int>(std::ceil(segment.to + half)) + 1);
+
+            if (! ranges.empty() && from <= ranges.back().second)
+                ranges.back().second = juce::jmax(ranges.back().second, to);
+            else if (to > from)
+                ranges.emplace_back(from, to);
+        }
+
+        size_t firstSegment = 0;
+
+        for (const auto& [from, to] : ranges)
+        {
+            for (int at = from; at < to; ++at)
+            {
+                const auto windowFrom = at - half;
+                const auto windowTo = at + half;
+
+                while (firstSegment < segments.size() && segments[firstSegment].to < windowFrom - 1.0)
+                    ++firstSegment;
+
+                // The factor averaged over the window: one where no note is.
+                auto sum = 0.0;
+                auto covered = 0.0;
+
+                for (auto k = firstSegment; k < segments.size() && segments[k].from < windowTo; ++k)
+                {
+                    const auto overlap = juce::jmin(windowTo, segments[k].to) - juce::jmax(windowFrom, segments[k].from);
+
+                    if (overlap > 0.0)
+                    {
+                        sum += overlap * segments[k].factor;
+                        covered += overlap;
+                    }
+                }
+
+                const auto width = windowTo - windowFrom;
+                const auto factor = static_cast<float>((sum + juce::jmax(0.0, width - covered)) / width);
+
+                if (std::abs(factor - 1.0f) > 1.0e-7f)
+                    for (int channel = 0; channel < out.getNumChannels(); ++channel)
+                        out.setSample(channel, at, out.getSample(channel, at) * factor);
+            }
+        }
     }
 }
 
@@ -537,6 +624,7 @@ juce::AudioBuffer<float> NoteRender::render(const juce::AudioBuffer<float>& sour
         }
     }
 
+    applyGains(out, map, edits, levelRampSeconds * rate);
     return out;
 }
 
@@ -701,6 +789,12 @@ std::unique_ptr<juce::XmlElement> NoteSession::toXml() const
 
         if (std::abs(edit.drift - 1.0) >= 1.0e-6)
             child->setAttribute("drift", edit.drift);
+
+        if (std::abs(edit.gain) >= 1.0e-6)
+            child->setAttribute("gain", edit.gain);
+
+        if (edit.muted)
+            child->setAttribute("muted", true);
     };
 
     if (map != nullptr)
@@ -753,6 +847,8 @@ void NoteSession::restoreFromXml(const juce::XmlElement& xml)
         edit.stretch = juce::jlimit(0.05, 20.0, child->getDoubleAttribute("stretch", 1.0));
         edit.modulation = juce::jlimit(0.0, 2.0, child->getDoubleAttribute("modulation", 1.0));
         edit.drift = juce::jlimit(0.0, 2.0, child->getDoubleAttribute("drift", 1.0));
+        edit.gain = juce::jlimit(-60.0, 24.0, child->getDoubleAttribute("gain"));
+        edit.muted = child->getBoolAttribute("muted");
 
         savedNotes.push_back(note);
         savedNoteEdits.push_back(edit);

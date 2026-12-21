@@ -993,14 +993,17 @@ void SampleEditorView::sendNotesToPianoRoll()
     {
         const auto& note = map.notes[static_cast<size_t>(i)];
 
-        if (! note.isPitched())
+        const auto edit = i < static_cast<int>(noteEditor->getEdits().size()) ? noteEditor->getEdits()[static_cast<size_t>(i)] : NoteEdit {};
+
+        if (! note.isPitched() || edit.muted)
             continue;
 
+        // Where it now is, as long as it now is, as loud as it is now heard.
         AudioAnalysis::Note sent;
-        sent.startSamples = note.start - map.firstSample;
-        sent.lengthSamples = note.length;
+        sent.startSamples = noteEditor->getPlacedStart(i) - map.firstSample;
+        sent.lengthSamples = noteEditor->getPlacedEnd(i) - noteEditor->getPlacedStart(i);
         sent.midi = juce::jlimit(0, 127, juce::roundToInt(noteEditor->getShownPitch(i)));
-        sent.velocity = juce::jlimit(0.3f, 1.0f, 0.3f + 0.7f * note.level);
+        sent.velocity = juce::jlimit(0.3f, 1.0f, 0.3f + 0.7f * note.level * static_cast<float>(edit.levelFactor()));
         notes.push_back(sent);
     }
 

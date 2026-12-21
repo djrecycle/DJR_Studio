@@ -3042,6 +3042,212 @@ int main()
         editor.setTool(djr::NoteEditorView::Tool::main);
     }
 
+    // --- Note editor: the Amplitude tool, and the macros ----------------------
+    {
+        constexpr double rate = 48000.0;
+        const auto makeMap = [&]
+        {
+            auto map = std::make_unique<djr::NoteMap>();
+            map->sampleRate = rate;
+            map->numSamples = static_cast<int>(rate * 4.0);
+            map->key.tonic = 9;
+            map->key.minor = true;
+            // A4 30 cents sharp at half level, A#4 60 cents sharp at full, a
+            // drum hit at a quarter: each a little after a sixteenth at 120 BPM.
+            const struct { double start; float pitch, level; } made[] { { 0.26, 69.3f, 0.5f }, { 0.52, 72.6f, 1.0f }, { 1.01, -1.0f, 0.25f } };
+
+            for (const auto& one : made)
+            {
+                djr::NoteMap::Note note;
+                note.start = one.start * rate;
+                note.length = 0.2 * rate;
+                note.pitch = one.pitch;
+                note.level = one.level;
+                map->notes.push_back(note);
+            }
+
+            return map;
+        };
+
+        djr::NoteEditorView editor;
+        editor.setSize(1000, 576);
+        editor.setNoteMap(makeMap(), nullptr);
+        editor.setTempoSource([] { return 120.0; });
+        editor.resized();
+        auto told = 0;
+        editor.onEditsChanged = [&] { ++told; };
+        const auto edit = [&] (int i) { return editor.getEdits()[static_cast<size_t>(i)]; };
+        const auto mouse = [&] (juce::Point<int> at, juce::ModifierKeys mods)
+        {
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), at.toFloat(),
+                                    mods.withFlags(juce::ModifierKeys::leftButtonModifier), 1.0f, 0, 0, 0, 0,
+                                    &editor, &editor, juce::Time::getCurrentTime(), at.toFloat(), juce::Time::getCurrentTime(), 1, false);
+        };
+        const auto middleOf = [&] (int i) { return editor.getNoteArea(i).getCentre().roundToInt(); };
+        const auto dragUp = [&] (int i, int pixels)
+        {
+            const auto from = middleOf(i);
+            editor.mouseDown(mouse(from, {}));
+            editor.mouseDrag(mouse(from.translated(0, -pixels / 2), {}));
+            editor.mouseDrag(mouse(from.translated(0, -pixels), {}));
+            editor.mouseUp(mouse(from.translated(0, -pixels), {}));
+        };
+        const auto buttonEnabled = [&] (const juce::String& name)
+        {
+            for (auto* child : editor.getChildren())
+                if (child->getName() == name)
+                    return child->isEnabled();
+
+            return false;
+        };
+
+        check(buttonEnabled("Amplitude tool") && buttonEnabled("Timing tool") && buttonEnabled("Note separation tool")
+                  && buttonEnabled("Correct pitch") && buttonEnabled("Quantize time") && buttonEnabled("Leveling")
+                  && ! buttonEnabled("Formant tool") && ! buttonEnabled("Sibilant tool"),
+              "note editor: the Amplitude, Timing and Separation tools and the three macros can be clicked; Formant and Sibilant not yet");
+
+        // The Amplitude tool.
+        editor.setTool(djr::NoteEditorView::Tool::amplitude);
+        const auto heightBefore = editor.getNoteArea(0).getHeight();
+        dragUp(0, 30);
+        check(std::abs(edit(0).gain - 3.0) < 1.0e-6 && told == 1 && edit(0).pitchShift == 0.0 && edit(0).timeShift == 0.0,
+              "amplitude tool: dragged up thirty pixels, the note is 3 dB louder and nothing else, said once");
+        check(editor.getNoteArea(0).getHeight() > heightBefore, "amplitude tool: and drawn thicker");
+        dragUp(2, -400);
+        check(std::abs(edit(2).gain - djr::NoteEditorView::quietestGain) < 1.0e-6,
+              "amplitude tool: a drum hit too, down only as far as the quietest a note can be made");
+        editor.mouseDoubleClick(mouse(middleOf(1), {}));
+        check(edit(1).muted && edit(1).gain == 0.0, "amplitude tool: a double-click mutes the note");
+        editor.mouseDoubleClick(mouse(middleOf(1), {}));
+        check(! edit(1).muted, "amplitude tool: and another brings it back");
+        editor.undo();
+        check(edit(1).muted, "amplitude tool: muting is a step undo takes back one at a time");
+
+        // The inspector's Amplitude row.
+        editor.setSelection({ 0 });
+        const auto amplitudeBar = editor.getParameterBar(djr::NoteEditorView::amplitudeRow);
+        check(! amplitudeBar.isEmpty(), "inspector: the Amplitude row is there");
+        editor.mouseDown(mouse({ amplitudeBar.getX() + amplitudeBar.getWidth() * 3 / 4, amplitudeBar.getCentreY() }, {}));
+        editor.mouseUp(mouse({ amplitudeBar.getX() + amplitudeBar.getWidth() * 3 / 4, amplitudeBar.getCentreY() }, {}));
+        check(std::abs(edit(0).gain - 6.0) < 0.15, "inspector: three quarters along the Amplitude bar is +6 dB (got " + juce::String(edit(0).gain, 2) + ")");
+        editor.setSelection({ 1 });
+        editor.mouseDown(mouse(editor.getParameterReset(djr::NoteEditorView::amplitudeRow).getCentre(), {}));
+        check(! edit(1).muted && edit(1).gain == 0.0, "inspector: the Amplitude reset unmutes it and takes its gain back to as sung");
+        editor.setSelection({ 2 });
+        editor.setParameter(djr::NoteEditorView::amplitudeRow, -4.0);
+        check(std::abs(edit(2).gain + 4.0) < 1.0e-6, "inspector: a drum hit's amplitude can be set too");
+
+        // Correct pitch.
+        editor.setNoteMap(makeMap(), nullptr);
+        told = 0;
+        check(editor.macroNotes().size() == 3, "macros: with nothing selected they work on every note");
+        editor.correctPitch(editor.macroNotes(), 1.0, 0.5, false);
+        check(std::abs(editor.getShownPitch(0) - 69.0f) < 1.0e-4f && std::abs(editor.getShownPitch(1) - 73.0f) < 1.0e-4f
+                  && std::abs(edit(0).drift - 0.5) < 1.0e-6 && std::abs(edit(0).modulation - 1.0) < 1.0e-6 && edit(2).isNeutral()
+                  && told == 1 && editor.canUndo(),
+              "correct pitch: 100 % puts each note on its nearest semitone, half its drift gone, its vibrato kept, the hit untouched - one step");
+        editor.undo();
+        editor.correctPitch(editor.macroNotes(), 1.0, 0.0, true);
+        check(std::abs(editor.getShownPitch(1) - 72.0f) < 1.0e-4f && std::abs(edit(1).drift - 1.0) < 1.0e-6,
+              "correct pitch: onto the scale, A#4 60 cents sharp goes to C5 - the nearest note of A minor - not B4 or C#5");
+        editor.undo();
+        editor.correctPitch({ 0 }, 0.5, 0.0, false);
+        check(std::abs(editor.getShownPitch(0) - 69.15f) < 1.0e-4f && edit(1).isNeutral(),
+              "correct pitch: 50 % takes it half the way, and only the notes asked for");
+        editor.undo();
+
+        // Quantize time.
+        editor.quantizeTime(editor.macroNotes(), 0.25, 1.0);
+        check(std::abs(editor.getPlacedStart(0) - 12000.0) < 1.0 && std::abs(editor.getPlacedStart(1) - 24000.0) < 1.0
+                  && std::abs(editor.getPlacedStart(2) - 48000.0) < 1.0 && std::abs(edit(0).stretch - 1.0) < 1.0e-9,
+              "quantize time: 100 % starts each note on the nearest sixteenth at 120 BPM, its length kept");
+        editor.undo();
+        editor.quantizeTime(editor.macroNotes(), 0.25, 0.5);
+        check(std::abs(editor.getPlacedStart(0) - 12240.0) < 1.0, "quantize time: 50 % moves it half the way");
+        editor.undo();
+
+        // Leveling.
+        const auto heardDb = [&] (int i)
+        {
+            return juce::Decibels::gainToDecibels(static_cast<double>(editor.getNoteMap()->notes[static_cast<size_t>(i)].level)) + edit(i).gain;
+        };
+        editor.levelNotes(editor.macroNotes(), 1.0, 1.0);
+        check(std::abs(heardDb(0) - heardDb(1)) < 0.01 && std::abs(heardDb(1) - heardDb(2)) < 0.01 && std::abs(edit(0).gain) < 0.01
+                  && edit(0).pitchShift == 0.0 && edit(0).timeShift == 0.0,
+              "leveling: 100 % both ways makes every note as loud as their average, pitch and time untouched");
+        editor.undo();
+        editor.levelNotes(editor.macroNotes(), 0.5, 0.0);
+        check(std::abs(edit(1).gain + 3.01) < 0.02 && std::abs(edit(2).gain) < 1.0e-6,
+              "leveling: loud notes 50 %, quiet ones 0 %: the loud one comes half way down, the quiet one stays (got "
+                  + juce::String(edit(1).gain, 2) + " dB)");
+        editor.undo();
+        editor.toggleMute({ 1 });
+        editor.levelNotes(editor.macroNotes(), 1.0, 1.0);
+        check(std::abs(heardDb(0) - heardDb(2)) < 0.01 && std::abs(edit(1).gain) < 1.0e-6,
+              "leveling: a muted note is left out of the average and left alone");
+        editor.undo();
+        editor.undo();
+
+        // Through their cards.
+        editor.showMacro(djr::NoteEditorView::Macro::correctPitch);
+        auto* card = editor.getMacroCard();
+        check(card != nullptr && card->getNumSliders() == 2 && std::abs(card->getValue(0) - 0.7) < 1.0e-9 && card->isToScale(),
+              "macro card: Correct pitch opens at 70 % center, toward the scale of the key");
+
+        if (card != nullptr)
+        {
+            card->setValue(0, 1.0);
+            card->setValue(1, 0.0);
+            card->setToScale(false);
+            const auto steps = told;
+            card->keyPressed(juce::KeyPress(juce::KeyPress::returnKey));
+            check(editor.getMacroCard() == nullptr && std::abs(editor.getShownPitch(1) - 73.0f) < 1.0e-4f && told == steps + 1,
+                  "macro card: Apply runs it with what was set, and the card goes");
+        }
+
+        editor.showMacro(djr::NoteEditorView::Macro::correctPitch);
+        card = editor.getMacroCard();
+        check(card != nullptr && std::abs(card->getValue(0) - 1.0) < 1.0e-9 && ! card->isToScale(),
+              "macro card: opened again, it remembers what was set last");
+
+        if (card != nullptr)
+        {
+            const auto steps = told;
+            card->setValue(0, 0.2);
+            card->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
+            check(editor.getMacroCard() == nullptr && told == steps, "macro card: Escape closes it with nothing changed");
+        }
+
+        editor.setSelection({ 0 });
+        editor.showMacro(djr::NoteEditorView::Macro::quantizeTime);
+        card = editor.getMacroCard();
+
+        if (card != nullptr)
+        {
+            card->setGridBeats(0.25);
+            const auto bar = card->getSliderBar(0);
+            const auto end = juce::Point<float>(static_cast<float>(bar.getRight() - 1), static_cast<float>(bar.getCentreY()));
+            card->mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), end,
+                                             juce::ModifierKeys::leftButtonModifier, 1.0f, 0, 0, 0, 0, card, card, juce::Time::getCurrentTime(),
+                                             end, juce::Time::getCurrentTime(), 1, false));
+            card->mouseUp(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), end,
+                                           juce::ModifierKeys::leftButtonModifier, 1.0f, 0, 0, 0, 0, card, card, juce::Time::getCurrentTime(),
+                                           end, juce::Time::getCurrentTime(), 1, false));
+            check(std::abs(card->getValue(0) - 1.0) < 1.0e-9, "macro card: a press at the end of a slider sets it to 100 %");
+            card->keyPressed(juce::KeyPress(juce::KeyPress::returnKey));
+            check(std::abs(editor.getPlacedStart(0) - 12000.0) < 1.0 && std::abs(editor.getPlacedStart(1) - 24960.0) < 1.0,
+                  "macro card: Quantize time on the selected note only");
+        }
+        else
+        {
+            check(false, "macro card: Quantize time opens");
+        }
+
+        editor.showMacro(djr::NoteEditorView::Macro::leveling);
+        check(editor.getMacroCard() != nullptr && editor.getMacroCard()->getNumSliders() == 2, "macro card: Leveling has its two sliders");
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(10);
+    }
+
     // --- Note editor: a drum part read as hits, no pitch ----------------------
     {
         constexpr double rate = 44100.0;
@@ -3313,6 +3519,42 @@ int main()
                 check(false, "pitch drift: the gliding note is read as one note");
             }
 
+            // Level: a note quieter, one muted, the rest the source.
+            std::vector<djr::NoteEdit> quieter(2);
+            quieter[0].gain = -6.0;
+            const auto softened = djr::NoteRender::render(voice, *map, quieter);
+            const auto softenedBy = juce::Decibels::gainToDecibels(rms(softened, 0.7, 1.3) / rms(voice, 0.7, 1.3));
+            check(std::abs(softenedBy + 6.0f) < 0.2f, "note level: a note given -6 dB is heard 6 dB quieter (" + juce::String(softenedBy, 2) + " dB)");
+            check(identical(softened, voice, 0.0, 0.4) && identical(softened, voice, 1.6, 4.0),
+                  "note level: everything away from it is the source, sample for sample");
+
+            std::vector<djr::NoteEdit> silenced(2);
+            silenced[1].muted = true;
+            silenced[1].gain = 4.0;
+            const auto muted = djr::NoteRender::render(voice, *map, silenced);
+            check(rms(muted, 2.1, 3.1) < 1.0e-6f && identical(muted, voice, 0.0, 1.9),
+                  "note level: a muted note is silent, whatever its gain, and the other note untouched");
+
+            std::vector<djr::NoteEdit> raisedLouder(2);
+            raisedLouder[0].pitchShift = 2.0;
+            raisedLouder[0].gain = 3.0;
+            const auto raisedLoud = djr::NoteRender::render(voice, *map, raisedLouder);
+            const auto louderBy = juce::Decibels::gainToDecibels(rms(raisedLoud, 0.7, 1.3) / rms(raised, 0.7, 1.3));
+            const auto raisedLoudNotes = heardIn(raisedLoud);
+            check(std::abs(louderBy - 3.0f) < 0.2f && raisedLoudNotes.size() == 2 && std::abs(raisedLoudNotes[0].pitch - 59.0f) < 0.1f,
+                  "note level: raised and made 3 dB louder at once, it is both (" + juce::String(louderBy, 2) + " dB)");
+
+            djr::NoteSession levelSaved;
+            levelSaved.map = std::make_shared<const djr::NoteMap>(*map);
+            levelSaved.edits = silenced;
+            levelSaved.edits[0].gain = -2.5;
+            djr::NoteSession levelBack;
+            levelBack.restoreFromXml(*levelSaved.toXml());
+            check(levelBack.savedNoteEdits.size() == 2 && std::abs(levelBack.savedNoteEdits[0].gain + 2.5) < 1.0e-6
+                      && ! levelBack.savedNoteEdits[0].muted && levelBack.savedNoteEdits[1].muted
+                      && std::abs(levelBack.savedNoteEdits[1].gain - 4.0) < 1.0e-6,
+                  "note session: gain and mute are saved with the notes");
+
             // The whole way: the Audio Editor's note editor, a note moved, the
             // clip, a window closed, a project saved and opened again.
             const auto waitForNotes = [] (djr::SampleEditorView& view)
@@ -3380,6 +3622,18 @@ int main()
                     check(sent.size() == 2 && sent[0].midi == 59 && sent[1].midi == 60
                               && std::abs(sent[0].startSamples - notes->getNoteMap()->notes[0].start) < 1.0,
                           "note session: To piano roll sends the notes with the edit in them - B3, then C4");
+
+                    notes->moveNotes({ 0 }, std::round(0.05 * rate));
+                    notes->toggleMute({ 1 });
+
+                    if (notes->onSendToPianoRoll)
+                        notes->onSendToPianoRoll();
+
+                    check(sent.size() == 1 && sent[0].midi == 59
+                              && std::abs(sent[0].startSamples - notes->getNoteMap()->notes[0].start - std::round(0.05 * rate)) < 1.0,
+                          "note session: To piano roll sends a note where it was moved to, and leaves a muted one out");
+                    notes->undo();
+                    notes->undo();
 
                     // A split, kept with the session.
                     const auto middle = (notes->getPlacedStart(1) + notes->getPlacedEnd(1)) * 0.5;

@@ -26,18 +26,25 @@ struct NoteEdit
     double modulation = 1.0;
     /** The same for its slow wander: the scoop into it, the sag as it fades. */
     double drift = 1.0;
+    /** Decibels louder (or, below 0, quieter). */
+    double gain = 0.0;
+    /** Silenced, whatever its gain - which comes back when it is heard again. */
+    bool muted = false;
 
     bool changesPitch() const noexcept
     {
         return std::abs(pitchShift) >= 1.0e-6 || std::abs(modulation - 1.0) >= 1.0e-6 || std::abs(drift - 1.0) >= 1.0e-6;
     }
     bool changesTime() const noexcept { return std::abs(timeShift) >= 0.5 || std::abs(stretch - 1.0) >= 1.0e-6; }
-    bool isNeutral() const noexcept { return ! changesPitch() && ! changesTime(); }
+    bool changesLevel() const noexcept { return muted || std::abs(gain) >= 1.0e-6; }
+    bool isNeutral() const noexcept { return ! changesPitch() && ! changesTime() && ! changesLevel(); }
+    /** What its samples are multiplied by: 0 muted, 1 as sung. */
+    double levelFactor() const noexcept { return muted ? 0.0 : juce::Decibels::decibelsToGain(gain, -100.0); }
     bool operator== (const NoteEdit& other) const noexcept
     {
         return std::abs(pitchShift - other.pitchShift) < 1.0e-6 && std::abs(timeShift - other.timeShift) < 0.5
             && std::abs(stretch - other.stretch) < 1.0e-6 && std::abs(modulation - other.modulation) < 1.0e-6
-            && std::abs(drift - other.drift) < 1.0e-6;
+            && std::abs(drift - other.drift) < 1.0e-6 && std::abs(gain - other.gain) < 1.0e-6 && muted == other.muted;
     }
     bool operator!= (const NoteEdit& other) const noexcept { return ! operator== (other); }
 };
@@ -59,7 +66,8 @@ struct NoteEdit
 
     Only the notes that were edited are touched, a little either side of them
     and the gaps they moved into; everything else is the source, sample for
-    sample.
+    sample. A note's gain comes last, over where it now is, faded in and out
+    over a few milliseconds so it never clicks.
 */
 namespace NoteRender
 {
