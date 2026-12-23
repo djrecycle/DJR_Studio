@@ -7633,6 +7633,31 @@ int main()
                       + juce::String(cents, 1) + " cents)");
         }
 
+        // The top two octaves of a piano. G6 to B6 read an octave low, and
+        // anything over 2 kHz could not be read at all: the search for the
+        // first peak started past it.
+        for (const auto& [hertz, expected] : { std::pair<double, int> { 1567.98, 91 }, { 1760.0, 93 }, { 1975.53, 95 },
+                                               { 2093.0, 96 }, { 3520.0, 105 }, { 4186.01, 108 } })
+        {
+            juce::AudioBuffer<float> high(1, static_cast<int>(rate * 2.0));
+
+            for (int i = 0; i < high.getNumSamples(); ++i)
+            {
+                const auto time = i / rate;
+                auto value = 0.0;
+
+                for (int partial = 1; partial <= 3 && partial * hertz < rate / 2.0; ++partial)
+                    value += std::sin(juce::MathConstants<double>::twoPi * hertz * partial * time) / (partial * partial);
+
+                high.setSample(0, i, static_cast<float>(0.4 * value * std::exp(-1.5 * time)));
+            }
+
+            const auto heard = djr::AudioAnalysis::detectPitch(high, high.getNumSamples(), rate);
+            check(heard.midiNote == expected && std::abs(heard.centsOff) < 5.0,
+                  "a high piano note at " + juce::String(hertz, 2) + " Hz is note " + juce::String(expected) + ", not an octave low (got "
+                      + juce::String(heard.midiNote) + ", " + juce::String(heard.frequencyHz, 1) + " Hz)");
+        }
+
         // No fundamental at all, only its harmonics: still the note, and the
         // measuring step leaves it alone rather than chasing noise.
         {

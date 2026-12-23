@@ -38,7 +38,7 @@ namespace AudioAnalysis
         juce::String getName() const;
     };
 
-    /** The strongest periodicity between 40 Hz and 2 kHz.
+    /** The strongest periodicity between 40 Hz and 4.4 kHz, the top of a piano.
 
         Autocorrelation, on a window taken from the loudest part of the audio:
         the loudest part is the part most likely to be the note, and a window
