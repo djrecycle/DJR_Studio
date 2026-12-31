@@ -74,6 +74,7 @@
 #include "ui/PanelHost.h"
 #include "ui/SlipSnap.h"
 #include "ui/LoopRegion.h"
+#include "ui/ClipPreview.h"
 #include "ui/TrackNameEditor.h"
 #include "ui/PanelLayoutMigration.h"
 #include "ui/DJRLookAndFeel.h"
@@ -2703,6 +2704,23 @@ int main()
             hiss.setSample(0, i, 0.2f * (random.nextFloat() * 2.0f - 1.0f));
 
         check(djr::AudioAnalysis::detectNotes(hiss, length, rate).empty(), "notes: noise has no notes");
+    }
+
+    // --- Playlist: a MIDI clip's miniature notes kept off its frame -----------
+    {
+        // A clip on a normal track: 54 px below its 13 px label.
+        const auto content = juce::Rectangle<int>(100, 40, 300, 54);
+        const auto area = djr::ClipPreview::midiNotesArea(content);
+        check(area.getY() - content.getY() >= 6.0f && content.getBottom() - area.getBottom() >= 6.0f && area.getHeight() >= 36.0f,
+              "playlist clip: the notes sit a few pixels below the label and above the bottom edge, not against them (gaps "
+                  + juce::String(area.getY() - content.getY(), 0) + " / " + juce::String(content.getBottom() - area.getBottom(), 0) + ")");
+        check(area.getX() > content.getX() && area.getRight() < content.getRight(), "playlist clip: and off its sides");
+
+        const auto tall = djr::ClipPreview::midiNotesArea(content.withHeight(300));
+        check(std::abs(tall.getY() - content.getY() - 8.0f) < 0.01f, "playlist clip: on a tall track the gap stops at 8 px");
+
+        const auto thin = djr::ClipPreview::midiNotesArea(content.withHeight(10));
+        check(thin.getHeight() >= 4.0f && thin.getY() > content.getY(), "playlist clip: on a thin one there is still room for the notes");
     }
 
     // --- Note editor: the pitch followed frame by frame, inside one note ------

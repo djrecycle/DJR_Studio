@@ -1,4 +1,5 @@
 #include "ArrangementView.h"
+#include "ClipPreview.h"
 #include "LoopRegion.h"
 #include "SlipSnap.h"
 
@@ -359,7 +360,7 @@ void ArrangementView::paint(juce::Graphics& g)
             {
                 // A miniature of the pattern: the same notes the piano roll shows,
                 // laid out by time and pitch instead of decorative dashes.
-                const auto body = clipBounds.reduced(2, 1).toFloat();
+                const auto body = ClipPreview::midiNotesArea(clipBounds);
                 const auto pitchSpan = juce::jmax(1, clip.highestPitch - clip.lowestPitch);
                 const auto noteHeight = juce::jlimit(1.5f, 4.0f, body.getHeight() / static_cast<float>(pitchSpan + 1));
                 const auto travel = juce::jmax(0.0f, body.getHeight() - noteHeight);
