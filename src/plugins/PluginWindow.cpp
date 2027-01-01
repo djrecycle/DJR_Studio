@@ -3,6 +3,7 @@
 #include "app/Settings.h"
 #include "audio/MidiTrack.h"
 #include "audio/Track.h"
+#include "ui/DrumsEditor.h"
 #include "ui/ParameterPanel.h"
 #include "ui/PreviewSynthPanel.h"
 #include "ui/PanelHost.h"
@@ -237,12 +238,21 @@ PluginShell::PluginShell(juce::AudioProcessor* processor, Track* track)
         generatorEditor->addComponentListener(this);
     }
 
+    // DJR's own fixed-size pages can be drawn larger or smaller; DJR Drums
+    // sizes itself, with a menu of its own.
+    scalesEditor = hasNativeEditor && hasPluginIdentity && ! detachedWindowActive
+                && pluginIdentity.pluginFormatName == "DJR" && dynamic_cast<DrumsEditor*>(generatorEditor.get()) == nullptr
+                && generatorEditor->getWidth() > 0 && generatorEditor->getHeight() > 0;
+
     buildTopStrip();
     buildEnvelopePage();
     buildMiscPage();
     loadTargetIntoControls();
     refreshControlStates();
     refreshPageVisibility();
+
+    if (scalesEditor)
+        setPanelScale(Settings::get(panelScaleKey(), "0").getFloatValue());
 }
 
 bool PluginShell::identityOf(juce::AudioProcessor* processor, juce::PluginDescription& out)
@@ -290,6 +300,9 @@ juce::Point<int> PluginShell::embeddedContentSize() const
 
     if (const auto* panel = dynamic_cast<const ParameterPanel*>(content))
         return panel->getPreferredSize();
+
+    if (scalesEditor && content == generatorEditor.get())
+        return { juce::roundToInt(content->getWidth() * panelScale), juce::roundToInt(content->getHeight() * panelScale) };
 
     return { content->getWidth(), content->getHeight() };
 }
@@ -698,6 +711,12 @@ void PluginShell::buildTopStrip()
     keyboardButton.setVisible(detachButton.isVisible());
     pluginKeyboard.setEnabled(keyboardButton.isVisible() && prefersKeyboard(pluginIdentity));
     keyboardButton.setHighlighted(pluginKeyboard.isEnabled());
+
+    sizeButton.setCornerSize(5.0f);
+    sizeButton.setTooltip(TRANS("Panel size"));
+    sizeButton.addListener(this);
+    addChildComponent(sizeButton);
+    sizeButton.setVisible(scalesEditor);
 
     presetBox.addListener(this);
     presetBox.setTextWhenNothingSelected(TRANS("Preset"));
@@ -1185,8 +1204,9 @@ juce::Rectangle<int> PluginShell::getMinimumBounds() const
     // The plugin's own size is the floor. Its GUI usually lives in a native
     // child window, which the viewport cannot clip: made any smaller, the GUI
     // spills over the window instead of scrolling inside it.
-    return { juce::jmax(360, content->getWidth()),
-             stripHeight + juce::jmax(120, content->getHeight()) };
+    const auto size = embeddedContentSize();
+    return { juce::jmax(360, size.x),
+             stripHeight + juce::jmax(120, size.y) };
 }
 
 void PluginShell::componentMovedOrResized(juce::Component& component, bool, bool wasResized)
@@ -1224,6 +1244,88 @@ void PluginShell::componentMovedOrResized(juce::Component& component, bool, bool
         onPageChanged();
 }
 
+//==============================================================================
+const std::array<float, 6>& PluginShell::getPanelScaleChoices()
+{
+    // The same as DJR Drums offers.
+    static constexpr std::array<float, 6> choices { 0.75f, 0.8f, 0.9f, 1.0f, 1.25f, 1.5f };
+    return choices;
+}
+
+float PluginShell::fitPanelScale(int pageHeight, int screenHeight)
+{
+    // The strip above the page, and the window's - or the panel's - title
+    // bar and the app's own bars round it.
+    constexpr int chrome = stripHeight + 100;
+    auto best = getPanelScaleChoices().front();
+
+    for (const auto choice : getPanelScaleChoices())
+        if (choice <= 1.0f && static_cast<float>(pageHeight) * choice + chrome <= static_cast<float>(screenHeight))
+            best = choice;
+
+    return best;
+}
+
+juce::String PluginShell::panelScaleKey() const
+{
+    return "djrPanelScale." + pluginIdentity.name.removeCharacters(" \t");
+}
+
+void PluginShell::setPanelScale(float scale)
+{
+    if (! scalesEditor)
+        return;
+
+    chosenScale = scale > 0.0f ? juce::jlimit(0.5f, 2.0f, scale) : 0.0f;
+
+    if (chosenScale > 0.0f)
+    {
+        panelScale = chosenScale;
+    }
+    else
+    {
+        const auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
+        panelScale = display != nullptr ? fitPanelScale(generatorEditor->getHeight(), display->userArea.getHeight()) : 1.0f;
+    }
+
+    resized();
+    repaint();
+
+    if (onPageChanged != nullptr)
+        onPageChanged();
+}
+
+void PluginShell::choosePanelScale(float scale)
+{
+    setPanelScale(scale);
+
+    if (scalesEditor)
+        Settings::set(panelScaleKey(), juce::String(chosenScale, 2));
+}
+
+void PluginShell::showPanelSizeMenu()
+{
+    juce::PopupMenu menu;
+    menu.addSectionHeader(TRANS("Panel size"));
+    menu.addItem(1, TRANS("Fit the screen"), true, chosenScale <= 0.0f);
+
+    for (size_t i = 0; i < getPanelScaleChoices().size(); ++i)
+    {
+        const auto choice = getPanelScaleChoices()[i];
+        menu.addItem(static_cast<int>(i) + 2, juce::String(juce::roundToInt(choice * 100.0f)) + "%", true,
+                     chosenScale > 0.0f && juce::approximatelyEqual(choice, chosenScale));
+    }
+
+    juce::Component::SafePointer<PluginShell> safe(this);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&sizeButton), [safe] (int chosen)
+    {
+        if (safe == nullptr || chosen == 0)
+            return;
+
+        safe->choosePanelScale(chosen == 1 ? 0.0f : getPanelScaleChoices()[static_cast<size_t>(chosen - 2)]);
+    });
+}
+
 void PluginShell::buttonClicked(juce::Button* button)
 {
     for (int i = 0; i < tabButtons.size(); ++i)
@@ -1238,6 +1340,12 @@ void PluginShell::buttonClicked(juce::Button* button)
     if (button == &detachButton)
     {
         setDetachedWindowActive(! detachedWindowActive);
+        return;
+    }
+
+    if (button == &sizeButton)
+    {
+        showPanelSizeMenu();
         return;
     }
 
@@ -1506,6 +1614,12 @@ void PluginShell::resized()
         keyboardButton.setBounds(left.removeFromLeft(26).withSizeKeepingCentre(24, 24));
     }
 
+    if (sizeButton.isVisible())
+    {
+        left.removeFromLeft(6);
+        sizeButton.setBounds(left.removeFromLeft(26).withSizeKeepingCentre(24, 24));
+    }
+
     // Right of the strip, in FL's order: ON, PAN, VOL, PITCH, then TRACK.
     // Every one of them gets the same column height so their captions sit on
     // one line; sizing a knob taller than the strip clipped it before.
@@ -1561,14 +1675,26 @@ void PluginShell::resized()
             content->setSize(fill.getWidth(), fill.getHeight());
         }
 
-        const auto editorSize = content->getLocalBounds();
+        const auto scaled = embeddedContentSize();
+        const auto editorSize = juce::Rectangle<int>(scaled.x, scaled.y);
 
         generatorHolder.setSize(juce::jmax(editorSize.getWidth(), visible.getWidth()),
                                 juce::jmax(editorSize.getHeight(), visible.getHeight()));
 
-        content->setTopLeftPosition(
-            (generatorHolder.getWidth() - editorSize.getWidth()) / 2,
-            (generatorHolder.getHeight() - editorSize.getHeight()) / 2);
+        const auto x = (generatorHolder.getWidth() - editorSize.getWidth()) / 2;
+        const auto y = (generatorHolder.getHeight() - editorSize.getHeight()) / 2;
+
+        // A page drawn at its Panel size: scaled from its own corner, then
+        // put in place - its own size, and its layout, stay as designed.
+        if (scalesEditor && content == generatorEditor.get())
+        {
+            content->setTopLeftPosition(0, 0);
+            content->setTransform(juce::AffineTransform::scale(panelScale).translated(static_cast<float>(x), static_cast<float>(y)));
+        }
+        else
+        {
+            content->setTopLeftPosition(x, y);
+        }
     }
 
     // Envelope page ----------------------------------------------------------
