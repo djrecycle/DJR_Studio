@@ -10369,6 +10369,58 @@ int main()
         check(shell.getPreferredBounds() == preferred, "parameter panel: growing the window leaves its preferred size alone");
     }
 
+    // --- Panel size: DJR's own pages drawn larger or smaller ------------------
+    {
+        djr::SynthProcessor synth;
+        djr::PluginShell shell(&synth, nullptr);
+        auto* page = shell.getChildComponent(0) != nullptr ? synth.getActiveEditor() : nullptr;
+        check(shell.offersPanelSize() && page != nullptr, "panel size: DJR Synth's page offers a Panel size");
+
+        if (page != nullptr)
+        {
+            const auto designed = page->getBounds().withPosition(0, 0);
+            auto resizedTimes = 0;
+            shell.onPageChanged = [&] { ++resizedTimes; };
+
+            shell.setPanelScale(1.0f);
+            const auto atFull = shell.getPreferredBounds();
+            shell.setPanelScale(1.25f);
+            const auto atLarge = shell.getPreferredBounds();
+            shell.setSize(atLarge.getWidth(), atLarge.getHeight());
+            const auto drawn = shell.getLocalArea(page, page->getLocalBounds());
+            check(std::abs(shell.getPanelScale() - 1.25f) < 1.0e-6f && resizedTimes == 2
+                      && std::abs(atLarge.getHeight() - atFull.getHeight() - juce::roundToInt(designed.getHeight() * 0.25f)) <= 1
+                      && std::abs(atLarge.getWidth() - juce::roundToInt(designed.getWidth() * 1.25f)) <= 1,
+                  "panel size: at 125 % the window asks for a quarter more room, and says so each time");
+            check(std::abs(drawn.getWidth() - designed.getWidth() * 1.25f) <= 1 && std::abs(drawn.getHeight() - designed.getHeight() * 1.25f) <= 1
+                      && page->getWidth() == designed.getWidth() && drawn.getX() >= 0 && drawn.getRight() <= shell.getWidth(),
+                  "panel size: the page is drawn a quarter larger, inside the window, its own layout left as designed");
+
+            shell.setPanelScale(0.75f);
+            check(shell.getPreferredBounds().getHeight() < atFull.getHeight() && shell.getMinimumBounds().getHeight() < atFull.getHeight(),
+                  "panel size: at 75 % the window asks for less, and may be made smaller too");
+
+            shell.setPanelScale(0.0f);
+            check(shell.getChosenPanelScale() == 0.0f && shell.getPanelScale() <= 1.0f && shell.getPanelScale() >= 0.75f,
+                  "panel size: Fit the screen picks one of the choices up to 100 %");
+        }
+
+        // A 582 px page under a 60 px strip and 100 px of bars: 742 px at 100 %.
+        check(juce::approximatelyEqual(djr::PluginShell::fitPanelScale(582, 2000), 1.0f)
+                  && juce::approximatelyEqual(djr::PluginShell::fitPanelScale(582, 742), 1.0f)
+                  && juce::approximatelyEqual(djr::PluginShell::fitPanelScale(582, 741), 0.9f)
+                  && juce::approximatelyEqual(djr::PluginShell::fitPanelScale(582, 500), 0.75f),
+              "panel size: fitting never goes past 100 %, a short screen gets a smaller page, the smallest when nothing fits");
+
+        djr::MidiSamplerProcessor sampler;
+        djr::PluginShell samplerShell(&sampler, nullptr);
+        check(samplerShell.offersPanelSize(), "panel size: DJR MIDI Sampler offers it too");
+
+        djr::DrumsProcessor drumsProcessor;
+        djr::PluginShell drumsShell(&drumsProcessor, nullptr);
+        check(! drumsShell.offersPanelSize(), "panel size: DJR Drums keeps its own menu, not a second one");
+    }
+
     // --- DJR Drums: the engine ---------------------------------------------
     {
         namespace dr = djr::drums;

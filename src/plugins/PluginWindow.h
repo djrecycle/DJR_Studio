@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+
 #include "audio/ChannelSettings.h"
 #include "plugins/PluginDialogGuard.h"
 #include "plugins/PluginKeyboard.h"
@@ -116,6 +118,28 @@ public:
     juce::Rectangle<int> getMinimumBounds() const;
 
     std::function<void()> onPageChanged;
+
+    // Panel size -------------------------------------------------------------
+    /** Whether the Panel size button is offered: for DJR's own fixed-size
+        pages, drawn by this app so they scale cleanly - all but DJR Drums,
+        which has a Panel size menu of its own. */
+    bool offersPanelSize() const noexcept { return scalesEditor; }
+    /** The scale the plugin's page is drawn at. */
+    float getPanelScale() const noexcept { return panelScale; }
+    /** What was picked: a scale, or 0 for "Fit the screen". */
+    float getChosenPanelScale() const noexcept { return chosenScale; }
+    /** Draws the page at `scale` - or, at 0, the largest of the choices up to
+        100 % that fits the screen - and resizes the window round it. Not
+        remembered: see choosePanelScale(). */
+    void setPanelScale(float scale);
+    /** What the Panel size menu does: setPanelScale(), remembered for every
+        page of this plugin opened from now on. */
+    void choosePanelScale(float scale);
+    static const std::array<float, 6>& getPanelScaleChoices();
+    /** The largest choice up to 100 % that leaves a page `pageHeight` tall,
+        with the strip and the window round it, on a screen `screenHeight`
+        tall - and the smallest choice when none does. */
+    static float fitPanelScale(int pageHeight, int screenHeight);
 
 private:
     enum class Page { generator = 0, envelope, misc };
@@ -279,6 +303,14 @@ private:
         toggle.
     */
     IconChipButton keyboardButton { "keys to plugin", Icon::keyboard };
+    /** The Panel size menu - shown only when offersPanelSize(). */
+    IconChipButton sizeButton { "panel size", Icon::zoom };
+    bool scalesEditor = false;
+    float panelScale = 1.0f;
+    float chosenScale = 1.0f;
+    void showPanelSizeMenu();
+    /** Where this plugin's Panel size choice is kept. */
+    juce::String panelScaleKey() const;
 
 public:
     /** The plugin has the keyboard: what is typed is its, not a shortcut. */
